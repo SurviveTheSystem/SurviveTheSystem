@@ -2,11 +2,10 @@ class_name EvoLight
 extends RefCounted
 ## Light under the canopy: a fine grid (x, z) where plants shade each other. A plant's
 ## shape: a core and a crown on top (body()); its height (layer) is its crown's top.
-## Its leaves fill its crown (leaf_volume: what they cost, and the part that works). The grid counts
-## crowns: a crown puts one crown's worth on each cell it covers (a crown smaller than a
-## cell: its fraction of the cell), in the height layer of the plant's height (lai), and its
-## darkness there (dark): crown_density x its crown's height (rule shade_by_depth on: a deep
-## crown casts deep shade), or crown_darkness (off: every crown alike, 1.5 lets 22% through).
+## Its leaves are its top (leaf_volume: they cost by its volume, work by its top area). The grid
+## counts crowns: a crown puts one crown's worth on each cell it covers (a crown smaller than a
+## cell: its fraction of the cell), in the height layer of its top (lai: layers rule light_layer
+## thick), and its darkness there (dark): crown_darkness, every crown alike (1.5 lets 22% through).
 ## In each cell of its crown a plant gets the light that reaches its layer: exp(-the
 ## darkness of the crowns above). Plants in its layer (as tall) on
 ## that cell share what it makes: n crowns there, 1/n each (pop.share). Its shade and share
@@ -21,18 +20,15 @@ extends RefCounted
 ## the canopy (casts shade, gets shaded), moving or not: a mover that lives on light
 ## competes for it like a plant. Rebuilt every `every` steps (plants grow slowly).
 
-const B := 32                                  # height layers per cell (layer_of)
-const TOP := 44.0                              # height of the top layer's top (m)
+const B := 64                                  # height layers per cell (layer_of)
 const MAX_CROWN := 40.0                        # widest crown (m)
 
 var cell := 1.0
 var W := 1
 var H := 1
 var every := 8                                 # steps between two updates
-var k := 1.5                                   # how dark one crown is (rule crown_darkness), shade_by_depth off
-var dens := 0.5                                # rule crown_density: shade_by_depth on, a crown's darkness = this x its height
-var by_depth := true                           # rule shade_by_depth
-var stem := Vector2(0.02, 0.05)               # stem width rules (stem_thickness, stem_per_width): body()
+var k := 1.5                                   # how dark one crown is (rule crown_darkness)
+var lh := 1.0                                  # rule light_layer: each height layer's thickness (m)
 var lme := 0.5                                 # rule leaf_mass_exp: body()
 var excl := true                               # rule exclusion: crowns don't overlap, no sharing (share 1)
 var max_outer := 0.0                           # update(): the widest plant's radius (core or crown), m
@@ -66,35 +62,31 @@ func cell_of(p: Vector3) -> int:
 	return clampi(int(p.x / cell), 0, W - 1) + W * clampi(int(p.z / cell), 0, H - 1)
 
 
-## Height layers: 0.5 m up to 4 m, 1 m up to 12 m, 2 m up to TOP (the last takes the rest).
-## (+1 mm: a plant grown to a round height lands in the same layer on both engines)
-static func layer_of(h: float) -> int:
-	h += 0.001
-	if h < 4.0:
-		return maxi(int(h * 2.0), 0)
-	if h < 12.0:
-		return 8 + int(h - 4.0)
-	return mini(16 + int((h - 12.0) * 0.5), B - 1)
+## Height layers, each `thick` m (rule light_layer): 0 to thick, thick to 2 thick, ... (the
+## last, B - 1, takes the rest). Tops in the same layer share its light; lower ones get the
+## shade of the crowns above. (+1 mm: a plant grown to a round height lands in the same layer
+## on both engines)
+static func layer_of(h: float, thick := 1.0) -> int:
+	return clampi(int((h + 0.001) / maxf(thick, 0.01)), 0, B - 1)
 
 
-## A body: its main body (an upright cylinder, genes max_size = its height H, width = its
-## width W: an animal's body, a plant's crown, its leaves) and, below it, a stem (an upright
-## cylinder, gene stem_height Hs, its width Ws worked out (stem_width); Hs 0: none, it sits on the ground).
-## Adult mass = H W² x leaf density + Ws² Hs. Leaf density (leaf_density): thin shade leaves
-## weigh less, min(best light, 1)^lme (rule leaf_mass_exp; 0: all 1), blended by photo as
-## upkeep_mass (photo 0.5 or more: all of it; an animal's body: 1). Growing, every part keeps its proportions: at mass m every
-## length is f = (m / adult mass)^(1/3) of the adult's.
-## Stem width (stem_width): as thick as it must be, to hold the whole plant up (McMahon 1973:
-## stem.x x (Hs + H)^1.5, its total height, rule stem_thickness) and to carry its crown
-## (stem.y x W, rule stem_per_width).
+func layer(h: float) -> int:
+	return layer_of(h, lh)
+
+
+## A plant's body: one upright cylinder, genes max_size = its height H (from the ground: no
+## stem) and width = its width W. Its leaves are its top (what makes energy: its top area);
+## its mass and its leaves' costs are its volume, H W² x leaf density. Leaf density
+## (leaf_density): thin shade leaves weigh less, min(best light, 1)^lme (rule leaf_mass_exp;
+## 0: all 1), blended by photo (photo 0.5 or more: all of it; an animal's body: 1). Growing,
+## it keeps its proportions: at mass m every length is f = (m / adult mass)^(1/3) of the adult's.
 static var GI_H := EvoRegistry.index_of("max_size")
 static var GI_W := EvoRegistry.index_of("width")
-static var GI_SH := EvoRegistry.index_of("stem_height")
 static var GI_LO := EvoRegistry.index_of("light_opt")
 static var GI_PH := EvoRegistry.index_of("photo")
 
 
-## Mass per unit of crown volume (x H W²): min(best light, 1)^lme for a plant (photo 0.5 or
+## Mass per unit of volume (x H W²): min(best light, 1)^lme for a plant (photo 0.5 or
 ## more), 1 for an animal's body, blended between.
 static func leaf_density(g: PackedFloat32Array, o: int, lme: float) -> float:
 	if lme <= 0.0:
@@ -103,31 +95,20 @@ static func leaf_density(g: PackedFloat32Array, o: int, lme: float) -> float:
 	return 1.0 - b * (1.0 - pow(clampf(g[o + GI_LO], 1e-4, 1.0), lme))
 
 
-## An adult's stem width: stem.x x (Hs + H)^1.5 (holds the whole plant up: its total height,
-## stem + crown) + stem.y x W (carries its crown, W wide); no stem (Hs 0): 0.
-static func stem_width(Hs: float, H: float, W: float, stem: Vector2) -> float:
-	return stem.x * pow(Hs + H, 1.5) + stem.y * W if Hs > 0.0 else 0.0
-
-
-static func adult_mass(g: PackedFloat32Array, o: int, stem: Vector2, lme: float) -> float:
+static func adult_mass(g: PackedFloat32Array, o: int, lme: float) -> float:
 	var W := g[o + GI_W]
-	var Hs := g[o + GI_SH]
-	var Ws := stem_width(Hs, g[o + GI_H], W, stem)
-	return maxf(g[o + GI_H] * W * W * leaf_density(g, o, lme) + Ws * Ws * Hs, 1e-6)
+	return maxf(g[o + GI_H] * W * W * leaf_density(g, o, lme), 1e-6)
 
 
-## The body at size s (cube root of its mass): (stem width, stem height, crown (body)
-## radius, top: its height).
-static func body(g: PackedFloat32Array, o: int, s: float, stem: Vector2, lme: float) -> Vector4:
+## The body at size s (cube root of its mass): (0, 0, its radius, its height). (x, y: what
+## was a stem's width and height: none)
+static func body(g: PackedFloat32Array, o: int, s: float, lme: float) -> Vector4:
 	var W := g[o + GI_W]
-	var Hs := g[o + GI_SH]
 	var H := g[o + GI_H]
-	var Ws := stem_width(Hs, H, W, stem)
-	var f := s / pow(maxf(H * W * W * leaf_density(g, o, lme) + Ws * Ws * Hs, 1e-6), 1.0 / 3.0)
-	return Vector4(f * Ws, f * Hs, f * 0.5 * W, f * (Hs + H))
+	var f := s / pow(maxf(H * W * W * leaf_density(g, o, lme), 1e-6), 1.0 / 3.0)
+	return Vector4(0.0, 0.0, f * 0.5 * W, f * H)
 
 
-## Leaf area (what makes and costs energy): its crown seen from above, a disc of radius r.
 ## Area two discs (radii r1, r2, centres d apart) share (m²).
 static func disc_overlap(r1: float, r2: float, d: float) -> float:
 	if d >= r1 + r2:
@@ -141,16 +122,11 @@ static func disc_overlap(r1: float, r2: float, d: float) -> float:
 	return a1 + a2 - a3
 
 
-## Its leaves fill its crown (bd: body()): x = their volume (top area x crown height: what
-## they cost), y = the part that works (light fades inside the crown, exp(-k z) at depth z,
-## k = rule crown_density): top area x (1 - exp(-k h)) / k, all of it in a shallow crown,
-## at most top area / k in a deep one (its bottom in the dark). What they make: x the light
-## at its top (EvoLight.response).
-static func leaf_volume(bd: Vector4, k: float) -> Vector2:
+## Its leaves (bd: body()): x = its volume (top area x height: what they cost), y = its top
+## area (what works: only its top layer gets light; its thickness doesn't help).
+static func leaf_volume(bd: Vector4) -> Vector2:
 	var A := PI * bd.z * bd.z
-	var h := maxf(bd.w - bd.y, 0.0)
-	var kh := k * h
-	return Vector2(A * h, A * h * (1.0 - 0.5 * kh) if kh < 1e-3 else A * (1.0 - exp(-kh)) / k)
+	return Vector2(A * maxf(bd.w - bd.y, 0.0), A)
 
 
 ## Its crown's top area (π r², its footprint: what it shades, where it gets light).
@@ -159,8 +135,7 @@ static func leaf_area(r: float) -> float:
 
 
 ## Mass that costs upkeep: all of it for an animal. A plant pays none: its leaves cost by
-## their volume (rule photo_cost and the other leaf costs), its stem by its height (rule
-## stem_cost, EvoCosts.shape_cost). Blended by photo (half or more: all plant).
+## their volume (rule photo_cost and the other leaf costs) and its shape (EvoCosts.shape_cost). Blended by photo (half or more: all plant).
 static func upkeep_mass(m: float, photo: float) -> float:
 	return m - minf(photo * 2.0, 1.0) * m
 
@@ -217,17 +192,17 @@ func update(pop: EvoPopulation, darkness: float) -> void:
 		if state[i] != EvoPopulation.ALIVE or (tier[i] != 0 and gen[i * G + photo_i] <= 0.05):
 			continue                              # (movers: only those living on light)
 		var q := pos[i]
-		var bd := body(gen, i * G, size[i], stem, lme)
+		var bd := body(gen, i * G, size[i], lme)
 		bodies[i] = bd
 		if tier[i] == 0:
 			mo = maxf(mo, maxf(bd.x * 0.5, bd.z))
-		var b := layer_of(bd.w)
+		var b := layer(bd.w)
 		var cx := clampi(int(q.x * inv), 0, W - 1)
 		var cz := clampi(int(q.z * inv), 0, H - 1)
 		var o := (cx + W * cz) * B + b
 		var dd := 2.0 * bd.z
 		var leaf := dd * dd * leaf_per
-		var wt := dens * maxf(bd.w - bd.y, 0.0) if by_depth else k   # its darkness per crown
+		var wt := k                               # its darkness per crown
 		var r := 0.5 * dd * inv                   # crown radius, in cells
 		if r <= 0.5:                              # within about one cell: all in it
 			lai[o] += leaf
@@ -364,7 +339,7 @@ static func damage(L: float, lo: float) -> float:
 func shade_at(p: Vector3, height: float) -> float:
 	var o := cell_of(p) * B
 	var acc := 0.0
-	for b in range(layer_of(height) + 1, B):
+	for b in range(layer(height) + 1, B):
 		acc += dark[o + b]
 	return exp(-acc)
 
@@ -374,7 +349,7 @@ func shade_at(p: Vector3, height: float) -> float:
 func sprout_light(p: Vector3, height: float) -> float:
 	var o := cell_of(p) * B
 	var acc := 0.0
-	for b in range(layer_of(height), B):
+	for b in range(layer(height), B):
 		acc += dark[o + b]
 	return exp(-acc)
 
@@ -384,10 +359,10 @@ func sprout_light(p: Vector3, height: float) -> float:
 func add_seedling(p: Vector3, bd: Vector4) -> void:
 	var c := cell_of(p)
 	var leaf := bd.z * bd.z * PI / (cell * cell)
-	var wt := dens * maxf(bd.w - bd.y, 0.0) if by_depth else k
-	lai[c * B + layer_of(bd.w)] += leaf
+	var wt := k
+	lai[c * B + layer(bd.w)] += leaf
 	if dark.size() == lai.size():
-		dark[c * B + layer_of(bd.w)] += leaf * wt
+		dark[c * B + layer(bd.w)] += leaf * wt
 	max_outer = maxf(max_outer, maxf(bd.x * 0.5, bd.z) * 1.1 + 0.05)
 	total[c] += leaf * wt
 

@@ -24,12 +24,12 @@ const RANDOM_GENES := [
 	["stages", 1, 4, "int"], ["offspring_mass", 0.03, 3.0, "log"],
 	["litter", 1, 1000, "log"], ["aging", 0.01, 1.0, "log"],
 	["comp_0", 0.05, 1.0, "lin"], ["comp_1", 0.05, 1.0, "lin"], ["comp_2", 0.05, 1.0, "lin"],
-	["comp_3", 0.05, 1.0, "lin"], ["stem_height", 0.0, 20.0, "lin"],
+	["comp_3", 0.05, 1.0, "lin"],
 ]
 ## Shown in the ranking. Every gene of RANDOM_GENES is summed per lineage (means when
 ## some genes evolve): any of them can be a map axis.
-const SHOWN := ["max_size", "width", "stem_height", "light_opt", "offspring_mass", "litter", "growth", "aging"]
-const HEADS := ["height", "width", "stem", "best light", "seed", "litter", "growth", "life"]
+const SHOWN := ["max_size", "width", "light_opt", "offspring_mass", "litter", "growth", "aging"]
+const HEADS := ["height", "width", "best light", "seed", "litter", "growth", "life"]
 const TOP := 14
 
 var runner: EvoRunner
@@ -650,8 +650,7 @@ static func _short(id: String) -> String:
 	return {"max_size": "height", "width": "width", "light_opt": "best light", "photo": "photo",
 			"uptake": "roots", "growth": "growth", "stages": "stages",
 			"offspring_mass": "seed mass", "litter": "litter", 
-			"aging": "aging", "comp_0": "body α", "comp_1": "body β", "comp_2": "body γ", "comp_3": "body δ",
-			"stem_height": "stem height"}.get(id, id)
+			"aging": "aging", "comp_0": "body α", "comp_1": "body β", "comp_2": "body γ", "comp_3": "body δ"}.get(id, id)
 
 
 func _title(t: String) -> Label:

@@ -34,10 +34,6 @@ static func is_plant(g: PackedFloat32Array) -> bool:
 	return gene(g, "mobility") <= 0.05 and gene(g, "flight") <= 0.05
 
 
-static func stem(rules: Dictionary) -> Vector2:
-	return Vector2(float(rules.get("stem_thickness", 0.02)), float(rules.get("stem_per_width", 0.05)))
-
-
 ## The share of rule life_upkeep its long life costs: lifespan / (lifespan + rule life_half),
 ## lifespan = 1 / (aging x aging_speed). Short lives: about lifespan / life_half; long ones
 ## level off; immortal (aging 0): 1, all of life_upkeep.
@@ -51,12 +47,12 @@ static func leaf_exp(rules: Dictionary) -> float:
 
 
 static func adult_mass(g: PackedFloat32Array, rules := {}) -> float:
-	return EvoLight.adult_mass(g, 0, stem(rules), leaf_exp(rules))
+	return EvoLight.adult_mass(g, 0, leaf_exp(rules))
 
 
 ## Its body at mass m (EvoLight.body): core width, core height, crown radius, top (m).
 static func body_at(g: PackedFloat32Array, m: float, rules := {}) -> Vector4:
-	return EvoLight.body(g, 0, pow(maxf(m, 0.0), 1.0 / 3.0), stem(rules), leaf_exp(rules))
+	return EvoLight.body(g, 0, pow(maxf(m, 0.0), 1.0 / 3.0), leaf_exp(rules))
 
 
 ## Height (its top) and crown width (m) of a body of mass m.
@@ -81,28 +77,23 @@ static func food_value(g: PackedFloat32Array, food: PackedFloat32Array, rules: D
 ## GPU (sys_metabolism, evo_gpu_shader): its crown's side branches, rule branch_support x
 ## width³ / top^branch_height_exp (top: its total height, stem + crown, 1 m or more: a tall
 ## plant holds wide branches more cheaply); its crown's height, rule crown_height_cost x
-## height²; its stem, rule stem_cost x its adult stem height (Hs, gene stem_height)^stem_cost_exp
-## x (its stem now / Hs)³ = x mass / adult mass: a growing plant pays its stem in proportion to
-## its size, the same per kg as its adult (none without a stem).
-static func shape_cost(bd: Vector4, rules: Dictionary, stem_adult: float) -> float:
+## height² (its height: from the ground, no stem).
+static func shape_cost(bd: Vector4, rules: Dictionary) -> float:
 	var cw := 2.0 * bd.z
 	var ch := maxf(bd.w - bd.y, 0.0)
 	var c := float(rules.get("branch_support", 0.08)) * cw * cw * cw \
 			/ pow(maxf(bd.w, 1.0), float(rules.get("branch_height_exp", 0.35))) \
 			+ float(rules.get("crown_height_cost", 0.2)) * ch * ch
-	if stem_adult > 0.0:
-		var f := bd.y / stem_adult
-		c += float(rules.get("stem_cost", 3.5)) * pow(stem_adult, float(rules.get("stem_cost_exp", 0.9))) * f * f * f
 	return c
 
 
 ## Energy per second of a body of mass m (energy in, out, by part).
 static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env := {}) -> Dictionary:
 	var s := pow(maxf(m, 0.0), 1.0 / 3.0)
-	var bd := EvoLight.body(g, 0, s, stem(rules), leaf_exp(rules))
-	var lv := EvoLight.leaf_volume(bd, float(rules.get("crown_density", 0.5)))
-	var leaf := lv.x                              # its leaves (the crown's volume): what they cost
-	var work := lv.y                              # the part that works (light fades inside)
+	var bd := EvoLight.body(g, 0, s, leaf_exp(rules))
+	var lv := EvoLight.leaf_volume(bd)
+	var leaf := lv.x                              # its volume: what its leaves cost
+	var work := lv.y                              # its top area: what works
 	var light: float = env.get("light", float(rules.light))
 	var moving: float = env.get("moving", 0.0 if is_plant(g) else 0.5)
 	var eating: float = env.get("eating", 0.0 if gene(g, "bite") <= 0.05 else 0.5)
@@ -119,8 +110,8 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 	var food_in := bite * food_value(g, food, rules) if bite > 0.0 else 0.0
 	var base := EvoLight.upkeep_mass(m, photo) * float(rules.upkeep_base)
 	# (growth and life upkeep: x its leaves' capacity, best light, like their upkeep)
-	# its shape: its crown's branches and height, its stem (shape_cost)
-	var side := shape_cost(bd, rules, gene(g, "stem_height")) if is_plant(g) else 0.0
+	# its shape: its crown's branches and height (shape_cost)
+	var side := shape_cost(bd, rules) if is_plant(g) else 0.0
 	var gup := float(rules.get("growth_upkeep", 0.3)) * gene(g, "growth") * leaf * lo if is_plant(g) else 0.0
 	var life := life_share(gene(g, "aging"), float(rules.get("aging_speed", 0.05)), float(rules.get("life_half", 2000.0)))
 	var lup := float(rules.get("life_upkeep", 0.4)) * life * leaf * lo if is_plant(g) else 0.0
@@ -506,8 +497,7 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 		var reach := float(rules.get("seed_reach", 5.0)) / pow(maxf(child, 1e-6), 1.0 / 3.0)
 		var abd := body_at(g, en["mass"], rules)
 		var crown := abd.z                         # (its adult crown's radius)
-		var under := exp(-(float(rules.get("crown_density", 0.5)) * maxf(abd.w - abd.y, 0.0)
-				if float(rules.get("shade_by_depth", 1.0)) > 0.5 else float(rules.get("crown_darkness", 1.5))))
+		var under := exp(-float(rules.get("crown_darkness", 1.5)))
 		var need := float(rules.get("germ_light", 0.5)) * minf(gene(g, "light_opt"), 1.0)
 		var out_frac := reach / maxf(crown + reach, 1e-6)   # (beyond its crown: the last `reach` of the spread)
 		if under < need and out_frac < 0.3:

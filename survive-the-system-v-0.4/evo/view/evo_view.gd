@@ -502,7 +502,7 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 		var cw := 0.0                             # its core: width, height
 		var ch := 0.0
 		if gen[i * G + photo_i] > 0.05:
-			var bd := EvoLight.body(gen, i * G, size[i], world.light.stem, world.light.lme)
+			var bd := EvoLight.body(gen, i * G, size[i], world.light.lme)
 			sw = maxf(2.0 * bd.z, 0.15)
 			sh = maxf(bd.w, 0.15)
 			cw = bd.x

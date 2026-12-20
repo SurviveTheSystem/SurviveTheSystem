@@ -27,12 +27,11 @@ const GROUPS := ["body", "composition", "metabolism", "senses", "lifecycle", "re
 const BASE_GENES := [
 	# BODY
 	# The adult's body (an upright cylinder: an animal's body, a plant's crown), height and
-	# width (m), and under it a stem (height 0: none; a plant's trunk). Adult mass =
-	# height x width² + stem width² x stem height (EvoLight.adult_mass).
+	# width (m), from the ground (no stem). Adult mass = height x width² (x leaf density:
+	# EvoLight.adult_mass).
 	# "log": mutation by a factor (small and big alike).
-	{"id": "max_size", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Adult height (m; plants: crown)"},
-	{"id": "width", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Adult width (m; plants: crown)"},
-	{"id": "stem_height", "group": "body", "min": 0.0, "max": 40.0, "default": 0.0, "mut": 0.02, "label": "Stem height (m; 0: none)"},
+	{"id": "max_size", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Adult height (m)"},
+	{"id": "width", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Adult width (m)"},
 	{"id": "mobility", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Mobility (speed)"},
 	{"id": "flight", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.03, "label": "Flight"},
 	{"id": "defence", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Defence"},

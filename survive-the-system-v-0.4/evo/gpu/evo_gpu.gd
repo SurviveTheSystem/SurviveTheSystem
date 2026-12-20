@@ -435,15 +435,10 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[30] = w.grid_movers.cell
 	p[31] = w.grid_still.cell
 	p[33] = float(r.get("germ_light", 0.5))
-	p[38] = float(r.get("stem_thickness", 0.02))
-	p[32] = float(r.get("stem_per_width", 0.05))
+	p[38] = float(r.get("light_layer", 1.0))
 	p[39] = float(r.get("exclusion", 1.0))
 	p[35] = float(r.get("light_damage", 0.05))
-	p[36] = float(r.get("stem_cost", 3.5))
 	p[49] = float(r.get("branch_height_exp", 0.35))
-	p[63] = float(r.get("stem_cost_exp", 0.9))
-	p[52] = float(r.get("crown_density", 0.5))
-	p[34] = float(r.get("shade_by_depth", 1.0))
 	p[37] = float(r.get("leaf_mass_exp", 0.5))
 	p[57] = float(r.get("aging_speed", 0.05))
 	p[53] = float(r.get("seed_reach", 5.0))
@@ -516,8 +511,7 @@ static func _defines() -> String:
 			"G_OMASS": "offspring_mass", "G_LITTER": "litter",
 			"G_MUTATION": "mutation", "G_AGING": "aging",
 			"G_COMMIT": "commitment", "G_THINK": "think_every", "G_MAXS": "max_size",
-			"G_MOB": "mobility", "G_FLY": "flight", "G_DEF": "defence", "G_COMP": "comp_0", "G_WIDTH": "width",
-			"G_STEMH": "stem_height"}
+			"G_MOB": "mobility", "G_FLY": "flight", "G_DEF": "defence", "G_COMP": "comp_0", "G_WIDTH": "width"}
 	for k in genes:
 		d.append("#define %s %d" % [k, EvoRegistry.index_of(genes[k])])
 	for inp in ["hunger", "grown", "food_near", "food_quality", "food_scent", "food_any",

@@ -103,7 +103,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define BS 1000000.0
 #define LS 100000.0
 #define SCS 10000.0
-#define LAYERS 32
+#define LAYERS 64
 #define MAX_CROWN 40.0
 #define MOVERS_MAX 32
 #define FOOD_ENOUGH 12
@@ -195,12 +195,9 @@ layout(push_constant, std430) uniform PC {
 #define P_MG_CELL 30
 #define P_SG_CELL 31
 #define P_GERM 33
-#define P_STEMW 32                               // rule stem_per_width: a stem is also this x its crown's width wide
-#define P_STEM 38                                // rule stem_thickness: a stem >= this x the plant's total height^1.5 wide
+#define P_LAYERH 38                              // rule light_layer: height layers this thick (m)
 #define P_EXCL 39                                // rule exclusion: plants take room (stems hard, crowns overlap: the lower gets no light)
 #define P_DMG 35
-#define P_STEMC 36                                // rule stem_cost: a stem costs this x its height^P_STEMX per s
-#define P_STEMX 63                                // rule stem_cost_exp
 #define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
 #define P_GMASS 54                               // rule germ_mass: a seed germinates with chance m² / (m² + this²)
 #define P_GUP 55                                 // rule growth_upkeep: x growth gene x leaf area, per s
@@ -213,8 +210,6 @@ layout(push_constant, std430) uniform PC {
 #define P_IMMB 59                                // rule immortal_below: the floor of the genes that have one (aging)
 #define P_AGESP 57                               // rule aging_speed: wear per s = aging gene x this; dies at 1
 #define P_LME 37                                 // rule leaf_mass_exp: crown mass x min(best light, 1)^this (EvoLight.leaf_density)
-#define P_DENS 52                                // rule crown_density: light fades inside a crown, exp(-this depth)
-#define P_SHDEPTH 34                             // rule shade_by_depth: > 0.5: a crown shades exp(-crown_density x its height)
 #define P_CTRL 50                                // 50, 51: the controlled agent's wanted direction (x, z)
 #define P_GATHER 48                              // K_GATHER: chance that a living plant is taken
 #define P_PT 40                                  // perturbation: strength, target, lo, hi, log, high, sharp, salt
@@ -433,47 +428,31 @@ void k_light_clear(int o) {
 	if (o < PI[PI_L_W] * PI[PI_L_H] * LAYERS) { LAI[o] = 0; LDARK[o] = 0; }
 }
 // Light slot of a crown this high at p (EvoLight.layer_of)
-// Height layers (EvoLight.layer_of): 0.5 m up to 4 m, 1 m up to 12 m, 2 m above
+// Height layers (EvoLight.layer_of): each P_LAYERH thick, the last takes the rest
 int layer_of(float h) {
-	h += 0.001;
-	if (h < 4.0) return max(int(h * 2.0), 0);
-	if (h < 12.0) return 8 + int(h - 4.0);
-	return min(16 + int((h - 12.0) * 0.5), LAYERS - 1);
+	return clamp(int((h + 0.001) / max(P[P_LAYERH], 0.01)), 0, LAYERS - 1);
 }
 int light_slot(vec3 p, float h) {
 	return cell_in(p, P[P_L_CELL], PI[PI_L_W], PI[PI_L_H]) * LAYERS + layer_of(h);
 }
-// A body (EvoLight.body): its main body, a plant's crown (height H, width W) on a stem
-// (height Hs, width Ws; Hs 0: none), stem support P_STEM. At size s: (stem width, stem
-// height, crown radius, top)
-// An adult's stem width (EvoLight.stem_width): holds the whole plant up (total height) + carries its crown
-float stem_w(float Hs, float H, float W) { return Hs > 0.0 ? P[P_STEM] * pow(Hs + H, 1.5) + P[P_STEMW] * W : 0.0; }
+// A body (EvoLight.body): one cylinder, height H from the ground, width W. At size s:
+// (0, 0, radius, height)
 // Share of life_upkeep its long life costs (EvoCosts.life_share): lifespan / (lifespan + life_half)
 float life_share(float r) { return P[P_LHALF] > 0.0 ? 1.0 / (1.0 + P[P_LHALF] * r * P[P_AGESP]) : 1.0; }
 // Mass per unit of crown volume (EvoLight.leaf_density): thin shade leaves weigh less
 float leaf_density(float lo, float photo) {
 	return P[P_LME] > 0.0 ? 1.0 - min(photo * 2.0, 1.0) * (1.0 - pow(clamp(lo, 1e-4, 1.0), P[P_LME])) : 1.0;
 }
-vec4 body_v(float H, float W, float Hs, float s, float dens) {
-	float Ws = stem_w(Hs, H, W);
-	float f = s / pow(max(H * W * W * dens + Ws * Ws * Hs, 1e-6), 1.0 / 3.0);
-	return vec4(f * Ws, f * Hs, f * 0.5 * W, f * (Hs + H));
+vec4 body_v(float H, float W, float s, float dens) {
+	float f = s / pow(max(H * W * W * dens, 1e-6), 1.0 / 3.0);
+	return vec4(0.0, 0.0, f * 0.5 * W, f * H);
 }
-vec4 body_of(int o, float s) { return body_v(GEN[o + G_MAXS], GEN[o + G_WIDTH], GEN[o + G_STEMH], s, leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO])); }
-vec4 body_q(int qg, float s) { return body_v(QGEN[qg + G_MAXS], QGEN[qg + G_WIDTH], QGEN[qg + G_STEMH], s, leaf_density(QGEN[qg + G_LOPT], QGEN[qg + G_PHOTO])); }
+vec4 body_of(int o, float s) { return body_v(GEN[o + G_MAXS], GEN[o + G_WIDTH], s, leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO])); }
+vec4 body_q(int qg, float s) { return body_v(QGEN[qg + G_MAXS], QGEN[qg + G_WIDTH], s, leaf_density(QGEN[qg + G_LOPT], QGEN[qg + G_PHOTO])); }
 float height_of(int o, float s) { return body_of(o, s).w; }
 float crown_of(int o, float s) { return 2.0 * body_of(o, s).z; }     // crown width
-float stem_mass(int o) { float Hs = GEN[o + G_STEMH], Ws = stem_w(Hs, GEN[o + G_MAXS], GEN[o + G_WIDTH]); return Ws * Ws * Hs; }
-float adult_mass(int o) { float W = GEN[o + G_WIDTH]; return max(GEN[o + G_MAXS] * W * W * leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO]) + stem_mass(o), 1e-6); }
-// Mass that costs upkeep (EvoLight.upkeep_mass): a plant none (its leaves cost by their
-// volume, its stem by its height: P_STEMC)
-// Its stem's cost (EvoCosts.shape_cost): its adult's, x (its stem now / adult stem)³ (= mass /
-// adult mass): a growing plant pays it in proportion to its size
-float stem_cost(float Hs, float now) {
-	if (Hs <= 0.0) return 0.0;
-	float f = now / Hs;
-	return P[P_STEMC] * pow(Hs, P[P_STEMX]) * f * f * f;
-}
+float adult_mass(int o) { float W = GEN[o + G_WIDTH]; return max(GEN[o + G_MAXS] * W * W * leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO]), 1e-6); }
+// Mass that costs upkeep (EvoLight.upkeep_mass): a plant none (its leaves cost by their volume)
 float upkeep_mass(float m, float photo) {
 	return m - min(photo * 2.0, 1.0) * m;
 }
@@ -591,8 +570,8 @@ float crown_per(vec3 q, float d, out int m) {
 bool in_canopy(int i) {
 	return ai(i, I_STATE) == ALIVE && (ai(i, I_TIER) == 0 || GEN[i * G + G_PHOTO] > 0.05);
 }
-// Darkness of one crown's worth (EvoLight: dark): crown_density x its crown's height, or crown_darkness
-float crown_dark(vec4 bd) { return P[P_SHDEPTH] > 0.5 ? P[P_DENS] * max(bd.w - bd.y, 0.0) : P[P_DARK]; }
+// Darkness of one crown's worth (EvoLight: dark): crown_darkness, every crown alike
+float crown_dark(vec4 bd) { return P[P_DARK]; }
 void k_light_add(int i) {
 	if (i >= count() || !in_canopy(i)) return;
 	vec4 bd = body_of(i * G, af(i, F_SIZE));
@@ -1146,11 +1125,10 @@ void k_metab_request(int i) {
 	float mass = af(i, F_BIOMASS);
 	float s = af(i, F_SIZE);
 	vec4 bd = body_of(o, s);
-	// its leaves fill its crown (EvoLight.leaf_volume): leaf = the volume (what they cost),
-	// work = the part that works (light fades inside: exp(-crown_density x depth))
-	float hc = max(bd.w - bd.y, 0.0), kh = P[P_DENS] * hc, A = 3.14159265 * bd.z * bd.z;
+	// its leaves (EvoLight.leaf_volume): leaf = its volume (what they cost), work = its top area
+	float hc = max(bd.w - bd.y, 0.0), A = 3.14159265 * bd.z * bd.z;
 	float leaf = A * hc;
-	float work = kh < 1e-3 ? leaf * (1.0 - 0.5 * kh) : A * (1.0 - exp(-kh)) / P[P_DENS];
+	float work = A;
 	float photo = GEN[o + G_PHOTO];
 	float adult = adult_mass(o);
 	float um = upkeep_mass(mass, photo);
@@ -1163,8 +1141,7 @@ void k_metab_request(int i) {
 		float side = (P[P_GUP] * GEN[o + G_GROWTH]          // its growth capacity (rule growth_upkeep)
 					+ P[P_LUP] * life_share(GEN[o + G_AGING])) * leaf   // its life's length (rule life_upkeep)
 				* lo                                         // x its leaves' capacity (best light)
-				+ P[P_BSUP] * 8.0 * bd.z * bd.z * bd.z / pow(max(bd.w, 1.0), P[P_BEXP]) + P[P_HCOST] * hc * hc   // its shape (EvoCosts.shape_cost)
-				+ stem_cost(GEN[o + G_STEMH], bd.y);
+				+ P[P_BSUP] * 8.0 * bd.z * bd.z * bd.z / pow(max(bd.w, 1.0), P[P_BEXP]) + P[P_HCOST] * hc * hc;  // its shape (EvoCosts.shape_cost)
 		e += photo * (work * (lo * pr * P[P_PHOTO_RATE] - dm) - leaf * lo * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step - side * step
 				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
 					+ P[P_MOVE_C] * 0.3 * GEN[o + G_MOB] + P[P_FLY_C] * 0.3 * GEN[o + G_FLY]) * step;
@@ -1728,8 +1705,7 @@ void k_lin_light(int i) {
 	if (lk < 0) return;
 	int o = i * G;
 	vec4 bd = body_of(o, af(i, F_SIZE));
-	float kh = P[P_DENS] * max(bd.w - bd.y, 0.0), A = 3.14159265 * bd.z * bd.z;   // its working leaves (EvoLight.leaf_volume)
-	float leaf = kh < 1e-3 ? A * max(bd.w - bd.y, 0.0) * (1.0 - 0.5 * kh) : A * (1.0 - exp(-kh)) / P[P_DENS];
+	float leaf = 3.14159265 * bd.z * bd.z;       // its working leaves: its top area (EvoLight.leaf_volume)
 	atomicAdd(LIN[lk * LINS + 3], int(af(i, F_LIGHT) * af(i, F_SHARE) * leaf * 100.0));
 }
 // a sample of the living plants (EvoWorld.sample_living): each taken with chance P_GATHER

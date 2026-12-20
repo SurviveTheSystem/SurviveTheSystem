@@ -258,7 +258,7 @@ func sense(w: EvoWorld, i: int) -> void:
 	var cap: float = maxf(_biomass[i] * w.rules.energy_cap, 1e-6)
 	var b := i * NI
 	_inputs[b + _i_hunger] = clampf(1.0 - _energy[i] / cap, 0.0, 1.0)
-	_inputs[b + _i_grown] = clampf(_biomass[i] / maxf(EvoLight.adult_mass(_gen, o, w.light.stem, w.light.lme), 1e-6), 0.0, 1.0)
+	_inputs[b + _i_grown] = clampf(_biomass[i] / maxf(EvoLight.adult_mass(_gen, o, w.light.lme), 1e-6), 0.0, 1.0)
 	var near := 1.0 - food_d / rng if best_food >= 0 else 0.0
 	_inputs[b + _i_food_near] = clampf(near, 0.0, 1.0)
 	_inputs[b + _i_food_quality] = clampf(food_v, 0.0, 1.0)

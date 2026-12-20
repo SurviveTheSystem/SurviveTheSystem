@@ -528,7 +528,7 @@ func _hover_at(m: Vector2) -> void:
 	var G := w.pop.genes
 	if w.pop.state[i] == EvoPopulation.ALIVE and w.pop.tier[i] == 0 \
 			and w.pop.genome[i * G + EvoRegistry.index_of("photo")] > 0.05:
-		var bd := EvoLight.body(w.pop.genome, i * G, w.pop.size[i], w.light.stem, w.light.lme)
+		var bd := EvoLight.body(w.pop.genome, i * G, w.pop.size[i], w.light.lme)
 		r = maxf(bd.z, 0.3) * 1.08                # its crown's edge, at its top
 		y = p.y + bd.w
 	_hover.global_position = Vector3(p.x, y, p.z)

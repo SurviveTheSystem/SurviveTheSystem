@@ -295,18 +295,13 @@ var rules := {
 	"light": 1.0,             # sunlight at noon (0..1)
 	"day_length": 0.0,        # seconds of a day / night cycle (0 = always noon)
 	"night_light": 0.1,       # sunlight at midnight (0..1), with a day / night cycle
-	"stem_thickness": 0.02,   # stem width: this x the plant's total height (stem + crown)^1.5 (to hold it up, McMahon) ...
-	"stem_per_width": 0.05,   # ... + this x its crown's width (to carry its crown: a crown about 20 x the stem's width)
 	"branch_support": 0.08,   # a plant's crown costs this x its width³ / (its total height, 1 m or more)^branch_height_exp per second (side branches: longer ones need more wood; a tall plant holds them more cheaply)
-	"branch_height_exp": 0.35, # how much a plant's height (stem + crown) eases its branches' cost (0: not at all, 1: their cost / its height)
+	"branch_height_exp": 0.35, # how much a plant's height eases its branches' cost (0: not at all, 1: their cost / its height)
 	"crown_height_cost": 0.2, # a plant's crown costs this x its height² per second (holding a tall crown up)
-	"stem_cost": 3.5,         # a plant's stem costs this x its height^stem_cost_exp per second (0: free; no stem: nothing)
-	"stem_cost_exp": 0.9,     # (below 1: even a short stem costs: it needs a big crown to pay)
 	"exclusion": 1.0,         # 1: nothing grows into a stem; overlapping crowns: the lower gets no light there; no seed sprouts in a crown or stem (0: off)
-	"crown_darkness": 1.5,    # shade_by_depth off: how dark one crown is, light under n crowns = exp(-this x n) (1.5: 22%)
+	"crown_darkness": 1.5,    # how dark one crown is, whatever its size: light under n crowns = exp(-this x n) (1.5: 22%)
+	"light_layer": 1.0,       # height layers this thick (m): tops in the same layer share its light, lower ones get the shade of those above
 	"leaf_mass_exp": 0.5,     # thin shade leaves weigh less: a plant crown's mass = H x W² x min(best light, 1)^this (0: all alike; EvoLight.leaf_density)
-	"crown_density": 0.5,     # leaves fill a crown; light fades inside it, exp(-this x depth): its working leaves top area x (1 - exp(-this x height)) / this (EvoLight.leaf_volume)
-	"shade_by_depth": 1.0,    # 1: a crown's shade below = exp(-crown_density x its height); 0: exp(-crown_darkness) whatever its height
 	"seed_reach": 5.0,        # offspring land up to this / their size (mass^1/3) beyond the parent's crown (from its centre: random 0 .. crown radius + that): heavy seeds fall close
 	"germ_mass": 0.12,        # a plant's seed germinates with chance m² / (m² + this²): S-shaped, half at this mass, ~95% at 4x (0: always)
 	"growth_upkeep": 0.3,     # a plant's growth capacity costs this x its growth gene per m² of leaf per second, always, x its best light (fast growth: costly in shade)
@@ -553,7 +548,7 @@ func lineage_stats() -> Dictionary:
 		var line := p.lineage[i]
 		if line - lin_base < 0 or line - lin_base >= LIN_MAX:
 			continue
-		var leaf := EvoLight.leaf_volume(body_of(i), float(rules.get("crown_density", 0.5))).y
+		var leaf := EvoLight.leaf_volume(body_of(i)).y
 		var o: PackedFloat64Array = out.get(line, PackedFloat64Array([0.0, 0.0, 0.0, 0.0]))
 		o[3] += p.light[i] * p.share[i] * leaf
 		out[line] = o
@@ -1000,7 +995,7 @@ func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from
 	for v in body:
 		m += v
 	var s := EvoPopulation.size_of(m)
-	var bd := EvoLight.body(g, 0, s, light.stem, light.lme)
+	var bd := EvoLight.body(g, 0, s, light.lme)
 	var gm := float(rules.get("germ_mass", 0.12))
 	if from >= 0 and plant and gm > 0.0 and rng.randf() >= m * m / (m * m + gm * gm):
 		return SEED_DUD                           # germination: heavy seeds more often
@@ -1015,8 +1010,7 @@ func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from
 
 ## The light pass (EvoLight.update) with this world's rules.
 func _light_update() -> void:
-	light.dens = float(rules.get("crown_density", 0.5))
-	light.by_depth = float(rules.get("shade_by_depth", 1.0)) > 0.5
+	light.lh = float(rules.get("light_layer", 1.0))
 	light.update(pop, rules.crown_darkness)
 	if _excl:
 		_crowd_shares()
@@ -1071,10 +1065,10 @@ func _crown_overlap(j: int, at: Vector3, a: Vector4) -> float:
 
 
 
-## The rules of bodies (stem support, crown density, exclusion), read each step.
+## The rules of bodies (leaf mass, light layers, exclusion), read each step.
 var _excl := true
 func _body_rules() -> void:
-	light.stem = EvoCosts.stem(rules)
+	light.lh = float(rules.get("light_layer", 1.0))
 	light.lme = float(rules.get("leaf_mass_exp", 0.5))
 	_excl = float(rules.get("exclusion", 1.0)) > 0.5
 	light.excl = _excl
@@ -1082,7 +1076,7 @@ func _body_rules() -> void:
 
 ## Agent i's body now (EvoLight.body): core width, core height, crown radius, top.
 func body_of(i: int) -> Vector4:
-	return EvoLight.body(pop.genome, i * pop.genes, pop.size[i], light.stem, light.lme)
+	return EvoLight.body(pop.genome, i * pop.genes, pop.size[i], light.lme)
 
 
 ## Exclusion (rule exclusion): would a plant with body bd (EvoLight.body) at `at` touch the

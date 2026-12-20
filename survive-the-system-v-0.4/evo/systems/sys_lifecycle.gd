@@ -35,7 +35,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 		age[i] += step
 		var stages := maxi(int(gen[o + _stages]), 1)
 		if stage[i] < stages - 1:
-			var target := EvoLight.adult_mass(gen, o, w.light.stem, w.light.lme) * float(stage[i] + 1) / stages
+			var target := EvoLight.adult_mass(gen, o, w.light.lme) * float(stage[i] + 1) / stages
 			if biomass[i] >= target * 0.95:       # (a plant too: its stages come with its mass)
 				stage[i] += 1
 		if age[i] * gen[o + _aging] * _agesp >= 1.0 and i != w.immortal:   # worn out (wear: age x aging x aging_speed)

@@ -6,7 +6,7 @@ extends Window
 ## use, so the map follows any rule change by itself. A test: the sliders never change a
 ## world's rules.
 ##
-## Light: a canopy of top `canopy top` m; a plant whose top (stem + crown) is 4 m or more
+## Light: a canopy of top `canopy top` m; a plant whose top is 4 m or more
 ## below it gets `light below`, one at its top or above gets `sky light`, linear between.
 
 const N := 48                                  # cells per axis
@@ -19,9 +19,8 @@ const MID := Color(0.2, 0.2, 0.22)
 
 ## [key, label, lo, hi, log, group, tip]; group: gene / light / rule. Any of them can be an axis.
 const PARAMS := [
-	["width", "Crown width W (m)", 0.2, 40.0, true, "gene", "Gene width: the adult crown's width"],
-	["max_size", "Crown height H (m)", 0.2, 40.0, true, "gene", "Gene max_size: the adult crown's height"],
-	["stem_height", "Stem height (m)", 0.0, 40.0, false, "gene", "Gene stem_height: the crown sits on it (0: no stem)"],
+	["width", "Width W (m)", 0.2, 40.0, true, "gene", "Gene width: the adult's width"],
+	["max_size", "Height H (m)", 0.2, 40.0, true, "gene", "Gene max_size: the adult's height (from the ground, no stem)"],
 	["light_opt", "Best light", 0.05, 3.0, true, "gene", "Its leaves' capacity (gene light_opt)"],
 	["photo", "Photosynthesis", 0.0, 1.0, false, "gene", "Gene photo"],
 	["growth", "Growth", 0.01, 1.0, true, "gene", "Gene growth (growth_upkeep is paid on it)"],
@@ -32,25 +31,20 @@ const PARAMS := [
 	["photo_rate", "photo_rate", 0.0, 3.0, false, "rule", ""],
 	["photo_cost", "photo_cost", 0.0, 1.0, false, "rule", ""],
 	["light_damage", "light_damage", 0.0, 0.3, false, "rule", ""],
-	["crown_density", "crown_density", 0.01, 2.0, true, "rule", ""],
 	["leaf_mass_exp", "leaf_mass_exp", 0.0, 1.0, false, "rule", ""],
 	["growth_upkeep", "growth_upkeep", 0.0, 1.0, false, "rule", ""],
 	["life_upkeep", "life_upkeep", 0.0, 1.0, false, "rule", ""],
 	["life_half", "life_half", 100.0, 20000.0, true, "rule", ""],
 	["aging_speed", "aging_speed", 0.005, 0.2, true, "rule", ""],
-	["stem_thickness", "stem_thickness", 0.0, 0.1, false, "rule", ""],
-	["stem_per_width", "stem_per_width", 0.0, 0.2, false, "rule", ""],
 	["upkeep_base", "upkeep_base", 0.0, 1.0, false, "rule", ""],
 	["branch_support", "branch_support", 0.0, 1.0, false, "rule", ""],
 	["branch_height_exp", "branch_height_exp", 0.0, 1.0, false, "rule", ""],
 	["crown_height_cost", "crown_height_cost", 0.0, 1.0, false, "rule", ""],
-	["stem_cost", "stem_cost", 0.0, 10.0, false, "rule", ""],
-	["stem_cost_exp", "stem_cost_exp", 0.2, 1.5, false, "rule", ""],
 ]
-const GENE_START := {"width": 5.0, "max_size": 4.0, "stem_height": 12.0, "light_opt": 0.8, "photo": 1.0,
+const GENE_START := {"width": 5.0, "max_size": 4.0, "light_opt": 0.8, "photo": 1.0,
 		"growth": 0.1, "aging": 0.02}
 const LIGHT_START := {"sky": 1.0, "canopy": 0.0, "below": 0.2}
-const GENE_KEYS := ["width", "max_size", "stem_height", "light_opt", "photo", "growth", "aging"]
+const GENE_KEYS := ["width", "max_size", "light_opt", "photo", "growth", "aging"]
 
 var world: EvoWorld                            # its rules: the starting point ("World rules")
 var v := {}                                    # every slider's value
@@ -84,7 +78,7 @@ func _ready() -> void:
 	root.add_child(left)
 	var bar := HBoxContainer.new()
 	left.add_child(bar)
-	for t in ["Net per kg of plant (growth power)", "Net total (energy / s)", "Net per m³ of leaf"]:
+	for t in ["Net per kg of plant (growth power)", "Net total (energy / s)", "Net per m³ of plant"]:
 		_mode.add_item(t)
 	_mode.item_selected.connect(func(_i: int): _dirty = true)
 	bar.add_child(_mode)
@@ -376,7 +370,7 @@ func budget(over: Dictionary, base_rules := {}) -> Dictionary:
 		gd[k] = vals[k]
 	var g := EvoGenome.make(gd)
 	var m := EvoCosts.adult_mass(g, r)
-	var top: float = vals.stem_height + vals.max_size
+	var top: float = vals.max_size
 	var light: float = vals.sky
 	if vals.canopy > 0.0:
 		light = lerpf(vals.below, vals.sky, clampf((top - (vals.canopy - 4.0)) / 4.0, 0.0, 1.0))
@@ -385,8 +379,7 @@ func budget(over: Dictionary, base_rules := {}) -> Dictionary:
 	d["mass"] = m
 	d["light"] = light
 	d["top"] = top
-	d["stem_w"] = bd.x
-	d["leaf_m3"] = EvoLight.leaf_volume(bd, float(r.get("crown_density", 0.5))).x
+	d["leaf_m3"] = EvoLight.leaf_volume(bd).x
 	return d
 
 
@@ -412,12 +405,11 @@ func show_info(i: int, j: int, prefix: String) -> void:
 	var d := budget(over)
 	var vals := v.duplicate()
 	vals.merge(over, true)
-	_info.text = ("%s%s %s, %s %s  ·  crown %s x %s m, top %s m, light %s, mass %s kg%s\n" % [prefix,
+	_info.text = ("%s%s %s, %s %s  ·  %s m wide x %s m high, light %s, mass %s kg\n" % [prefix,
 			spec_of(x_key)[1], fmt(over[x_key]), spec_of(y_key)[1], fmt(over[y_key]),
-			fmt(vals.width), fmt(vals.max_size), fmt(d.top), fmt(d.light), fmt(d.mass),
-			(", stem %s m wide" % fmt(d.stem_w)) if vals.stem_height > 0.0 else ""]) \
-			+ "Net %s /s  (per kg %s, per m³ of leaf %s)\n" % [fmt(d.net), fmt(d.net / maxf(d.mass, 1e-9)), fmt(d.net / maxf(d.leaf_m3, 1e-9))] \
-			+ "In %s  |  out: leaves %s, light damage %s, life upkeep %s, growth upkeep %s, body %s, shape (branches, crown height, stem) %s" % [
+			fmt(vals.width), fmt(vals.max_size), fmt(d.light), fmt(d.mass)]) \
+			+ "Net %s /s  (per kg %s, per m³ %s)\n" % [fmt(d.net), fmt(d.net / maxf(d.mass, 1e-9)), fmt(d.net / maxf(d.leaf_m3, 1e-9))] \
+			+ "In %s  |  out: leaves %s, light damage %s, life upkeep %s, growth upkeep %s, body %s, shape (branches, height) %s" % [
 			fmt(d.light_in), fmt(d.leaves), fmt(d.damage), fmt(d.life_upkeep), fmt(d.growth_upkeep), fmt(d.body), fmt(d.side)]
 
 

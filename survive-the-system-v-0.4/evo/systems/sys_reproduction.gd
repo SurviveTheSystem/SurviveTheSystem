@@ -54,7 +54,7 @@ func tick(w: EvoWorld, _dt: float) -> void:
 		var share := child_mass / biomass[i]
 		# how far, from its centre: 0 .. its crown's radius + seed_reach / seed size (heavy seeds
 		# fall close; at most `reach` beyond its crown's edge)
-		var disp := EvoLight.body(gen, o, size[i], w.light.stem, w.light.lme).z + reach / pow(child_mass, 1.0 / 3.0)
+		var disp := EvoLight.body(gen, o, size[i], w.light.lme).z + reach / pow(child_mass, 1.0 / 3.0)
 		for c in litter * litters:
 			# The child's body: a slice of the parent's (same proportions)
 			var body := PackedFloat32Array()

@@ -739,11 +739,11 @@ func _update_costs() -> void:
 		leaf_all += r[1]
 	if leaf_all > 1e-5:
 		var row := HBoxContainer.new()
-		row.tooltip_text = ("Everything its leaves cost: they fill its crown (top area x height). Their upkeep (rule photo_cost), " +
-				"its growth capacity (rule growth_upkeep x growth gene) and its long life (rule life_upkeep x lifespan / (lifespan + life_half)), per m³ of crown, always. " +
+		row.tooltip_text = ("Everything its leaves cost: by its volume (top area x height). Their upkeep (rule photo_cost), " +
+				"its growth capacity (rule growth_upkeep x growth gene) and its long life (rule life_upkeep x lifespan / (lifespan + life_half)), per m³ of plant, always. " +
 				"All x its best light: shade leaves are thin and cheap. And light damage on the leaves that work " +
-				"(rule light_damage x L² / best light; light fades inside the crown, rule crown_density). " +
-				"And its shape: its crown's side branches (rule branch_support x width³ / total height^branch_height_exp), its crown's height (rule crown_height_cost x height²) and its stem (rule stem_cost x stem height^stem_cost_exp)")
+				"(rule light_damage x L² / best light; only its top area works). " +
+				"And its shape: its crown's side branches (rule branch_support x width³ / total height^branch_height_exp) and its height (rule crown_height_cost x height²)")
 		var l := _text("Leaf costs")
 		l.custom_minimum_size.x = 150
 		l.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -842,13 +842,14 @@ func _update_costs() -> void:
 			g2.add_child(_text(r[1], EvoTheme.BAD if r[0] == "Breaks even" and comp < 0.0 else Color.WHITE, 12))
 		_light_box.add_child(g2)
 		var bd := EvoCosts.body_at(genome, en["mass"], rules)
-		var shape := _text("Adult: %.1f m high (layer %d / %d) · crown %.1f m wide, %.1f m² of leaves · %s" % [
-				EvoCosts.shape_at(genome, en["mass"], rules).x, EvoLight.layer_of(EvoCosts.shape_at(genome, en["mass"], rules).x) + 1,
-				EvoLight.B, 2.0 * bd.z, EvoLight.leaf_area(bd.z),
-				("stem %.2f m wide, %.1f m high" % [bd.x, bd.y]) if bd.y > 0.0 else "no stem"], EvoTheme.DIM, 12, true)
-		shape.tooltip_text = ("Crowns above it shade it, it shades those below (layers by height). Leaf area = its crown seen from above " +
-				"(π width² / 4): what makes and costs energy. Crowns may overlap: the lower one gets no light there. A stem lifts " +
-				"its crown; its width follows: stem_thickness x the plant's total height (stem + crown)^1.5 (to hold it up) + stem_per_width x its crown's width (to carry it)")
+		var lh := float(rules.get("light_layer", 1.0))
+		var adult_h := EvoCosts.shape_at(genome, en["mass"], rules).x
+		var shape := _text("Adult: %.1f m high (light layer %d, %.1f to %.1f m) · %.1f m wide, %.1f m² of leaves" % [
+				adult_h, EvoLight.layer_of(adult_h, lh) + 1, EvoLight.layer_of(adult_h, lh) * lh, (EvoLight.layer_of(adult_h, lh) + 1) * lh,
+				2.0 * bd.z, EvoLight.leaf_area(bd.z)], EvoTheme.DIM, 12, true)
+		shape.tooltip_text = ("Its leaves are its top: its top area (π width² / 4) makes energy; its volume (top area x height) " +
+				"costs. Height layers rule light_layer thick: plants whose tops are in the same layer share the light where they " +
+				"overlap; those in lower layers get the shade of every crown above (crown_darkness each).")
 		shape.mouse_filter = Control.MOUSE_FILTER_PASS
 		_light_box.add_child(shape)
 
@@ -1038,7 +1039,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 				["body", "up_body", "Its body's upkeep (rule upkeep_base; a plant pays none)"],
 				["growth upkeep", "up_growth", "Its growth capacity, always (rule growth_upkeep x growth gene x leaf area x best light)"],
 				["life upkeep", "up_life", "A long life, always (rule life_upkeep x lifespan / (lifespan + life_half) x leaf volume x best light)"],
-				["shape", "up_shape", "Its crown's branches, its crown's height and its stem (rules branch_support x width³ / total height^branch_height_exp, crown_height_cost x height², stem_cost x stem height^stem_cost_exp)"],
+				["shape", "up_shape", "Its branches and its height (rules branch_support x width³ / height^branch_height_exp, crown_height_cost x height²)"],
 				["defence, moving", "up_other", "Defence, moving and flying"]]:
 			var v: float = b[r[1]]
 			if v > 1e-6:
