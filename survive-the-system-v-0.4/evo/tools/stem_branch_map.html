@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stem, width and height energy maps</title>
+<style>
+:root{--bg:#ffffff;--text:#1a1a1a;--muted:#666666;--border:rgba(11,11,11,0.12)}
+@media (prefers-color-scheme: dark){:root{--bg:#191919;--text:#efefef;--muted:#9c9c9c;--border:rgba(255,255,255,0.12)}}
+body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:16px}
+h1{font-size:18px;font-weight:500;margin:0 0 4px}
+p.sub{font-size:13px;color:var(--muted);margin:0 0 8px;max-width:1100px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+.maps{display:flex;flex-wrap:wrap;gap:10px}
+.maps figure{margin:0}.maps figcaption{font-size:12px;color:var(--muted);text-align:center}
+canvas{display:block}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 18px;margin:4px 0;max-width:1300px}
+.r{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.r label{width:120px;flex-shrink:0}.r input{flex:1;min-width:0}.r span{width:50px;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
+.r.new label{color:#d08a00;font-weight:500}
+.h{font-size:13px;font-weight:500;margin:12px 0 2px}
+button,select{font:inherit;font-size:13px;padding:5px 10px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--text);cursor:pointer}
+select option{color:#1a1a1a}
+#info{font-size:12px;color:var(--muted);min-height:34px;margin:6px 0;font-variant-numeric:tabular-nums;max-width:1300px}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin:4px 0;flex-wrap:wrap}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+</style>
+</head>
+<body>
+<h1>Stem, crown width and crown height: where an adult plant gains energy</h1>
+<p class="sub">Same equations as the game (EvoCosts.energy_at, EvoLight.body), with the proposed rules in orange: branch cost = branch_support × W³ / (tree height)^branch_height_exp (0: today's rule, 1: version (b)) and stem cost = stem_cost × (stem height)^stem_cost_exp per second (set wood_upkeep 0: the stem cost replaces it), crown height cost = crown_height_cost × H^crown_height_exp. Each map shows two genes; the third is either the best value for that cell or the slider's value.</p>
+<div class="bar">
+<select id="mode"><option value="kg">Net per kg of plant (growth power)</option><option value="tot">Net total (energy / s)</option></select>
+<select id="third"><option value="best">Third gene: best value per cell</option><option value="fixed">Third gene: slider value</option></select>
+<button id="pDef">Default rules</button><button id="pRs">Random-sow rules (plant_test2)</button><button id="pProp">Proposal 1: (b) 0.5, stem_cost 0.5</button><button id="pProp2">Proposal 2: wider, stem-driven</button><button id="pProp3">Proposal 3: steep narrow band (H³)</button>
+</div>
+<div class="legend"><span><span class="sw" style="background:#257de0"></span>gains</span><span><span class="sw" style="background:#ec4647"></span>loses</span><span><span class="sw" style="background:#000;outline:1px solid #888"></span>break-even line</span><span>white dashes: best per kg (of the y gene, for each x)</span><span>ring: slider values</span></div>
+<div class="maps">
+<figure><canvas id="c0" width="420" height="360"></canvas><figcaption>crown height H vs stem height</figcaption></figure>
+<figure><canvas id="c1" width="420" height="360"></canvas><figcaption>crown width W vs stem height</figcaption></figure>
+<figure><canvas id="c2" width="420" height="360"></canvas><figcaption>crown width W vs crown height H</figcaption></figure>
+</div>
+<div id="info">Hover a map for that plant's budget.</div>
+<div class="h">Genes (W, H and stem are used by a map only when "slider value" is picked, or for the ring)</div><div class="g" id="genes"></div>
+<div class="h">Light</div><div class="g" id="envs"></div>
+<div class="h">Rules</div><div class="g" id="rules"></div>
+<script>
+// [min, max, step, default, label, log?]
+const S={
+W:[0.2,40,0.001,5,'crown width W (m)',1],H:[0.2,40,0.001,4,'crown height H (m)',1],hs:[0,40,0.1,12,'stem height (m)',0],
+lo:[0.05,3,0.01,0.85,'best light',0],ph:[0,1,0.01,1,'photo',0],gr:[0.01,1,0.01,0.1,'growth',0],ag:[0.001,0.5,0.001,0.02,'aging',0],
+sky:[0,1.5,0.01,1,'sky light',0],ch:[0,50,0.5,0,'canopy top (m), 0: open',0],lu:[0,1,0.01,0.2,'light below canopy',0],
+pr:[0,3,0.05,1.2,'photo_rate',0],pc:[0,1,0.01,0.2,'photo_cost',0],dm:[0,0.3,0.005,0.05,'light_damage',0],k:[0.01,2,0.01,0.5,'crown_density',0],
+lme:[0,1,0.05,0.5,'leaf_mass_exp',0],gu:[0,1,0.05,0.3,'growth_upkeep',0],lup:[0,1,0.05,0.4,'life_upkeep',0],lh:[100,20000,100,2000,'life_half',0],
+sp:[0.005,0.2,0.005,0.05,'aging_speed',0],st:[0,0.1,0.002,0.02,'stem_thickness',0],spw:[0,0.2,0.005,0.05,'stem_per_width',0],
+wd:[0,0.5,0.01,0,'wood_upkeep (removed in game: keep 0)',0],ub:[0,1,0.01,0.25,'upkeep_base',0],
+bs:[0,2,0.005,0.08,'branch_support',0],bq:[0,1,0.05,0.35,'branch_height_exp (NEW)',0],hc:[0,0.5,0.005,0.2,'crown_height_cost',0],he:[1,4,0.05,2,'crown_height_exp (NEW)',0],
+sc:[0,8,0.05,3.5,'stem_cost (NEW)',0],sp2:[0.2,1.5,0.05,0.9,'stem_cost_exp (NEW)',0]};
+const groups={genes:['W','H','hs','lo','ph','gr','ag'],envs:['sky','ch','lu'],rules:['pr','pc','dm','k','lme','gu','lup','lh','sp','st','spw','wd','ub','bs','bq','hc','he','sc','sp2']};
+const NEWR={bs:1,bq:1,he:1,sc:1,sp2:1};
+const v={};
+// axes: stem linear 0..40, H log 0.2..40, W log 0.2..60
+const N=40;
+const AX={hs:{lo:0,hi:40,log:false,name:'stem height (m)'},H:{lo:0.2,hi:40,log:true,name:'crown height H (m, log)'},W:{lo:0.2,hi:40,log:true,name:'crown width W (m, log)'}};
+const at=(a,t)=>a.log?a.lo*Math.pow(a.hi/a.lo,t):a.lo+(a.hi-a.lo)*t;
+const tOf=(a,x)=>a.log?Math.log(x/a.lo)/Math.log(a.hi/a.lo):(x-a.lo)/(a.hi-a.lo);
+const vals={hs:[],H:[],W:[]};for(const k in vals)for(let i=0;i<N;i++)vals[k].push(at(AX[k],(i+0.5)/N));
+const MAPS=[{x:'hs',y:'H',z:'W'},{x:'hs',y:'W',z:'H'},{x:'H',y:'W',z:'hs'}];
+const dark=matchMedia('(prefers-color-scheme: dark)').matches;
+const MID=dark?[56,56,56]:[239,239,239],POS=dark?[51,140,237]:[37,125,224],NEG=dark?[235,98,99]:[236,70,71];
+const L=46,T=8,CW=420,CH=360,PW=CW-L-8,PH=CH-T-40;
+
+function sliderT(id,x){const s=S[id];return s[5]?Math.log(x/s[0])/Math.log(s[1]/s[0]):(x-s[0])/(s[1]-s[0])}
+function fromT(id,t){const s=S[id];return s[5]?s[0]*Math.pow(s[1]/s[0],t):s[0]+(s[1]-s[0])*t}
+function out(id){const x=v[id];document.getElementById('o_'+id).textContent=f2(x)}
+for(const g in groups)for(const id of groups[g]){const s=S[id];v[id]=s[3];const d=document.createElement('div');d.className='r'+(NEWR[id]?' new':'');
+d.innerHTML='<label for="s_'+id+'">'+s[4]+'</label><input type="range" id="s_'+id+'" min="0" max="1" step="0.001"><span id="o_'+id+'"></span>';
+document.getElementById(g).appendChild(d);const inp=d.querySelector('input');inp.value=sliderT(id,s[3]);
+inp.addEventListener('input',e=>{let x=fromT(id,+e.target.value);if(!s[5])x=Math.round(x/s[2])*s[2];v[id]=x;out(id);ask()});}
+
+// --- the model: EvoCosts.energy_at at adult mass (body factor f = 1) ---
+function calc(W,H,hs){const p=v;
+ const b=Math.min(2*p.ph,1),dens=p.lme>0?1-b*(1-Math.pow(Math.min(Math.max(p.lo,1e-4),1),p.lme)):1;   // EvoLight.leaf_density
+ const Ws=hs>0?p.st*Math.pow(hs+H,1.5)+p.spw*W:0;                                                     // stem_width
+ const sm=Ws*Ws*hs,M=Math.max(H*W*W*dens+sm,1e-6);                                                      // adult_mass
+ const A=Math.PI*W*W/4,V=A*H,kh=p.k*H,Vw=kh<1e-3?V*(1-kh/2):A*(1-Math.exp(-kh))/p.k;                   // leaf_volume
+ const top=hs+H,f=p.ch>0?Math.min(Math.max((top-(p.ch-4))/4,0),1):1,Lt=p.lu+(p.sky-p.lu)*f;           // light at its top
+ const gain=p.ph*Vw*p.lo*p.pr*(Lt>0?Lt/(Lt+Math.max(p.lo,1e-3)):0);
+ const burn=p.ph*Vw*p.dm*Lt*Lt/Math.max(p.lo,1e-3);
+ const leaf=p.ph*V*p.lo*p.pc;
+ const body=(M-b*M*(1-(sm/M)*p.wd))*p.ub;                                                               // upkeep_mass x upkeep_base
+ const gup=p.gu*p.gr*V*p.lo,lup=p.lup*(p.lh>0?1/(1+p.lh*p.ag*p.sp):1)*V*p.lo;
+ const br=p.bs*W*W*W/Math.pow(Math.max(top,1),p.bq);
+ const hh=p.hc*Math.pow(H,p.he),stc=hs>0?p.sc*Math.pow(hs,p.sp2):0;
+ const net=gain-burn-leaf-body-gup-lup-br-hh-stc;
+ return{net,gain,burn,leaf,body,gup,lup,br,hh,stc,M,Ws,Lt,top}}
+
+function args(m,i,j,zv){const o={};o[m.x]=vals[m.x][i];o[m.y]=vals[m.y][j];o[m.z]=zv;return o}
+const mode=()=>document.getElementById('mode').value;
+const score=c=>mode()==='kg'?c.net/c.M:c.net;
+let grids=[];
+function compute(){
+ const best=document.getElementById('third').value==='best';
+ grids=MAPS.map(m=>{const g={v:[],net:[],z:[]};
+  for(let j=0;j<N;j++){g.v.push([]);g.net.push([]);g.z.push([]);for(let i=0;i<N;i++){
+   let bv=-Infinity,bn=0,bz=0;
+   const zs=best?vals[m.z]:[v[m.z]];
+   for(const zv of zs){const a=args(m,i,j,zv),c=calc(a.W,a.H,a.hs),s=score(c);if(s>bv){bv=s;bn=c.net;bz=zv}}
+   g.v[j].push(bv);g.net[j].push(bn);g.z[j].push(bz)}}
+  return g})}
+function col(t){const c=t>=0?POS:NEG,a=Math.min(Math.abs(t),1);return'rgb('+MID.map((m,i)=>Math.round(m+(c[i]-m)*Math.sqrt(a))).join(',')+')'}
+function f2(x){return Math.abs(x)>=100?x.toFixed(0):Math.abs(x)>=1?x.toFixed(2):x.toFixed(3)}
+function draw(k){const m=MAPS[k],g=grids[k],cv=document.getElementById('c'+k),cx=cv.getContext('2d'),cw=PW/N,ch=PH/N;
+ cx.clearRect(0,0,CW,CH);let mp=0,mn=0;for(const r of g.v)for(const x of r){if(x>mp)mp=x;if(x<mn)mn=x}
+ const sorted=g.v.flat().filter(x=>x<0).map(x=>-x).sort((a,b)=>a-b);const negS=sorted.length?sorted[Math.floor(sorted.length*0.95)]:1;
+ for(let j=0;j<N;j++)for(let i=0;i<N;i++){const x=g.v[j][i];cx.fillStyle=col(x>=0?x/(mp||1):x/(negS||1));cx.fillRect(L+i*cw,T+PH-(j+1)*ch,cw+0.6,ch+0.6)}
+ // break-even: edges between gaining and losing cells
+ cx.strokeStyle=dark?'#fff':'#000';cx.lineWidth=2;cx.beginPath();
+ for(let j=0;j<N;j++)for(let i=0;i<N;i++){const a=g.net[j][i]>0;
+  if(i+1<N&&a!==(g.net[j][i+1]>0)){const x=L+(i+1)*cw;cx.moveTo(x,T+PH-(j+1)*ch);cx.lineTo(x,T+PH-j*ch)}
+  if(j+1<N&&a!==(g.net[j+1][i]>0)){const y=T+PH-(j+1)*ch;cx.moveTo(L+i*cw,y);cx.lineTo(L+(i+1)*cw,y)}}
+ cx.stroke();
+ // best per kg of y for each x
+ cx.setLineDash([5,4]);cx.strokeStyle='#fff';cx.lineWidth=1.6;cx.beginPath();let on=false;
+ for(let i=0;i<N;i++){let bj=-1,bv=-Infinity;for(let j=0;j<N;j++){const net=g.net[j][i];if(net>0){const a=args(m,i,j,g.z[j][i]),c=calc(a.W,a.H,a.hs);const s=c.net/c.M;if(s>bv){bv=s;bj=j}}}
+  if(bj<0){on=false;continue}const x=L+(i+0.5)*cw,y=T+PH-(bj+0.5)*ch;if(on)cx.lineTo(x,y);else cx.moveTo(x,y);on=true}
+ cx.stroke();cx.setLineDash([]);
+ // ring at the sliders' values
+ const rx=L+tOf(AX[m.x],v[m.x])*PW,ry=T+PH-tOf(AX[m.y],v[m.y])*PH;
+ cx.strokeStyle=dark?'#fff':'#1a1a1a';cx.lineWidth=2;cx.beginPath();cx.arc(rx,ry,6,0,7);cx.stroke();
+ // axes
+ const tx=dark?'#9c9c9c':'#666666';cx.fillStyle=tx;cx.font='11px sans-serif';cx.textAlign='center';
+ const tk=a=>a.log?[0.2,0.5,1,2,5,10,20,40].filter(x=>x>=a.lo&&x<=a.hi):[0,5,10,15,20,25,30,35,40];
+ for(const x of tk(AX[m.x]))cx.fillText(String(x),L+tOf(AX[m.x],x)*PW,T+PH+14);
+ cx.fillText(AX[m.x].name,L+PW/2,T+PH+31);cx.textAlign='right';
+ for(const y of tk(AX[m.y]))cx.fillText(String(y),L-5,T+PH-tOf(AX[m.y],y)*PH+4);
+ cx.save();cx.translate(11,T+PH/2);cx.rotate(-Math.PI/2);cx.textAlign='center';cx.fillText(AX[m.y].name,0,0);cx.restore()}
+function info(k,i,j){const m=MAPS[k],g=grids[k],a=args(m,i,j,g.z[j][i]),c=calc(a.W,a.H,a.hs);
+ document.getElementById('info').textContent='W '+f2(a.W)+' m, H '+f2(a.H)+' m, stem '+f2(a.hs)+' m (stem '+f2(c.Ws)+' m wide), top '+f2(c.top)+' m, light '+f2(c.Lt)+', mass '+f2(c.M)+' kg  |  net '+f2(c.net)+'/s, per kg '+f2(c.net/c.M)+
+ '  |  in '+f2(c.gain)+'; out: leaves '+f2(c.leaf)+', damage '+f2(c.burn)+', life up '+f2(c.lup)+', growth up '+f2(c.gup)+', body '+f2(c.body)+', branches '+f2(c.br)+', crown height '+f2(c.hh)+', stem cost '+f2(c.stc)}
+let pending=false;function ask(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;compute();for(let k=0;k<3;k++)draw(k)})}
+for(let k=0;k<3;k++)document.getElementById('c'+k).addEventListener('mousemove',e=>{const r=e.target.getBoundingClientRect(),x=(e.clientX-r.left)*CW/r.width-L,y=(e.clientY-r.top)*CH/r.height-T;
+ const i=Math.floor(x/(PW/N)),j=N-1-Math.floor(y/(PH/N));if(i>=0&&i<N&&j>=0&&j<N&&grids[k])info(k,i,j)});
+function setAll(o){for(const id in S){v[id]=(id in o)?o[id]:S[id][3];document.getElementById('s_'+id).value=sliderT(id,v[id]);out(id)}ask()}
+const DEF={};for(const id in S)DEF[id]=S[id][3];
+const RS=Object.assign({},DEF,{pc:0.15,lme:0.2,k:0.1,lup:0.2});
+const P1=Object.assign({},RS,{bs:0.5,bq:1,sc:0.5,sp2:1}),P2=Object.assign({},RS,{bs:0.08,bq:0.35,hc:0.2,sc:3.5,sp2:0.9,wd:0,hs:2,W:8,H:5}),
+ P3=Object.assign({},RS,{bs:0.07,bq:0,hc:0.2,he:3,k:0.02,sc:3.5,sp2:0.9,wd:0,hs:0,W:5,H:3});
+document.getElementById('pDef').onclick=()=>setAll(DEF);
+document.getElementById('pRs').onclick=()=>setAll(RS);
+document.getElementById('pProp').onclick=()=>setAll(P1);
+document.getElementById('pProp2').onclick=()=>setAll(P2);
+document.getElementById('pProp3').onclick=()=>setAll(P3);
+for(const id of ['mode','third'])document.getElementById(id).onchange=ask;
+setAll(P2);document.getElementById('third').value='fixed';ask();
+</script>
+</body>
+</html>

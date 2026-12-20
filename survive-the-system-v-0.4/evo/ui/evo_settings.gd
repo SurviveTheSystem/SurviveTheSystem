@@ -1,0 +1,810 @@
+class_name EvoSettings
+extends ScrollContainer
+## Simulation settings, for the shown world or for every world:
+##   World   size, grid cells, seed (applied with a button: reshapes the world), restart
+##   Timing  how often each system handles each agent (in steps), grids, scent, stats
+##   Rules   the world's physics (EvoWorld.rules)
+##   Limits  and the run itself (step length, plant redraw)
+## Built from the data: a new rule in EvoWorld.rules, or a system with an `every_label`,
+## shows up here by itself. Changes apply at once (the worlds are synced first).
+
+var runner: EvoRunner
+var view: EvoView
+var strategies: EvoStrategies                  # (presets also keep its sowing settings)
+var world: EvoWorld = null:
+	set(v):
+		world = v
+		if is_inside_tree():
+			_rebuild()
+
+## Tooltips for the rules (the rest just show their name)
+const RULE_INFO := {
+	"photo_rate": "Energy per second per unit of leaf: this x best light x L / (L + best light), L the light it gets. Its best light is its leaves' capacity: they make at most this x best light, half of it at light = best light",
+	"upkeep_base": "Energy per second per unit of mass, just to stay alive",
+	"move_cost": "Extra upkeep per unit of mass at mobility 1 (x how fast it goes)",
+	"flight_cost": "Extra upkeep per unit of mass at flight 1",
+	"defence_cost": "Extra upkeep per unit of mass at defence 1",
+	"light_damage": "Too much light for its leaves: each unit of leaf loses this x photo x L² / best light per second (L: the light it gets). In its own light (L = best light) it costs this x best light, like the other leaf costs; far above it, it grows with the square: shade leaves (best light 0.1) in full sun pay 100x more and scorch. 0: light never harms",
+	"photo_cost": "What leaves cost per second per unit of leaf, x their best light (light_opt): sun leaves hold more machinery and cost more; shade leaves are cheap. With c = all the leaf costs (this x photo, growth and life upkeep) / (photo x photo_rate), the best leaves in light L have best light about L x (1/√c − 1): c 0.25 (0.2 with photo 0.8, growth 0.2, lifespan 200) gives best light = L. Higher: best light below the light around them, and a plant needs more light to break even",
+	"grow_rate": "Growth per second, x growth gene x mass",
+	"uptake_rate": "Most elements its roots take from the soil per second: this x its roots gene x its size² (size: mass^(1/3))",
+	"grow_cost": "Energy per unit of mass built",
+	"child_energy": "Energy the parent gives each offspring per unit of its mass (the parent pays it all). What the young can't hold (energy_cap) is kept as its seed reserve, used only when it runs short: a bigger value lets seedlings survive longer in shade or darkness. 6: none kept (under the cap)",
+	"decay_rate": "Part of a corpse returned to the soil per second",
+	"max_speed": "Speed at mobility 1",
+	"fly_height": "Cruising height at flight 1",
+	"soil_per_cell": "Of each element per 4 x 4 m of ground, at the start (restart, new ground)",
+	"seed_keep": "An adult plant's seeds are paid from its spare energy: it keeps this share of its energy store (energy_cap x its mass) and puts what it has above it into seeds, at most its growth gene x grow_rate x its mass per second (like its body's growth), and only as the soil under it gives the elements. Each unit of seed mass costs grow_cost + child_energy. A plant that earns more makes more seeds; seeds never put it in debt. Litter: how many it releases at once. 0.5: it seeds once its store is half full; 0: it spends all it earns, with no buffer for shade or night; 1: it seeds only what its full store can't hold",
+	"energy_cap": "Energy a body can hold, per unit of mass: income above it is lost (a newborn keeps the rest of what it was given as its seed reserve, see child_energy)",
+	"bite_rate": "Mass bitten per second, x bite gene x size",
+	"food_energy": "Energy per unit of digested mass",
+	"scent_scale": "How strong a smell reads (food scent input)",
+	"light": "Sunlight at noon, 0..1 (photosynthesis, and the brains' daylight input)",
+	"day_length": "Seconds of a whole day / night cycle (0 = always noon)",
+	"night_light": "Sunlight at midnight, 0..1 (with a day / night cycle)",
+	"stem_thickness": "Stem width, part 1: a stem must thicken as the plant gets taller or it buckles (McMahon 1973): this x the plant's total height (stem + crown)^1.5. 0.02: a plant 5 m tall in all has a stem 22 cm wide, 10 m 63 cm, 20 m 1.8 m, 30 m 3.3 m. The stem's mass is its width² x its height, so tall plants get costly fast. Real trees: about 30 to 100 times taller than their trunk is wide",
+	"stem_per_width": "Stem width, part 2: to carry its crown, a stem is also this x its crown's width wider. 0.05 (default): a 6 m crown adds 30 cm, 20 m adds 1 m (real trees: a crown about 15 to 25 x the trunk's width). 0: only what holds the plant up",
+	"branch_support": "A plant's crown costs this x its width³ / (its total height, stem + crown, 1 m or more)^branch_height_exp energy per second: side branches need more wood the further they reach, and a tall plant holds them more cheaply. Light grows with width², this with width³: it sets how wide a crown can be for its height. 0.08 (exp 0.35): a 4 m wide crown on a 6 m tall plant 2.7 per s. 0: off",
+	"branch_height_exp": "How much a plant's total height (stem + crown) eases its branches' cost (branch_support x width³ / height^this). 0: not at all (the widest crown is the same on any stem); 1: the cost / its height (a tall tree can be very wide). Higher: crowns widen faster on taller stems",
+	"crown_height_cost": "A plant's crown costs this x its height² energy per second: holding a tall crown up. Per kg of plant it is this x height / width²: tall narrow crowns pay. With branch_support it sets which crown shapes pay: too wide for its height pays branches, too tall for its width pays this. 0.2: a 2 m tall crown 0.8 per s, 8 m 12.8. 0: off",
+	"stem_cost": "A plant's stem costs this x its height^stem_cost_exp energy per second (its trunk's upkeep, whatever its crown; no stem: nothing), at its adult stem height; a growing plant pays it x its mass / adult mass (the same per kg as its adult). Its crown must earn it back, so a taller stem needs a bigger crown. 3.5 (exp 0.9): a 2 m stem 6.5 per s, 10 m 28, 20 m 52. 0: stems are free",
+	"stem_cost_exp": "The stem cost's exponent (stem_cost x height^this). Below 1: even a short stem costs a lot (a 2 m stem already needs a crown about 5 m wide), tall ones little more per metre; 1: the same per metre",
+	"exclusion": "1: plants take room. A plant's crown (its body: height x width) and its stem under it are two upright cylinders. Crowns may grow into each other, but the part of a crown inside another crown (their heights overlapping) gets no light for the lower crown (the taller one, its top higher, keeps its light there; two as tall both lose it), while its leaves still cost: a small crown under a taller one may starve. Nothing grows into a stem, a stem doesn't grow into a crown, and a seed doesn't sprout inside a crown or stem. Under a crown is free: a small plant can live in its shade. 0: off, crowns overlap and share the light of their layer",
+	"crown_darkness": "With shade_by_depth off: how dark one crown is, whatever its height: the light under n crowns = exp(-this x n) (1.5: one crown lets through 22%, two 5%). Crowns as tall on the same ground share what their layer makes: n crowns, 1/n each",
+	"crown_density": "Leaves fill a plant's crown (top area x height: what they cost, per m³ like a leaf: photo_cost, growth_upkeep, life_upkeep, x best light). Light fades going down into it: exp(-this x depth). The part that works: top area x (1 - exp(-this x height)) / this, all of a shallow crown, at most top area / this however deep. So a crown deepens while its lowest leaves still pay: best depth ln(what a leaf makes / what it costs) / this. 0.5: 61% of the light passes each metre",
+	"leaf_mass_exp": "Thin shade leaves weigh less: a plant crown's mass = height x width² x min(best light, 1)^this. Less mass: cheaper to build (grow_cost per unit of mass) and fewer elements from the soil, so a shade plant grows and seeds faster. 0.5: best light 0.22 weighs 0.47, 0.05 weighs 0.22. Best light 1 or more: unchanged. Stems and animals: unchanged. 0: every crown alike; 1: shade plants are scaled copies of sun plants",
+	"shade_by_depth": "1: a crown's shade below is exp(-crown_density x its height): a deep crown casts deep shade (4 m: 14% passes), a flat one little (0.5 m: 78%). 0: every crown alike, exp(-crown_darkness)",
+	"seed_reach": "How far offspring land: from the parent's centre, at random between 0 and its crown's radius + this / their size (size: mass^(1/3)): at most this / size beyond its crown's edge, so a wide crown spreads them further and some land beyond it. Light seeds travel, heavy ones fall close (no dispersal gene: seed mass sets it). 5: a 0.02 seed up to 18 m, 0.15 up to 9.4 m, 3 up to 3.5 m",
+	"germ_mass": "A plant's seed germinates with chance m² / (m² + this²) (S-shaped): half of the seeds of this mass germinate, ~95% at 4x it. Seeds per unit of mass spent sprout best at this mass; bigger seeds pay off only through their other benefits (reserve, size). 0.12: 0.02 3%, 0.05 15%, 0.12 50%, 0.25 81%, 0.5 95%. 0: every seed germinates",
+	"growth_upkeep": "A plant's growth capacity costs this x its growth gene, per m² of its leaves, per second, always (x its best light: shade leaves are thin and cheap) (growing or not): fast growers need more machinery. In full sun they pay it and grow sooner; in shade they can't, and slow growers survive (the growth / shade-survival trade-off). 0.3: growth 0.5 costs 0.15 per m², about a quarter of what a leaf nets in full sun. 0: off",
+	"life_upkeep": "What a plant's long life costs per m³ of its leaves per second, always (x its best light: shade leaves are thin and cheap): durable tissue costs more to keep. The cost is this x lifespan / (lifespan + life_half), lifespan = 1 / (aging gene x aging_speed): short lives pay about in proportion to their lifespan, long ones level off, and an immortal plant (aging 0) pays all of this. A leaf nets about 0.2 in its own light: above that, living forever can't pay; below, it can. 0.4: lifespan 200 s costs 0.036, 2000 s 0.2, 20000 s 0.36. 0: off",
+	"immortal_below": "Aging gene: a mutation that takes it below this makes the plant immortal (aging 0), and an immortal plant's mutation brings it back to this value (or a little above). Higher: immortality is a shorter step away from long lives (0.01 at aging_speed 0.05: past 2000 s). A plant designed or sown below it but above 0 still ages until it mutates. 0.001: immortality only from very long lives (20000 s)",
+	"life_half": "The lifespan (s) that costs half of life_upkeep. Lower: long lives get expensive sooner; higher: they stay cheap longer",
+	"aging_speed": "How fast the fastest aging is. Each second a body's wear grows by its aging gene x this; at wear 1 it dies of old age. Lifespan = 1 / (aging x this): at 0.05, aging 1 lives 20 s, 0.1 200 s, 0.01 2000 s; aging 0 never dies of age. Scales every lifespan at once",
+	"germ_light": "Light (0..1) a plant's seed needs to sprout where it lands, x its best light (light_opt, at most 1): shade leaves sprout in less light",
+	"mutation_scale": "x every agent's own mutation gene (0 = children are exact copies)",
+}
+
+## What the World section edits until Apply (size, cells, seed)
+var _shape := {}
+var _shape_info: Label
+
+var _all := CheckBox.new()
+var _box := VBoxContainer.new()
+
+
+func _ready() -> void:
+	horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 6)
+	add_child(col)
+	col.add_child(_presets_row())
+	col.add_child(_saves_row())
+	var viz := Button.new()
+	viz.text = "Visualise: crown energy map (W x H)"
+	viz.tooltip_text = ("An adult plant's net energy for every crown width and height, with sliders for its genes, " +
+			"its light and the rules (starting from the shown world's). A test: it changes nothing in the world")
+	viz.pressed.connect(_open_energy_map)
+	col.add_child(viz)
+	_all.text = "Apply to every world (else: the shown one)"
+	col.add_child(_all)
+	_box.add_theme_constant_override("separation", 4)
+	col.add_child(_box)
+	_rebuild()
+
+
+var _energy_map: EvoEnergyMap = null
+
+
+func _open_energy_map() -> void:
+	if runner != null:
+		runner.sync()
+	if _energy_map == null:
+		_energy_map = EvoEnergyMap.new()
+		_energy_map.theme = EvoTheme.make()
+		_energy_map.preset_saved.connect(func(n: String): _fill_presets(n))   # (the same presets)
+		get_tree().root.add_child(_energy_map)
+	_energy_map.show_for(world)
+
+
+var _save_name := LineEdit.new()
+var _save_pick := OptionButton.new()
+var _save_info := Label.new()
+
+
+## World saves (EvoWorldSave): the shown world as it is now, every agent and its history;
+## loaded back into the shown world (to look at, or to go on from).
+func _saves_row() -> Control:
+	var box := VBoxContainer.new()
+	var t := Label.new()
+	t.text = "World saves"
+	t.add_theme_font_size_override("font_size", 16)
+	box.add_child(t)
+	var r1 := HBoxContainer.new()
+	box.add_child(r1)
+	_save_name.placeholder_text = "name"
+	_save_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r1.add_child(_save_name)
+	var sv := Button.new()
+	sv.text = "Save world"
+	sv.tooltip_text = ("Saves the shown world as it is now: every agent, the soil, the time, the strategies and " +
+			"the genes that evolve, the history of its graphs and the Analysis, its set-up and engine " +
+			"(user://worlds/<name>.save: copy or rename the files as you like). Same name: replaced")
+	sv.pressed.connect(func():
+		if world == null:
+			return
+		var nm := _save_name.text.strip_edges()
+		if nm == "":
+			nm = "%s %s" % [world.name, Time.get_datetime_string_from_system().replace(":", "-")]
+		if runner != null:
+			runner.sync()
+		var path := EvoWorldSave.save(world, nm)
+		_save_info.text = ("Saved (t %d s): %s" % [int(world.time), path]) if path != "" else "Could not save."
+		_fill_saves(nm))
+	r1.add_child(sv)
+	var r2 := HBoxContainer.new()
+	box.add_child(r2)
+	_save_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r2.add_child(_save_pick)
+	var ld := Button.new()
+	ld.text = "Load world"
+	ld.tooltip_text = ("The shown world becomes the saved one (its set-up, agents, time and history): pause to " +
+			"look at it, or let it run on. Loading the same save again starts from the same point")
+	ld.pressed.connect(func():
+		if _save_pick.disabled or _save_pick.selected < 0 or world == null:
+			return
+		if runner != null:
+			runner.sync()
+		var nm := _save_pick.get_item_text(_save_pick.selected)
+		var e := EvoWorldSave.load_into(world, nm)
+		_save_info.text = ("Loaded %s: t %d s." % [nm, int(world.time)]) + (" " + e if e != "" else "")
+		if view != null:
+			view.redraw_now()
+		_rebuild())
+	r2.add_child(ld)
+	var del := Button.new()
+	del.text = "Delete"
+	del.tooltip_text = "Deletes the save picked (its file; can't be undone)"
+	del.pressed.connect(func():
+		if _save_pick.disabled or _save_pick.selected < 0:
+			return
+		var nm := _save_pick.get_item_text(_save_pick.selected)
+		var dlg := ConfirmationDialog.new()
+		dlg.title = "Delete world save"
+		dlg.dialog_text = "Delete the world save \"%s\"? Its file is removed; this can't be undone." % nm
+		dlg.confirmed.connect(func():
+			EvoWorldSave.remove(nm)
+			_save_info.text = "Deleted " + nm
+			_fill_saves(""))
+		add_child(dlg)
+		dlg.visibility_changed.connect(func(): if not dlg.visible: dlg.queue_free())
+		dlg.popup_centered())
+	r2.add_child(del)
+	_save_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_save_info.add_theme_font_size_override("font_size", 11)
+	_save_info.add_theme_color_override("font_color", EvoTheme.DIM)
+	box.add_child(_save_info)
+	_fill_saves("")
+	return box
+
+
+func _fill_saves(select: String) -> void:
+	_save_pick.clear()
+	var ns := EvoWorldSave.names()
+	for n in ns:
+		_save_pick.add_item(n)
+	if ns.is_empty():
+		_save_pick.add_item("(no world saved)")
+		_save_pick.disabled = true
+		return
+	_save_pick.disabled = false
+	var k := ns.find(select)
+	_save_pick.select(maxi(k, 0))
+
+
+var _preset_name := LineEdit.new()
+var _preset_pick := OptionButton.new()
+var _preset_info := Label.new()
+
+
+## Presets: save the settings now under a name, load one back (world set-up to the shown
+## world, or every world; sowing to the Strategies panel; step length).
+func _presets_row() -> Control:
+	var box := VBoxContainer.new()
+	var t := Label.new()
+	t.text = "Presets"
+	t.add_theme_font_size_override("font_size", 16)
+	box.add_child(t)
+	var r1 := HBoxContainer.new()
+	box.add_child(r1)
+	_preset_name.placeholder_text = "name"
+	_preset_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r1.add_child(_preset_name)
+	var save := Button.new()
+	save.text = "Save"
+	save.tooltip_text = ("Saves the shown world's set-up (size, cells, rules, timing, limits, " +
+			"perturbations), the Strategies panel's sowing, the step length, the engine (CPU / GPU), " +
+			"the frame budget and the rendering under this name")
+	save.pressed.connect(func():
+		if world == null:
+			return
+		var nm := _preset_name.text.strip_edges()
+		if nm == "":
+			nm = "preset %s" % Time.get_datetime_string_from_system().replace(":", "-")
+		if runner != null:
+			runner.sync()
+		var data := EvoPresets.capture(world, strategies, runner.dt if runner != null else 1.0 / 30.0)
+		data.merge(_capture_extra(), true)
+		var path := EvoPresets.save(nm, data)
+		_preset_info.text = "Saved: " + path if path != "" else "Could not save."
+		_fill_presets(nm))
+	r1.add_child(save)
+	var r2 := HBoxContainer.new()
+	box.add_child(r2)
+	_preset_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r2.add_child(_preset_pick)
+	var load_b := Button.new()
+	load_b.text = "Load"
+	load_b.tooltip_text = ("Applies it: the set-up to the shown world (or every world, ticked below; " +
+			"a new size reshapes them), the sowing to the Strategies panel, the step length")
+	load_b.pressed.connect(_load_preset)
+	r2.add_child(load_b)
+	var del := Button.new()
+	del.text = "Delete"
+	del.pressed.connect(func():
+		if _preset_pick.selected < 0:
+			return
+		EvoPresets.remove(_preset_pick.get_item_text(_preset_pick.selected))
+		_fill_presets(""))
+	r2.add_child(del)
+	_preset_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_preset_info.add_theme_font_size_override("font_size", 11)
+	_preset_info.add_theme_color_override("font_color", EvoTheme.DIM)
+	box.add_child(_preset_info)
+	_fill_presets("")
+	return box
+
+
+func _fill_presets(select: String) -> void:
+	_preset_pick.clear()
+	var ns := EvoPresets.names()
+	for n in ns:
+		_preset_pick.add_item(n)
+	if ns.is_empty():
+		_preset_pick.add_item("(no preset saved)")
+		_preset_pick.disabled = true
+		return
+	_preset_pick.disabled = false
+	var k := ns.find(select)
+	_preset_pick.select(maxi(k, 0))
+
+
+func _load_preset() -> void:
+	if _preset_pick.disabled or _preset_pick.selected < 0:
+		return
+	var nm := _preset_pick.get_item_text(_preset_pick.selected)
+	var d := EvoPresets.load_preset(nm)
+	if d.is_empty():
+		_preset_info.text = "Could not read " + nm
+		return
+	if d.has("world"):
+		_each(func(w: EvoWorld): w.apply_config(d.world))
+	if d.has("sowing") and strategies != null:
+		strategies.set_sow_settings(d.sowing)
+	if d.has("dt") and runner != null:
+		runner.dt = float(d.dt)
+	var gpu_err := _apply_extra(d)
+	_preset_info.text = "Loaded %s (%s). Sowing set in the Strategies panel: sow to use it.%s" % [nm,
+			"every world" if _all.button_pressed else "the shown world", gpu_err]
+	_rebuild()
+
+
+## The engine, the run and the rendering, for a preset (the world's own set-up: EvoPresets).
+func _capture_extra() -> Dictionary:
+	var d := {"engine": {"gpu": world.engine != null}}
+	if runner != null:
+		d["run"] = {"budget_ms": runner.budget_ms}
+	if view != null:
+		d["rendering"] = {"billboard_y": view.billboard_y, "round_shape": view.round_shape,
+				"plant_shape": view.plant_shape, "stem_width": view.stem_width, "crown_scale": view.crown_scale,
+				"lit": view.lit, "size_scale": view.size_scale, "outline": view.outline,
+				"show_still": view.show_still, "show_movers": view.show_movers, "still_every": view.still_every,
+				"scale_3d": get_viewport().scaling_3d_scale, "max_fps": Engine.max_fps,
+				"vsync": DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED}
+	return d
+
+
+## Applies _capture_extra() data (keys missing: left as they are). Returns a note if the GPU failed.
+func _apply_extra(d: Dictionary) -> String:
+	var note := ""
+	if d.has("engine") and d.engine.has("gpu"):
+		var fails := []
+		_each(func(w: EvoWorld):
+			var e := w.use_gpu(bool(d.engine.gpu))
+			if e != "":
+				fails.append(e))
+		if not fails.is_empty():
+			note = " GPU not available: " + String(fails[0])
+	if d.has("run") and runner != null and d.run.has("budget_ms"):
+		runner.budget_ms = clampf(float(d.run.budget_ms), 1.0, 1000.0)
+	if d.has("rendering") and view != null:
+		var r: Dictionary = d.rendering
+		for k in ["billboard_y", "round_shape", "lit", "show_still", "show_movers"]:
+			if r.has(k):
+				view.set(k, bool(r[k]))
+		for k in ["stem_width", "crown_scale", "size_scale", "outline", "still_every"]:
+			if r.has(k):
+				view.set(k, float(r[k]))
+		if r.has("plant_shape"):
+			view.plant_shape = int(r.plant_shape)
+		if r.has("scale_3d"):
+			get_viewport().scaling_3d_scale = clampf(float(r.scale_3d), 0.25, 1.0)
+		if r.has("max_fps"):
+			Engine.max_fps = int(r.max_fps)
+		if r.has("vsync"):
+			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if bool(r.vsync) else DisplayServer.VSYNC_DISABLED)
+	return note
+
+
+func _rebuild() -> void:
+	for c in _box.get_children():
+		c.queue_free()
+	if world == null:
+		return
+	if runner != null:
+		runner.sync()
+
+	_engine_section()
+	_world_section()
+	_light_soil_section()
+
+	# The rules, by theme (light, sun and soil: in "Light and nutrients" above)
+	var shown := LIGHT_SOIL_RULES.duplicate()
+	for grp in RULE_GROUPS:
+		_section(grp[0], grp[1])
+		for key in grp[2]:
+			if world.rules.has(key):
+				_float_row(String(key).capitalize(), float(world.rules[key]), RULE_INFO.get(key, ""), _set_rule.bind(key))
+				shown.append(key)
+	var rest := []
+	for key in world.rules:
+		if not key in shown:
+			rest.append(key)
+	if not rest.is_empty():                       # (a rule no theme lists yet)
+		_section("Other rules", "")
+		for key in rest:
+			_float_row(String(key).capitalize(), float(world.rules[key]), RULE_INFO.get(key, ""), _set_rule.bind(key))
+
+	_section("Timing", "How often each part handles each agent, in steps (1 = every step). " +
+			"Each agent gets its own step, so the work is spread evenly; higher = cheaper, " +
+			"coarser. 30 steps = 1 simulated second.")
+	for sy in world.systems:
+		if sy.every_label != "":
+			_int_row(sy.every_label, sy.every, 1, 120, "Steps between two updates of the same agent",
+					_set_system.bind(sy.name))
+	_int_row("Plant grid rebuild", world.plant_grid_every, 1, 120,
+			"Plants don't move: where they are is re-sorted every N steps (new plants are seen that late)",
+			func(v: float): _each(func(w: EvoWorld): w.plant_grid_every = int(v)))
+	_int_row("Scent spread", world.scent.every, 1, 120,
+			"Scent fades and spreads every N steps; bodies lay theirs over those N steps",
+			func(v: float): _each(func(w: EvoWorld): w.scent.every = int(v)))
+	_int_row("Light (canopy) update", world.light.every, 1, 120,
+			"Who shades whom is worked out again every N steps (plants grow slowly)",
+			func(v: float): _each(func(w: EvoWorld): w.light.every = int(v)))
+	_float_row("Scent kept per spread", world.scent.fade,
+			"Part of the scent left after each spread (0..1): higher = smells last longer",
+			func(v: float): _each(func(w: EvoWorld): w.scent.fade = clampf(v, 0.0, 1.0)))
+	_float_row("Scent to each neighbour", world.scent.spread,
+			"Part given to each of the 4 neighbour cells per spread (0..0.25): higher = smells reach further",
+			func(v: float): _each(func(w: EvoWorld): w.scent.spread = clampf(v, 0.0, 0.25)))
+	_int_row("Graph sample", world.stats.every, 1, 600, "Steps between two points of the graphs",
+			func(v: float): _each(func(w: EvoWorld): w.stats.every = int(v)))
+
+	_section("Limits and run", "")
+	_int_row("Max agents (0 = no limit)", world.max_agents, 0, 10000000,
+			"New births beyond it fail (their matter goes back to the soil)",
+			func(v: float): _each(func(w: EvoWorld): w.max_agents = int(v)))
+	if runner != null:
+		_float_row("Frame budget (ms)", runner.budget_ms,
+				"Time all the worlds may take per frame. Lower = smoother screen, slower worlds " +
+				"when they are heavy. (16 ms = one frame at 60 FPS; the drawing needs some too)",
+				func(v: float): runner.budget_ms = clampf(v, 1.0, 1000.0))
+		_dt_spin = _float_row("Step length, dt (s)", runner.dt,
+				"Simulated seconds per step, for every world (also next to Speed, top bar). " +
+				"Bigger = fewer steps for the same time: faster, but coarser (movers most)",
+				func(v: float):
+					runner.sync()
+					runner.dt = maxf(v, 0.001))
+		if not runner.timing_changed.is_connected(_on_timing):
+			runner.timing_changed.connect(_on_timing)
+	_rendering_section()
+
+
+var _dt_spin: SpinBox = null
+
+
+func _on_timing() -> void:
+	if is_instance_valid(_dt_spin) and not is_equal_approx(_dt_spin.value, runner.dt):
+		_dt_spin.set_value_no_signal(runner.dt)
+
+
+# --- rendering ----------------------------------------------------------------------------
+
+func _rendering_section() -> void:
+	if view == null:
+		return
+	_section("Rendering", "How the agents are drawn (for every world: the screen only, the " +
+			"simulation doesn't change). Each agent is one quad turned to the camera.")
+	_pick_row("Billboard", ["Faces the camera", "Upright (turns around Y only)"],
+			1 if view.billboard_y else 0,
+			"Upright: they stand on the ground and only turn around the vertical axis (they " +
+			"look thin from straight above)",
+			func(k: int): view.billboard_y = k == 1)
+	_pick_row("Shape", ["Round (shaded like a ball)", "Square (a little cheaper)"],
+			0 if view.round_shape else 1,
+			"Round: a disc with ball-like shading. Each body is drawn as wide as it is wide and " +
+			"as high as it is high (a plant's body: its crown)",
+			func(k: int): view.round_shape = k == 0)
+	_pick_row("Plants", ["One shape (the whole plant)", "Stem + crown", "Stem + crown as panels"],
+			clampi(view.plant_shape, 0, 2),
+			"Stem + crown: each plant drawn twice, its stem (an upright square, as tall and " +
+			"wide as its stem) and its crown on top, drawn with the shape above. As panels: its crown " +
+			"as a cylinder seen two ways, an upright rectangle (turning around the vertical to face " +
+			"the camera) and a flat disc lying at its top",
+			func(k: int): view.plant_shape = k)
+	_float_row("Stem width at least (m)", view.stem_width, "Stem + crown: stems are drawn as wide as they are, at least this (thin stems stay visible)",
+			func(v: float): view.stem_width = clampf(v, 0.01, 5.0))
+	_float_row("Crown size x", view.crown_scale, "Stem + crown: the crowns drawn this " +
+			"many times their real width (smaller shows the stems under them)",
+			func(v: float): view.crown_scale = clampf(v, 0.05, 5.0))
+	_pick_row("Light", ["Lit by the sun (day / night)", "Flat colours"], 0 if view.lit else 1,
+			"Flat: the colours of their elements as they are, whatever the light",
+			func(k: int): view.lit = k == 0)
+	_float_row("Drawn size x", view.size_scale, "Draws every agent bigger or smaller (their " +
+			"bodies don't change): smaller shows the gaps between plants",
+			func(v: float): view.size_scale = clampf(v, 0.05, 20.0))
+	_float_row("Border (pixels)", view.outline, "A dark border around each agent, this many " +
+			"pixels wide: tells apart those close to or in front of each other (0: none)",
+			func(v: float): view.outline = clampf(v, 0.0, 8.0))
+	_check_row("Show plants and corpses", view.show_still, "",
+			func(on: bool): view.show_still = on)
+	_check_row("Show animals (movers)", view.show_movers, "",
+			func(on: bool): view.show_movers = on)
+	_float_row("Plants redraw (s)", view.still_every,
+			"How often plants and corpses are redrawn (they don't move), a quarter of them at a time",
+			func(v: float): view.still_every = maxf(v, 0.0))
+	var vp := get_viewport()
+	_float_row("3D resolution (0.25..1)", vp.scaling_3d_scale,
+			"Draws the world at a lower resolution, then scales it up: faster on a weak GPU " +
+			"(the menus stay sharp)",
+			func(v: float): get_viewport().scaling_3d_scale = clampf(v, 0.25, 1.0))
+	_int_row("Max FPS (0 = no limit)", Engine.max_fps, 0, 1000,
+			"Caps the frames per second: the worlds get more of the computer",
+			func(v: float): Engine.max_fps = int(v))
+	_check_row("VSync", DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED,
+			"Waits for the screen's refresh (no tearing; caps the FPS at the screen's rate)",
+			func(on: bool): DisplayServer.window_set_vsync_mode(
+					DisplayServer.VSYNC_ENABLED if on else DisplayServer.VSYNC_DISABLED))
+
+
+func _pick_row(label: String, items: Array, selected: int, tip: String, on_pick: Callable) -> void:
+	var row := _row(label, tip)
+	var pick := OptionButton.new()
+	for it in items:
+		pick.add_item(it)
+	pick.select(selected)
+	pick.tooltip_text = tip
+	pick.item_selected.connect(on_pick)
+	row.add_child(pick)
+
+
+func _check_row(label: String, on: bool, tip: String, on_toggle: Callable) -> void:
+	var row := _row(label, tip)
+	var c := CheckBox.new()
+	c.button_pressed = on
+	c.tooltip_text = tip
+	c.toggled.connect(on_toggle)
+	row.add_child(c)
+
+
+# --- light and nutrients ------------------------------------------------------------------
+
+const LIGHT_SOIL_RULES := ["light", "day_length", "night_light", "soil_per_cell"]
+## The rules by theme: [title, info, keys]. Compare worlds with different rules: untick
+## 'every world' and change one.
+const RULE_GROUPS := [
+	["Leaves and light", "The rules (by theme): the physics of the world. Compare worlds with different rules: untick 'every world' and change one. Here: what leaves make and cost, and how crowns shade.",
+			["photo_rate", "photo_cost", "light_damage", "crown_density", "shade_by_depth", "crown_darkness"]],
+	["Plant shape and its costs", "What a plant pays for its leaves (its crown's volume) and its height, and the room it takes.",
+			["leaf_mass_exp", "growth_upkeep", "life_upkeep", "life_half", "aging_speed", "immortal_below", "stem_thickness", "stem_per_width", "branch_support", "branch_height_exp", "crown_height_cost", "stem_cost", "stem_cost_exp", "exclusion"]],
+	["Body upkeep", "What a body costs to keep, every second.",
+			["upkeep_base", "defence_cost"]],
+	["Growth and soil", "Building a body from the soil, and dead bodies going back to it.",
+			["grow_rate", "grow_cost", "uptake_rate", "decay_rate"]],
+	["Energy and offspring", "What a body holds, what each offspring gets, where it lands and sprouts, how it varies.",
+			["energy_cap", "seed_keep", "child_energy", "seed_reach", "germ_mass", "germ_light", "mutation_scale"]],
+	["Animals", "Moving, flying, eating, smelling.",
+			["move_cost", "flight_cost", "max_speed", "fly_height", "bite_rate", "food_energy", "scent_scale"]],
+]
+var _soil_info: Label
+var _soil_el := 0                                 # picker: 0 = every element, k = element k-1
+var _soil_amount := 500.0
+
+
+func _light_soil_section() -> void:
+	_section("Light and nutrients", "Sunlight changes at once. Soil: what each cell holds " +
+			"now can be set or topped up (new matter, or matter taken away), per 4 x 4 m of " +
+			"ground; 'Start soil' is for a restart and for new ground.")
+	_float_row("Sunlight at noon", float(world.rules.light),
+			"0..1 is normal (1 = full sun); above 1 = brighter than full sun",
+			func(v: float): _set_rule(v, "light"))
+	_float_row("Day length (s, 0 = always noon)", float(world.rules.day_length),
+			RULE_INFO["day_length"], func(v: float): _set_rule(v, "day_length"))
+	_float_row("Night light", float(world.rules.night_light), RULE_INFO["night_light"],
+			func(v: float): _set_rule(v, "night_light"))
+	_soil_info = Label.new()                       # (rebuilt with the section)
+	_soil_info.add_theme_font_size_override("font_size", 12)
+	_box.add_child(_soil_info)
+	_update_soil_info()
+	var row := _row("Soil amount", "Of the chosen element(s), per 4 x 4 m of ground (a fresh " +
+			"world starts with %.1f of each)" % float(world.rules.soil_per_cell))
+	var pick := OptionButton.new()
+	pick.add_item("every element")
+	for e in EvoRegistry.ELEMENTS:
+		pick.add_item(EvoRegistry.ELEMENT_NAMES[e])
+	pick.select(_soil_el)
+	pick.item_selected.connect(func(k: int): _soil_el = k)
+	row.add_child(pick)
+	var amt := SpinBox.new()
+	amt.min_value = 0.0
+	amt.max_value = 1000.0
+	amt.step = 0.1
+	amt.allow_greater = true
+	amt.value = _soil_amount
+	amt.custom_minimum_size.x = 90
+	amt.value_changed.connect(func(v: float): _soil_amount = v)
+	row.add_child(amt)
+	var buttons := HBoxContainer.new()
+	for spec in [["Set everywhere", false, "Every cell gets exactly this much"],
+			["Add everywhere", true, "Every cell gets this much more"]]:
+		var b := Button.new()
+		b.text = spec[0]
+		b.tooltip_text = spec[2]
+		var add: bool = spec[1]
+		b.pressed.connect(func():
+			var change := [0.0]                       # (an array: the lambda adds to it)
+			_each(func(w: EvoWorld): change[0] += w.set_soil(_soil_amount, _soil_el - 1, add))
+			print("Soil: %+.1f of matter" % change[0])
+			_update_soil_info())
+		buttons.add_child(b)
+	_box.add_child(buttons)
+	_float_row("Start soil (per 4 x 4 m)", float(world.rules.soil_per_cell),
+			RULE_INFO["soil_per_cell"], func(v: float): _set_rule(v, "soil_per_cell"))
+
+
+var _soil_timer := 0.0
+
+
+func _process(delta: float) -> void:
+	_soil_timer -= delta
+	if _soil_timer > 0.0 or not is_visible_in_tree():
+		return
+	_soil_timer = 1.0
+	if runner != null:
+		runner.sync()
+	_update_soil_info()
+
+
+func _update_soil_info() -> void:
+	if _soil_info == null or world == null:
+		return
+	var lv := world.soil_level()
+	var parts := PackedStringArray()
+	for e in lv.size():
+		parts.append("%s %.2f" % [EvoRegistry.ELEMENT_NAMES[e], lv[e]])
+	_soil_info.text = "Soil now, mean per 4 x 4 m:  " + "   ".join(parts)
+
+
+# --- world: size, grids, seed --------------------------------------------------------------
+
+func _engine_section() -> void:
+	_section("Engine", "What runs the world's steps. GDScript: the systems, on the CPU " +
+			"(one thread per world). GPU: the same rules as compute shaders, every agent at " +
+			"once. Switching moves the whole state over: the run goes on. Compare them in the " +
+			"Performance panel (F3).")
+	var row := _row("Engine", "GDScript (CPU) or GPU (compute shaders)")
+	var pick := OptionButton.new()
+	pick.add_item("GDScript (CPU)")
+	pick.add_item("GPU (compute)")
+	pick.select(1 if world.engine != null else 0)
+	row.add_child(pick)
+	var err := Label.new()
+	err.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	err.custom_minimum_size.x = 400
+	err.modulate = Color(1, 0.55, 0.45)
+	err.add_theme_font_size_override("font_size", 11)
+	err.visible = false
+	_box.add_child(err)
+	pick.item_selected.connect(func(k: int):
+		var fails := []                                # (an Array: the lambda appends to it)
+		_each(func(w: EvoWorld):
+			var e := w.use_gpu(k == 1)
+			if e != "":
+				fails.append("%s: %s" % [w.name, e]))
+		err.text = "GPU not available - " + "; ".join(PackedStringArray(fails)) if fails.size() > 0 else ""
+		err.visible = fails.size() > 0
+		if fails.size() > 0:
+			pick.select(1 if world.engine != null else 0))
+
+
+func _world_section() -> void:
+	_section("World", "Size and grid cells (m). Bigger cells = cheaper, coarser. Changes " +
+			"apply with the button: the ground that stays keeps its soil and agents, new " +
+			"ground gets fresh soil, ground cut off is lost with what is on it.")
+	_shape = {"width": world.size.x, "depth": world.size.y, "soil": world.soil.cell,
+			"scent": world.scent.cell, "movers": world.grid_movers.cell,
+			"still": world.grid_still.cell, "light": world.light.cell, "seed": world.world_seed}
+	_shape_info = Label.new()                      # (the section is rebuilt: a new one each time)
+	_shape_row("Width (x)", "width", 10, 4000, "World size along x, in m (it wraps)")
+	_shape_row("Depth (z)", "depth", 10, 4000, "World size along z, in m (it wraps)")
+	_shape_row("Soil cell", "soil", 0.5, 100, "Soil grid: elements and plant uptake, per cell")
+	_shape_row("Scent cell", "scent", 1, 200, "Scent grid: smells spread from cell to cell")
+	_shape_row("Light cell", "light", 0.5, 100,
+			"Canopy grid: plants in the same cell shade each other (taller ones first)")
+	_shape_row("Movers grid cell", "movers", 1, 200,
+			"Contact grid for animals (senses look at nearby cells): about the sense range is good")
+	_shape_row("Plants grid cell", "still", 1, 200,
+			"Contact grid for plants and corpses (many: smaller cells = fewer looked at)")
+	_shape_info.add_theme_font_size_override("font_size", 11)
+	_shape_info.modulate = Color(1, 1, 1, 0.6)
+	_box.add_child(_shape_info)
+	_update_shape_info()
+	var row := HBoxContainer.new()
+	_box.add_child(row)
+	var apply := Button.new()
+	apply.text = "Apply size and grids"
+	apply.tooltip_text = "Reshape the world (or every world) to the values above, while it runs"
+	apply.pressed.connect(_apply_shape)
+	row.add_child(apply)
+	row.add_child(VSeparator.new())
+	var seed_l := Label.new()
+	seed_l.text = "Seed"
+	row.add_child(seed_l)
+	var seed := SpinBox.new()
+	seed.min_value = 0
+	seed.max_value = 999999999
+	seed.value = world.world_seed
+	seed.tooltip_text = "Used by Restart: the same seed gives the same run"
+	seed.value_changed.connect(func(v: float): _shape["seed"] = int(v))
+	row.add_child(seed)
+	var restart := Button.new()
+	restart.text = "Restart (empty)"
+	restart.tooltip_text = "Start again from nothing: no agents, fresh soil, time 0 (keeps size, grids, rules)"
+	restart.pressed.connect(_restart)
+	row.add_child(restart)
+
+
+func _shape_row(label: String, key: String, lo: float, hi: float, tip: String) -> void:
+	var row := _row(label, tip)
+	var s := SpinBox.new()
+	s.min_value = lo
+	s.max_value = hi
+	s.step = 0.5
+	s.value = _shape[key]
+	s.custom_minimum_size.x = 110
+	s.tooltip_text = tip
+	s.value_changed.connect(func(v: float):
+		_shape[key] = v
+		_update_shape_info())
+	row.add_child(s)
+
+
+func _update_shape_info() -> void:
+	var w: float = _shape["width"]
+	var d: float = _shape["depth"]
+	var cells := func(c: float) -> String: return "%d x %d" % [ceili(w / c), ceili(d / c)]
+	_shape_info.text = "Now %d x %d m.  After apply: %d x %d m, soil %s cells, scent %s, light %s, movers %s, plants %s" % [
+			world.size.x, world.size.y, w, d, cells.call(_shape["soil"]), cells.call(_shape["scent"]),
+			cells.call(_shape["light"]), cells.call(_shape["movers"]), cells.call(_shape["still"])]
+
+
+func _apply_shape() -> void:
+	var cut := [0]                                 # (an array: the lambda adds to it)
+	_each(func(w: EvoWorld):
+		cut[0] += w.reshape(Vector2(_shape["width"], _shape["depth"]), _shape["soil"],
+				_shape["scent"], _shape["movers"], _shape["still"], _shape["light"]))
+	if cut[0] > 0:
+		print("Reshape: %d agents were on ground cut off" % cut[0])
+	_rebuild()
+
+
+func _restart() -> void:
+	_each(func(w: EvoWorld):
+		if not _all.button_pressed:
+			w.world_seed = int(_shape["seed"])
+		w.reset())
+	_rebuild()
+
+
+# --- applying ----------------------------------------------------------------------------
+
+## Calls f(world) on the shown world, or on every world: after the worlds finished their step.
+func _each(f: Callable) -> void:
+	if runner != null:
+		runner.sync()
+	if _all.button_pressed and runner != null:
+		for w in runner.worlds:
+			f.call(w)
+	elif world != null:
+		f.call(world)
+
+
+func _set_system(v: float, sys_name: String) -> void:
+	_each(func(w: EvoWorld):
+		for sy in w.systems:
+			if sy.name == sys_name:
+				sy.every = maxi(int(v), 1))
+
+
+func _set_rule(v: float, key: String) -> void:
+	_each(func(w: EvoWorld): w.rules[key] = v)
+
+
+# --- rows --------------------------------------------------------------------------------
+
+func _section(title: String, info: String) -> void:
+	var l := Label.new()
+	l.text = title
+	l.add_theme_font_size_override("font_size", 16)
+	_box.add_child(l)
+	if info != "":
+		var i := Label.new()
+		i.text = info
+		i.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		i.custom_minimum_size.x = 400
+		i.modulate = Color(1, 1, 1, 0.6)
+		i.add_theme_font_size_override("font_size", 11)
+		_box.add_child(i)
+	_box.add_child(HSeparator.new())
+
+
+func _row(label: String, tip: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	var l := Label.new()
+	l.text = label
+	l.tooltip_text = tip
+	l.mouse_filter = Control.MOUSE_FILTER_PASS        # (for the tooltip)
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.clip_text = true
+	row.add_child(l)
+	_box.add_child(row)
+	return row
+
+
+func _int_row(label: String, value: int, lo: int, hi: int, tip: String, on_change: Callable) -> void:
+	var row := _row(label, tip)
+	var s := SpinBox.new()
+	s.min_value = lo
+	s.max_value = hi
+	s.step = 1
+	s.value = value
+	s.custom_minimum_size.x = 110
+	s.tooltip_text = tip
+	s.value_changed.connect(on_change)
+	row.add_child(s)
+
+
+func _float_row(label: String, value: float, tip: String, on_change: Callable) -> SpinBox:
+	var row := _row(label, tip)
+	var s := SpinBox.new()
+	s.min_value = 0.0
+	s.max_value = 1000.0
+	s.step = 0.001
+	s.allow_greater = true
+	s.value = value
+	s.custom_minimum_size.x = 110
+	s.tooltip_text = tip
+	s.value_changed.connect(on_change)
+	row.add_child(s)
+	return s

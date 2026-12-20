@@ -1,0 +1,7 @@
+[gd_scene format=3 uid="uid://cv0n3tjsvmeit"]
+
+[ext_resource type="Script" uid="uid://bsqbtr21ghoob" path="res://evo/scenes/evo_lab.gd" id="1"]
+
+[node name="EvoLab" type="Node3D" unique_id=492035189]
+script = ExtResource("1")
+world_count = 1

@@ -1,0 +1,1862 @@
+class_name EvoGpuShader
+## The GPU engine's compute shader (GLSL): every system of a world step, as kernels of one
+## shader (one pipeline, one set of buffers). EvoGpu picks the kernel with a push constant
+## and prepends the #defines made from the registries (genes, inputs, actions), so the
+## shader follows EvoRegistry / EvoBrainDefs like the GDScript systems do.
+##
+## The same rules as the GDScript systems (sys_*.gd, EvoLight, EvoScent, EvoSpatial).
+## Where many agents share one thing in the same step, the GPU shares it fairly instead of
+## first come, first served:
+##   bites    eaters ask (demand), then each food gives min(demand, what it has) in shares
+##   soil     plants ask, then each soil cell gives min(1, what it has / demand) to each
+## The soil is kept in whole units (fixed point, P_SS units per 1.0): taking and giving are
+## exact, so matter is conserved but for the last fraction of a unit of a body that is gone.
+
+const CODE := """
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// ---- agents: floats (AFS per agent) and ints (AIS per agent)
+#define AFS 52
+#define F_POS 0
+#define F_VEL 4
+#define F_ELEM 8
+#define F_KIN 12
+#define F_SDIR 16
+#define F_BITTEN 20
+#define F_ENERGY 24
+#define F_BIOMASS 25
+#define F_SIZE 26
+#define F_AGE 27
+#define F_LIGHT 28
+#define F_WANDER 29
+#define F_BITE_AMT 30
+#define F_BITE_DEM 31
+#define F_GREQ 32
+#define F_SHARE 33
+#define F_RESERVE 34       // its seed reserve (EvoPopulation.reserve)
+#define F_STORE 35         // a plant's seed store: seed mass for its next litter, its elements in F_ELEM (EvoPopulation.seed_store)
+#define F_INPUTS 36
+#define F_SREQ 48          // seed mass it asks the soil for this step (K_METAB_APPLY builds it)
+#define AIS 13
+#define I_STATE 0
+#define I_TIER 1
+#define I_STAGE 2
+#define I_LINEAGE 3
+#define I_PARENT 4
+#define I_BORN 5
+#define I_MODE 6
+#define I_FOOD 7
+#define I_THREAT 8
+#define I_WASC 9
+#define I_DEMAND 10
+#define I_CLADE 12         // its clade (EvoWorld clades: descent)
+#define I_KIDS 11          // offspring it had that established
+#define LIN_MAX 4096
+#define LINS 4
+#define DLOG_MAX 32768
+#define DLS 28
+#define DLOG_NG 20
+#define GATH_MAX 4096
+
+#define FREE 0
+#define ALIVE 1
+#define CORPSE 2
+
+// header (counters)
+#define H_COUNT 0
+#define H_FREE_N 1
+#define H_FREE_TAKEN 2
+#define H_QUEUE_N 3
+#define H_BIRTHS 4
+#define H_DRAW_M 5
+#define H_DRAW_S 6
+#define H_SAMPLE_N 7
+#define H_DEATH 8
+#define H_SPAWN_FAIL 14
+#define H_ERASED 15
+#define H_SEED_FAIL 16
+#define H_SEED_DUD 17                            // seeds that didn't germinate (rule germ_mass)
+#define H_PLACE_ROOM 18
+#define H_PERTURB 19
+#define H_MOVERS 20       // movers alive this step (act + born): the step after, CPU skips their grid at 0
+#define H_MOVERS_NOW 21
+#define H_DLOG 22         // plants that died, written in DLOG (ring: % DLOG_MAX)
+#define H_GATHER 23       // living plants written in GATH
+#define H_SEED_SPACE 24   // seeds that would have sprouted inside another plant (rule exclusion)
+#define H_CLADES 26       // clades in CL (EvoWorld clades; may pass CLADE_MAX: full)
+#define H_OUTER 25        // the widest plant radius so far (float bits; exclusion: how far to look)
+#define DRAW_CHUNKS 4
+
+// death causes (H_DEATH + cause)
+#define D_STARVED 0
+#define D_EATEN 1
+#define D_OLD 2
+#define D_ERASED 3
+#define D_CUT 4
+#define D_SHADED 5
+
+// queue (births and placements): QFS floats + QIS ints per item
+#define QFS 8
+#define QIS 4
+
+#define BS 1000000.0
+#define LS 100000.0
+#define SCS 10000.0
+#define LAYERS 32
+#define MAX_CROWN 40.0
+#define MOVERS_MAX 32
+#define FOOD_ENOUGH 12
+#define FOOD_MAX 40
+#define SCAN_MAX 512                     // items looked at per sense loop, at most (crowds stay cheap)
+#define SCH (NE + 1)
+
+layout(set = 0, binding = 0, std430) restrict buffer BAF { float AF[]; };
+layout(set = 0, binding = 1, std430) restrict buffer BAI { int AI[]; };
+layout(set = 0, binding = 2, std430) restrict buffer BGEN { float GEN[]; };
+layout(set = 0, binding = 3, std430) restrict buffer BHDR { int HDR[]; };
+layout(set = 0, binding = 4, std430) restrict buffer BFREE { int FREEL[]; };
+layout(set = 0, binding = 5, std430) restrict buffer BQF { float QF[]; };
+layout(set = 0, binding = 6, std430) restrict buffer BQI { int QI[]; };
+layout(set = 0, binding = 7, std430) restrict buffer BQGEN { float QGEN[]; };
+layout(set = 0, binding = 8, std430) restrict buffer BSOIL { int SOIL[]; };
+layout(set = 0, binding = 9, std430) restrict buffer BSDEM { int SDEM[]; };
+layout(set = 0, binding = 10, std430) restrict buffer BSSC { float SSCALE[]; };
+layout(set = 0, binding = 11, std430) restrict buffer BLAI { int LAI[]; };
+layout(set = 0, binding = 12, std430) restrict buffer BLDARK { int LDARK[]; };   // per cell and layer: darkness (x LS; EvoLight.dark)
+layout(set = 0, binding = 13, std430) restrict buffer BLAB { float LABOVE[]; };
+layout(set = 0, binding = 14, std430) restrict buffer BLTOT { float LTOTAL[]; };
+layout(set = 0, binding = 15, std430) restrict buffer BSCF { float SCF[]; };
+layout(set = 0, binding = 16, std430) restrict buffer BSCT { float SCT[]; };
+layout(set = 0, binding = 17, std430) restrict buffer BSCD { int SCD[]; };
+layout(set = 0, binding = 18, std430) restrict buffer BMGS { int MG_START[]; };
+layout(set = 0, binding = 19, std430) restrict buffer BMGF { int MG_FILL[]; };
+layout(set = 0, binding = 20, std430) restrict buffer BMGI { int MG_ITEMS[]; };
+layout(set = 0, binding = 21, std430) restrict buffer BSGS { int SG_START[]; };
+layout(set = 0, binding = 22, std430) restrict buffer BSGF { int SG_FILL[]; };
+layout(set = 0, binding = 23, std430) restrict buffer BSGI { int SG_ITEMS[]; };
+layout(set = 0, binding = 24, std430) restrict buffer BDRM { float DRAW_M[]; };
+layout(set = 0, binding = 25, std430) restrict buffer BDRS { float DRAW_S[]; };
+layout(set = 0, binding = 26, std430) restrict buffer BPART { float PART[]; };
+layout(set = 0, binding = 27, std430) restrict buffer BSAMP { float SAMP[]; };
+layout(set = 0, binding = 28, std430) restrict buffer BP { float P[]; };
+layout(set = 0, binding = 29, std430) restrict buffer BPI { int PI[]; };
+layout(set = 0, binding = 30, std430) restrict buffer BGINFO { float GINFO[]; };
+layout(set = 0, binding = 31, std430) restrict buffer BLIN { int LIN[]; };   // per strategy: births, deaths, kids of the dead, light x100
+layout(set = 0, binding = 32, std430) restrict buffer BDLOG { float DLOG[]; };  // the plants that died (ring, EvoWorld.death_log)
+layout(set = 0, binding = 33, std430) restrict buffer BGATH { float GATH[]; };  // a sample of living plants (EvoWorld.sample_living)
+layout(set = 0, binding = 34, std430) restrict buffer BCL { float CL[]; };      // clades: CLH scale floats, then CLS per clade
+layout(set = 0, binding = 35, std430) restrict buffer BCLN { int CLN[]; };      // agents alive per clade (K_CLADE_COUNT)
+// Clades (EvoWorld): the table's header, per sown gene: log (1/0), 1 / span; per clade:
+// parent (-1: root), founded (s), lineage, its founder's scaled genes
+#define CLADE_MAX 8192
+#define CLADE_NG 20
+#define CLH 40
+#define CLS 23
+#define CLADE_R 0.2
+#define CLD (CLH + CLADE_MAX * CLS)              // then per clade: its colour code (EvoView: -1 grey)
+
+layout(push_constant, std430) uniform PC {
+	int kernel; int n; int a0; int a1;
+	float f0; float f1; float f2; int gx;    // gx: groups per row (2D dispatch)
+} pc;
+
+// ---- params (P floats, PI ints), written by EvoGpu every step
+#define P_DT 0
+#define P_TIME 1
+#define P_SKY 2
+#define P_WX 3
+#define P_WZ 4
+#define P_PHOTO_RATE 5
+#define P_UPKEEP 6
+#define P_MOVE_C 7
+#define P_FLY_C 8
+#define P_DEF_C 9
+#define P_PHOTO_C 10
+#define P_GROW_RATE 11
+#define P_UPTAKE_RATE 12
+#define P_GROW_COST 13
+#define P_CHILD_E 14
+#define P_DECAY 15
+#define P_MAX_SPEED 16
+#define P_FLY_H 17
+#define P_ECAP 18
+#define P_BITE_RATE 19
+#define P_FOOD_E 20
+#define P_SCENT_SCALE 21
+#define P_MUT_SCALE 22
+#define P_DARK 23                                // rule crown_darkness: light under n crowns = exp(-this n)
+#define P_SOIL_CELL 24
+#define P_SS 25
+#define P_L_CELL 26
+#define P_SC_CELL 27
+#define P_FADE 28
+#define P_SPREAD 29
+#define P_MG_CELL 30
+#define P_SG_CELL 31
+#define P_GERM 33
+#define P_STEMW 32                               // rule stem_per_width: a stem is also this x its crown's width wide
+#define P_STEM 38                                // rule stem_thickness: a stem >= this x the plant's total height^1.5 wide
+#define P_EXCL 39                                // rule exclusion: plants take room (stems hard, crowns overlap: the lower gets no light)
+#define P_DMG 35
+#define P_STEMC 36                                // rule stem_cost: a stem costs this x its height^P_STEMX per s
+#define P_STEMX 63                                // rule stem_cost_exp
+#define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
+#define P_GMASS 54                               // rule germ_mass: a seed germinates with chance m² / (m² + this²)
+#define P_GUP 55                                 // rule growth_upkeep: x growth gene x leaf area, per s
+#define P_LUP 56                                 // rule life_upkeep: x lifespan / (lifespan + life_half) x leaf, per s
+#define P_LHALF 58                               // rule life_half: the lifespan that costs half of life_upkeep
+#define P_REACH 53                               // rule seed_reach: seeds land at most this / seed size beyond its crown
+#define P_BSUP 60                                // rule branch_support: a crown costs this x its width³ / top^P_BEXP per s
+#define P_HCOST 61                               // rule crown_height_cost: a crown costs this x its height² per s
+#define P_KEEP 62                                // rule seed_keep: an adult plant keeps this share of its energy store; the rest goes into seeds
+#define P_IMMB 59                                // rule immortal_below: the floor of the genes that have one (aging)
+#define P_AGESP 57                               // rule aging_speed: wear per s = aging gene x this; dies at 1
+#define P_LME 37                                 // rule leaf_mass_exp: crown mass x min(best light, 1)^this (EvoLight.leaf_density)
+#define P_DENS 52                                // rule crown_density: light fades inside a crown, exp(-this depth)
+#define P_SHDEPTH 34                             // rule shade_by_depth: > 0.5: a crown shades exp(-crown_density x its height)
+#define P_CTRL 50                                // 50, 51: the controlled agent's wanted direction (x, z)
+#define P_GATHER 48                              // K_GATHER: chance that a living plant is taken
+#define P_PT 40                                  // perturbation: strength, target, lo, hi, log, high, sharp, salt
+
+#define PI_TICK 0
+#define PI_CAP 1
+#define PI_LIMIT 2
+#define PI_SEED 3
+#define PI_SOIL_W 4
+#define PI_SOIL_H 5
+#define PI_L_W 6
+#define PI_L_H 7
+#define PI_SC_W 8
+#define PI_SC_H 9
+#define PI_MG_W 10
+#define PI_MG_H 11
+#define PI_SG_W 12
+#define PI_SG_H 13
+#define PI_BRAIN_EVERY 14
+#define PI_METAB_EVERY 15
+#define PI_LIFE_EVERY 16
+#define PI_REPRO_EVERY 17
+#define PI_DECAY_EVERY 18
+#define PI_SCENT_EVERY 19
+#define PI_QCAP 20
+#define PI_SAMPLE_STRIDE 21
+#define PI_SAMPLE_MAX 22
+#define PI_LBASE 23       // first lineage of the strategies sown (-1: none): LIN
+#define PI_CTRL 40        // the agent the player drives (-1: none)
+#define PI_IMMORTAL 41    // the one that can't starve or die of old age (-1: none)
+#define PI_DLG 42         // 42..61: the genes written per plant in DLOG / GATH
+
+// ---- kernels
+#define K_GRID_CLEAR 0
+#define K_GRID_COUNT 1
+#define K_GRID_SCAN 2
+#define K_GRID_SCATTER 3
+#define K_LIGHT_CLEAR 4
+#define K_LIGHT_ADD 5
+#define K_LIGHT_CELLS 6
+#define K_LIGHT_PLANTS 7
+#define K_SCENT_DEPOSIT 8
+#define K_SCENT_SPREAD 9
+#define K_SCENT_COPY 10
+#define K_BRAIN 11
+#define K_ACT 12
+#define K_BITE_RESOLVE 13
+#define K_EAT 14
+#define K_METAB_REQUEST 15
+#define K_SOIL_SCALE 16
+#define K_METAB_APPLY 17
+#define K_LIFE 18
+#define K_REPRO 19
+#define K_DECAY 20
+#define K_SPAWN 21
+#define K_FIXUP 22
+#define K_DRAW 23
+#define K_STATS 24
+#define K_SAMPLE 25
+#define K_ERASE 26
+#define K_PERTURB 27
+#define K_LIN_CLEAR 28
+#define K_LIN_LIGHT 29
+#define K_GATHER 30
+#define K_EXCL_CULL 31
+#define K_CLADE_CLEAR 32
+#define K_CLADE_COUNT 33
+
+shared float red[64 * 16];
+
+// ---- helpers
+float af(int i, int k) { return AF[i * AFS + k]; }
+void saf(int i, int k, float v) { AF[i * AFS + k] = v; }
+int ai(int i, int k) { return AI[i * AIS + k]; }
+void sai(int i, int k, int v) { AI[i * AIS + k] = v; }
+vec3 pos_of(int i) { int b = i * AFS + F_POS; return vec3(AF[b], AF[b + 1], AF[b + 2]); }
+void set_pos(int i, vec3 p) { int b = i * AFS + F_POS; AF[b] = p.x; AF[b + 1] = p.y; AF[b + 2] = p.z; }
+vec3 vec_of(int i, int k) { int b = i * AFS + k; return vec3(AF[b], AF[b + 1], AF[b + 2]); }
+void set_vec(int i, int k, vec3 v) { int b = i * AFS + k; AF[b] = v.x; AF[b + 1] = v.y; AF[b + 2] = v.z; }
+vec4 elem_of(int i) { int b = i * AFS + F_ELEM; return vec4(AF[b], AF[b + 1], AF[b + 2], AF[b + 3]); }
+void set_elem(int i, vec4 e) { int b = i * AFS + F_ELEM; AF[b] = e.x; AF[b + 1] = e.y; AF[b + 2] = e.z; AF[b + 3] = e.w; }
+float gene(int i, int g) { return GEN[i * G + g]; }
+float size_of(float m) { return pow(max(m, 0.0), 1.0 / 3.0); }
+int count() { return HDR[H_COUNT]; }
+
+float wrapd(float d, float s) { return d - s * round(d / s); }
+vec3 wdelta(vec3 a, vec3 b) {
+	vec3 d = b - a;
+	d.x = wrapd(d.x, P[P_WX]);
+	d.z = wrapd(d.z, P[P_WZ]);
+	return d;
+}
+vec3 wrap_pos(vec3 p) { return vec3(mod(p.x, P[P_WX]), p.y, mod(p.z, P[P_WZ])); }
+int cell_in(vec3 p, float cell, int W, int H) {
+	return clamp(int(p.x / cell), 0, W - 1) + W * clamp(int(p.z / cell), 0, H - 1);
+}
+int soil_cell(vec3 p) { return cell_in(p, P[P_SOIL_CELL], PI[PI_SOIL_W], PI[PI_SOIL_H]); }
+
+// pcg hash random: deterministic per (agent, tick, salt), not between runs of the same world
+uint pcg(uint v) {
+	uint state = v * 747796405u + 2891336453u;
+	uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+	return (word >> 22u) ^ word;
+}
+uint rng_state;
+void rng_seed(int i, int salt) {
+	rng_state = pcg(uint(i) ^ pcg(uint(PI[PI_TICK]) * 7919u ^ pcg(uint(salt) * 104729u ^ uint(PI[PI_SEED]))));
+}
+float rnd() { rng_state = pcg(rng_state); return float(rng_state) / 4294967296.0; }
+float rndn() {
+	float u = max(rnd(), 1e-7);
+	float v = rnd();
+	return sqrt(-2.0 * log(u)) * cos(6.2831853 * v);
+}
+
+// Dies (a corpse), counted in header slot h
+vec4 body_of(int o, float s);   // (below)
+int lin_idx(int i) {
+	int b = PI[PI_LBASE];
+	if (b < 0) return -1;
+	int k = ai(i, I_LINEAGE) - b;
+	return (k >= 0 && k < LIN_MAX) ? k : -1;
+}
+void kill_h(int i, int h) {
+	if (ai(i, I_STATE) != ALIVE) return;
+	int lk = lin_idx(i);
+	if (lk >= 0) { atomicAdd(LIN[lk * LINS + 1], 1); atomicAdd(LIN[lk * LINS + 2], ai(i, I_KIDS)); }
+	if (ai(i, I_TIER) == 0) {                            // a plant: its life, in the death record
+		int b = (atomicAdd(HDR[H_DLOG], 1) % DLOG_MAX) * DLS;
+		int o = i * G;
+		for (int g = 0; g < DLOG_NG; g++) DLOG[b + g] = GEN[o + PI[PI_DLG + g]];
+		float s = af(i, F_SIZE);
+		b += DLOG_NG;
+		DLOG[b] = float(ai(i, I_LINEAGE));
+		DLOG[b + 1] = float(ai(i, I_KIDS));
+		DLOG[b + 2] = af(i, F_AGE);
+		DLOG[b + 3] = af(i, F_BIOMASS);
+		DLOG[b + 4] = s;
+		DLOG[b + 5] = P[P_TIME];
+		DLOG[b + 6] = body_of(o, s).w;
+		DLOG[b + 7] = 0.0;
+	}
+	sai(i, I_STATE, CORPSE);
+	set_vec(i, F_VEL, vec3(0.0));
+	vec3 p = pos_of(i);
+	p.y = 0.0;
+	set_pos(i, p);
+	atomicAdd(HDR[h], 1);
+}
+void kill(int i, int cause) { kill_h(i, H_DEATH + cause); }
+
+// a corpse lighter than this is given to the soil whole and disappears
+#define CORPSE_GONE 0.02
+// gives float amount v of element k to soil cell c in whole units; returns what was given
+float give_soil(int c, int k, float v) {
+	int u = int(floor(max(v, 0.0) * P[P_SS]));
+	if (u > 0) atomicAdd(SOIL[c * NE + k], u);
+	return float(u) / P[P_SS];
+}
+
+// ---- grids (counting sort): which = 0 movers, 1 still (plants + corpses)
+bool in_grid(int i, int which) {
+	int st = ai(i, I_STATE);
+	int t = ai(i, I_TIER);
+	if (which == 0) return st == ALIVE && t == 1;
+	return st == CORPSE || (st == ALIVE && t == 0);
+}
+int grid_cell(int i, int which) {
+	vec3 p = pos_of(i);
+	if (which == 0) return cell_in(p, P[P_MG_CELL], PI[PI_MG_W], PI[PI_MG_H]);
+	return cell_in(p, P[P_SG_CELL], PI[PI_SG_W], PI[PI_SG_H]);
+}
+void k_grid_clear(int c, int which) {
+	int cells = which == 0 ? PI[PI_MG_W] * PI[PI_MG_H] : PI[PI_SG_W] * PI[PI_SG_H];
+	if (c > cells) return;
+	if (which == 0) { MG_START[c] = 0; if (c < cells) MG_FILL[c] = 0; }
+	else { SG_START[c] = 0; if (c < cells) SG_FILL[c] = 0; }
+}
+void k_grid_count(int i, int which) {
+	if (i >= count() || !in_grid(i, which)) return;
+	int c = grid_cell(i, which);
+	if (which == 0) atomicAdd(MG_FILL[c], 1); else atomicAdd(SG_FILL[c], 1);
+}
+void k_grid_scan(int which) {   // one thread: start[c + 1] = start[c] + count[c]; fill = start
+	int cells = which == 0 ? PI[PI_MG_W] * PI[PI_MG_H] : PI[PI_SG_W] * PI[PI_SG_H];
+	int acc = 0;
+	for (int c = 0; c < cells; c++) {
+		if (which == 0) { int n = MG_FILL[c]; MG_START[c] = acc; MG_FILL[c] = acc; acc += n; }
+		else { int n = SG_FILL[c]; SG_START[c] = acc; SG_FILL[c] = acc; acc += n; }
+	}
+	if (which == 0) MG_START[cells] = acc; else SG_START[cells] = acc;
+}
+void k_grid_scatter(int i, int which) {
+	if (i >= count() || !in_grid(i, which)) return;
+	int c = grid_cell(i, which);
+	if (which == 0) MG_ITEMS[atomicAdd(MG_FILL[c], 1)] = i;
+	else SG_ITEMS[atomicAdd(SG_FILL[c], 1)] = i;
+}
+// the idx-th cell of ring k around (cx, cz), in EvoSpatial.cells_around's order
+int ring_cell(int cx, int cz, int k, int idx, int W, int H) {
+	if (k == 0) return cx + W * cz;
+	int top = 2 * (2 * k + 1);
+	if (idx < top) {
+		int x = (cx - k + idx / 2 + W * 8) % W;
+		int z = (idx % 2 == 0) ? (cz - k + H * 8) % H : (cz + k) % H;
+		return x + W * z;
+	}
+	int j = idx - top;
+	int z = (cz - k + 1 + j / 2 + H * 8) % H;
+	int x = (j % 2 == 0) ? (cx - k + W * 8) % W : (cx + k) % W;
+	return x + W * z;
+}
+
+// ---- light (EvoLight)
+void k_light_clear(int o) {
+	if (o < PI[PI_L_W] * PI[PI_L_H] * LAYERS) { LAI[o] = 0; LDARK[o] = 0; }
+}
+// Light slot of a crown this high at p (EvoLight.layer_of)
+// Height layers (EvoLight.layer_of): 0.5 m up to 4 m, 1 m up to 12 m, 2 m above
+int layer_of(float h) {
+	h += 0.001;
+	if (h < 4.0) return max(int(h * 2.0), 0);
+	if (h < 12.0) return 8 + int(h - 4.0);
+	return min(16 + int((h - 12.0) * 0.5), LAYERS - 1);
+}
+int light_slot(vec3 p, float h) {
+	return cell_in(p, P[P_L_CELL], PI[PI_L_W], PI[PI_L_H]) * LAYERS + layer_of(h);
+}
+// A body (EvoLight.body): its main body, a plant's crown (height H, width W) on a stem
+// (height Hs, width Ws; Hs 0: none), stem support P_STEM. At size s: (stem width, stem
+// height, crown radius, top)
+// An adult's stem width (EvoLight.stem_width): holds the whole plant up (total height) + carries its crown
+float stem_w(float Hs, float H, float W) { return Hs > 0.0 ? P[P_STEM] * pow(Hs + H, 1.5) + P[P_STEMW] * W : 0.0; }
+// Share of life_upkeep its long life costs (EvoCosts.life_share): lifespan / (lifespan + life_half)
+float life_share(float r) { return P[P_LHALF] > 0.0 ? 1.0 / (1.0 + P[P_LHALF] * r * P[P_AGESP]) : 1.0; }
+// Mass per unit of crown volume (EvoLight.leaf_density): thin shade leaves weigh less
+float leaf_density(float lo, float photo) {
+	return P[P_LME] > 0.0 ? 1.0 - min(photo * 2.0, 1.0) * (1.0 - pow(clamp(lo, 1e-4, 1.0), P[P_LME])) : 1.0;
+}
+vec4 body_v(float H, float W, float Hs, float s, float dens) {
+	float Ws = stem_w(Hs, H, W);
+	float f = s / pow(max(H * W * W * dens + Ws * Ws * Hs, 1e-6), 1.0 / 3.0);
+	return vec4(f * Ws, f * Hs, f * 0.5 * W, f * (Hs + H));
+}
+vec4 body_of(int o, float s) { return body_v(GEN[o + G_MAXS], GEN[o + G_WIDTH], GEN[o + G_STEMH], s, leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO])); }
+vec4 body_q(int qg, float s) { return body_v(QGEN[qg + G_MAXS], QGEN[qg + G_WIDTH], QGEN[qg + G_STEMH], s, leaf_density(QGEN[qg + G_LOPT], QGEN[qg + G_PHOTO])); }
+float height_of(int o, float s) { return body_of(o, s).w; }
+float crown_of(int o, float s) { return 2.0 * body_of(o, s).z; }     // crown width
+float stem_mass(int o) { float Hs = GEN[o + G_STEMH], Ws = stem_w(Hs, GEN[o + G_MAXS], GEN[o + G_WIDTH]); return Ws * Ws * Hs; }
+float adult_mass(int o) { float W = GEN[o + G_WIDTH]; return max(GEN[o + G_MAXS] * W * W * leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO]) + stem_mass(o), 1e-6); }
+// Mass that costs upkeep (EvoLight.upkeep_mass): a plant none (its leaves cost by their
+// volume, its stem by its height: P_STEMC)
+// Its stem's cost (EvoCosts.shape_cost): its adult's, x (its stem now / adult stem)³ (= mass /
+// adult mass): a growing plant pays it in proportion to its size
+float stem_cost(float Hs, float now) {
+	if (Hs <= 0.0) return 0.0;
+	float f = now / Hs;
+	return P[P_STEMC] * pow(Hs, P[P_STEMX]) * f * f * f;
+}
+float upkeep_mass(float m, float photo) {
+	return m - min(photo * 2.0, 1.0) * m;
+}
+void outer_seen(vec4 bd) { atomicMax(HDR[H_OUTER], floatBitsToInt(max(bd.x * 0.5, bd.z) + 0.01)); }
+// Exclusion (EvoWorld.fits): does body a at p touch the stem or crown of a living plant
+// (not i)? Plants in the plant grid (rebuilt every few steps) within reach.
+// crowns: crown against crown counts (seeds); growing, crowns may overlap (crowd_share)
+bool touches(vec4 a, vec4 b, float d2, bool crowns) {
+	float ra = a.x * 0.5, rb = b.x * 0.5;
+	float far = max(ra, a.z) + max(rb, b.z);
+	if (d2 >= far * far) return false;
+	if (crowns && a.y < b.w && b.y < a.w && d2 < (a.z + b.z) * (a.z + b.z)) return true;   // crowns
+	if (a.y > 0.0 && b.y > 0.0 && d2 < (ra + rb) * (ra + rb)) return true;       // stems
+	if (a.y > b.y && d2 < (ra + b.z) * (ra + b.z)) return true;                  // its stem in a crown
+	if (b.y > a.y && d2 < (a.z + rb) * (a.z + rb)) return true;                  // its crown on a stem
+	return false;
+}
+// step > 0 (growth): a neighbour that grows in the same step (same metabolism turn) is
+// taken at the most it can grow in it (both side by side: neither grows into the other)
+bool fits(int i, vec3 p, vec4 a, float step) {
+	int S = max(PI[PI_METAB_EVERY], 1);
+	int W = PI[PI_SG_W], H = PI[PI_SG_H];
+	float cell = P[P_SG_CELL];
+	float reach = max(a.x * 0.5, a.z) + intBitsToFloat(max(HDR[H_OUTER], 0)) + 0.01;
+	int r = min(int(ceil(reach / cell)), (min(W, H) - 1) / 2);
+	int cx = clamp(int(p.x / cell), 0, W - 1), cz = clamp(int(p.z / cell), 0, H - 1);
+	float sx = P[P_WX], sz = P[P_WZ];
+	for (int k = 0; k <= r; k++) {
+		int per = k == 0 ? 1 : 8 * k;
+		for (int idx = 0; idx < per; idx++) {
+			int c = ring_cell(cx, cz, k, idx, W, H);
+			for (int t = SG_START[c]; t < SG_START[c + 1]; t++) {
+				int j = SG_ITEMS[t];
+				if (j == i || ai(j, I_STATE) != ALIVE || ai(j, I_TIER) != 0) continue;
+				vec3 q = pos_of(j);
+				float dx = wrapd(q.x - p.x, sx), dz = wrapd(q.z - p.z, sz);
+				float sj = af(j, F_SIZE);
+				if (step > 0.0 && j % S == i % S) {
+					float mj = af(j, F_BIOMASS);
+					sj = max(sj, size_of(mj + GEN[j * G + G_GROWTH] * P[P_GROW_RATE] * mj * step));
+				}
+				if (touches(a, body_of(j * G, sj), dx * dx + dz * dz, step <= 0.0)) return false;
+			}
+		}
+	}
+	return true;
+}
+// Area two discs (radii r1, r2, centres d apart) share (EvoLight.disc_overlap)
+float disc_overlap(float r1, float r2, float d) {
+	if (d >= r1 + r2) return 0.0;
+	float rm = min(r1, r2);
+	if (d <= abs(r1 - r2)) return 3.14159265 * rm * rm;
+	float a1 = r1 * r1 * acos(clamp((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1), -1.0, 1.0));
+	float a2 = r2 * r2 * acos(clamp((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2), -1.0, 1.0));
+	float a3 = 0.5 * sqrt(max((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2), 0.0));
+	return a1 + a2 - a3;
+}
+// Exclusion (EvoWorld._crowd_shares): the part of plant i's crown (a, at p) inside other
+// crowns (heights overlapping) gets no light, unless its top is higher (it overtops them; as
+// tall: both lose it): its share is 1 - that part / its crown
+float crowd_share(int i, vec3 p, vec4 a) {
+	float area = 3.14159265 * a.z * a.z;
+	if (area <= 0.0) return 1.0;
+	int W = PI[PI_SG_W], H = PI[PI_SG_H];
+	float cell = P[P_SG_CELL];
+	float reach = a.z + intBitsToFloat(max(HDR[H_OUTER], 0)) + 0.01;
+	int r = min(int(ceil(reach / cell)), (min(W, H) - 1) / 2);
+	int cx = clamp(int(p.x / cell), 0, W - 1), cz = clamp(int(p.z / cell), 0, H - 1);
+	float sx = P[P_WX], sz = P[P_WZ];
+	float lost = 0.0;
+	for (int k = 0; k <= r; k++) {
+		int per = k == 0 ? 1 : 8 * k;
+		for (int idx = 0; idx < per; idx++) {
+			int c = ring_cell(cx, cz, k, idx, W, H);
+			for (int t = SG_START[c]; t < SG_START[c + 1]; t++) {
+				int j = SG_ITEMS[t];
+				if (j == i || ai(j, I_STATE) != ALIVE || ai(j, I_TIER) != 0) continue;
+				vec4 b = body_of(j * G, af(j, F_SIZE));
+				if (!(a.y < b.w && b.y < a.w) || a.w > b.w) continue;
+				vec3 q = pos_of(j);
+				float dx = wrapd(q.x - p.x, sx), dz = wrapd(q.z - p.z, sz);
+				lost += disc_overlap(a.z, b.z, sqrt(dx * dx + dz * dz));
+			}
+		}
+	}
+	return clamp(1.0 - lost / area, 0.0, 1.0);
+}
+// A crown (disc of diameter crown_of) counts one crown per unit of ground, spread
+// over the cells whose centre it covers (all in one cell when it's smaller than a cell).
+float crown_leaf(float d) { float inv = 1.0 / P[P_L_CELL]; return d * d * 0.7853982 * inv * inv; }
+bool in_crown(int dx, int dz, int cx, int cz, float fx, float fz, float r2) {
+	float ddx = float(cx + dx) - fx;
+	float ddz = float(cz + dz) - fz;
+	return ddx * ddx + ddz * ddz <= r2 || (dx == 0 && dz == 0);
+}
+// Leaf area the plant puts in each of its cells (quantized as stored); m: how many cells
+float crown_per(vec3 q, float d, out int m) {
+	float inv = 1.0 / P[P_L_CELL];
+	float r = 0.5 * d * inv;
+	float leaf = crown_leaf(d);
+	m = 1;
+	if (r > 0.5) {
+		int W = PI[PI_L_W], H = PI[PI_L_H];
+		int cx = clamp(int(q.x * inv), 0, W - 1), cz = clamp(int(q.z * inv), 0, H - 1);
+		float fx = q.x * inv - 0.5, fz = q.z * inv - 0.5;
+		int R = int(ceil(r));
+		m = 0;
+		for (int dz = -R; dz <= R; dz++)
+			for (int dx = -R; dx <= R; dx++)
+				if (in_crown(dx, dz, cx, cz, fx, fz, r * r)) m++;
+	}
+	return float(int(min(leaf / float(m), m > 1 ? 1.0 : leaf) * LS)) / LS;   // (one crown's worth per cell at most, as EvoLight)
+}
+// In the canopy: plants, and movers that live on light (photo > 0.05)
+bool in_canopy(int i) {
+	return ai(i, I_STATE) == ALIVE && (ai(i, I_TIER) == 0 || GEN[i * G + G_PHOTO] > 0.05);
+}
+// Darkness of one crown's worth (EvoLight: dark): crown_density x its crown's height, or crown_darkness
+float crown_dark(vec4 bd) { return P[P_SHDEPTH] > 0.5 ? P[P_DENS] * max(bd.w - bd.y, 0.0) : P[P_DARK]; }
+void k_light_add(int i) {
+	if (i >= count() || !in_canopy(i)) return;
+	vec4 bd = body_of(i * G, af(i, F_SIZE));
+	vec3 q = pos_of(i);
+	float d = 2.0 * bd.z;
+	int m;
+	int per = int(crown_per(q, d, m) * LS);
+	int pd = int(float(per) * crown_dark(bd));
+	float h = bd.w;
+	int b = layer_of(h);
+	if (m == 1) { int sl = light_slot(q, h); atomicAdd(LAI[sl], per); atomicAdd(LDARK[sl], pd); return; }
+	int W = PI[PI_L_W], H = PI[PI_L_H];
+	float inv = 1.0 / P[P_L_CELL];
+	float r = 0.5 * d * inv;
+	int cx = clamp(int(q.x * inv), 0, W - 1), cz = clamp(int(q.z * inv), 0, H - 1);
+	float fx = q.x * inv - 0.5, fz = q.z * inv - 0.5;
+	int R = int(ceil(r));
+	for (int dz = -R; dz <= R; dz++)
+		for (int dx = -R; dx <= R; dx++)
+			if (in_crown(dx, dz, cx, cz, fx, fz, r * r)) {
+				int c = ((cx + dx) % W + W) % W + W * (((cz + dz) % H + H) % H);
+				atomicAdd(LAI[c * LAYERS + b], per);
+				atomicAdd(LDARK[c * LAYERS + b], pd);
+			}
+}
+void k_light_cells(int c) {
+	if (c >= PI[PI_L_W] * PI[PI_L_H]) return;
+	float acc = 0.0;
+	int o = c * LAYERS;
+	for (int b = LAYERS - 1; b >= 0; b--) {
+		LABOVE[o + b] = acc;
+		acc += float(LDARK[o + b]) / LS;
+	}
+	LTOTAL[c] = acc;
+}
+// A plant's share of what its layer makes in a cell (EvoLight.update): 1 / the crowns'
+// worth of leaves in it (its own too; less than one: 1)
+float layer_share(float L) { return 1.0 / max(L, 1.0); }
+// Shade: in each cell of its crown, the light reaching its layer (what the crowns above let
+// through) and its share of the layer; the plant gets the averages over its crown
+void k_light_plants(int i) {
+	if (i >= count() || !in_canopy(i)) return;
+	float s = af(i, F_SIZE);
+	vec4 bd = body_of(i * G, s);
+	if (ai(i, I_TIER) == 0) outer_seen(bd);
+	vec3 root = pos_of(i);
+	vec3 q = root;
+	float h = bd.w;
+	float d = 2.0 * bd.z;
+	int o = light_slot(q, h);
+	int m;
+	float own = crown_per(q, d, m);
+	float L;
+	float part;
+	if (m == 1) {
+		L = exp(-LABOVE[o]);
+		part = layer_share(float(LAI[o]) / LS);
+	} else {
+		int W = PI[PI_L_W], H = PI[PI_L_H];
+		int b = o % LAYERS;
+		float inv = 1.0 / P[P_L_CELL];
+		float r = 0.5 * d * inv;
+		int cx = clamp(int(q.x * inv), 0, W - 1), cz = clamp(int(q.z * inv), 0, H - 1);
+		float fx = q.x * inv - 0.5, fz = q.z * inv - 0.5;
+		int R = int(ceil(r));
+		float sum = 0.0;
+		float ps = 0.0;
+		for (int dz = -R; dz <= R; dz++)
+			for (int dx = -R; dx <= R; dx++)
+				if (in_crown(dx, dz, cx, cz, fx, fz, r * r)) {
+					int c = (((cx + dx) % W + W) % W + W * (((cz + dz) % H + H) % H)) * LAYERS + b;
+					sum += exp(-LABOVE[c]);
+					ps += layer_share(float(LAI[c]) / LS);
+				}
+		L = sum / float(m);
+		part = ps / float(m);
+	}
+	saf(i, F_LIGHT, L);
+	saf(i, F_SHARE, P[P_EXCL] > 0.5 ? (ai(i, I_TIER) == 0 ? crowd_share(i, root, bd) : 1.0) : part);   // (exclusion: overlap gets no light)
+}
+// Light reaching a seed this high at p: every leaf at its height or above
+float sprout_light(vec3 p, float h) {
+	int o = light_slot(p, h);
+	return exp(-(LABOVE[o] + float(LDARK[o]) / LS));
+}
+float shade_at(vec3 p, float h) { return exp(-LABOVE[light_slot(p, h)]); }
+// Its leaves' light curve (EvoLight.response, damage): energy in per unit of leaf x lo:
+// L / (L + lo); light damage per unit of leaf: L² / lo (x rule light_damage)
+float response(float L, float lo) { return L > 0.0 ? L / (L + max(lo, 1e-3)) : 0.0; }
+float damage(float L, float lo) { return L * L / max(lo, 1e-3); }
+
+// ---- scent (EvoScent)
+int scent_cell(vec3 p) { return cell_in(p, P[P_SC_CELL], PI[PI_SC_W], PI[PI_SC_H]); }
+void k_scent_deposit(int i) {
+	if (i >= count()) return;
+	int E = max(PI[PI_SCENT_EVERY], 1);
+	if (i % E != PI[PI_TICK] % E) return;
+	int st = ai(i, I_STATE);
+	if (st == FREE) return;
+	int c = scent_cell(pos_of(i)) * SCH;
+	if (st == CORPSE) {
+		atomicAdd(SCD[c + NE], int(af(i, F_BIOMASS) * SCS));
+	} else {
+		vec4 e = elem_of(i);
+		for (int k = 0; k < NE; k++) atomicAdd(SCD[c + k], int(e[k] * SCS));
+	}
+}
+void k_scent_spread(int c) {
+	int W = PI[PI_SC_W];
+	int H = PI[PI_SC_H];
+	if (c >= W * H) return;
+	int x = c % W;
+	int z = c / W;
+	int l = (x - 1 + W) % W + W * z;
+	int r = (x + 1) % W + W * z;
+	int u = x + W * ((z - 1 + H) % H);
+	int d = x + W * ((z + 1) % H);
+	float fade = P[P_FADE];
+	float spread = P[P_SPREAD];
+	float keep = fade * (1.0 - 4.0 * spread);
+	for (int k = 0; k < SCH; k++) {
+		float v = SCF[c * SCH + k] * keep + fade * spread * (SCF[l * SCH + k] + SCF[r * SCH + k]
+				+ SCF[u * SCH + k] + SCF[d * SCH + k]);
+		SCT[c * SCH + k] = v + float(SCD[c * SCH + k]) / SCS;
+		SCD[c * SCH + k] = 0;
+	}
+}
+void k_scent_copy(int o) { if (o < PI[PI_SC_W] * PI[PI_SC_H] * SCH) SCF[o] = SCT[o]; }
+float smell_value(int x, int z, vec4 diet, float scav) {
+	int o = (x + PI[PI_SC_W] * z) * SCH;
+	float v = SCF[o + NE] * scav;
+	for (int k = 0; k < NE; k++) v += SCF[o + k] * diet[k];
+	return v;
+}
+
+// ---- brain (sys_brain.gd): sense, then the best action
+float food_value(int j, vec4 diet) {
+	vec4 e = elem_of(j);
+	return dot(diet, e) / max(af(j, F_BIOMASS), 1e-6);
+}
+float curve(int kind, float x, float mid, float steep, bool inv) {
+	x = clamp(x, 0.0, 1.0);
+	if (inv) x = 1.0 - x;
+	if (kind == 1) return pow(x, max(steep, 0.01));
+	if (kind == 2) return 1.0 / (1.0 + exp(-steep * (x - mid)));
+	return x;
+}
+void sense(int i) {
+	int o = i * G;
+	vec3 me = pos_of(i);
+	float my_size = af(i, F_SIZE);
+	float rng = GEN[o + G_RANGE];
+	float r2 = rng * rng;
+	float bite = GEN[o + G_BITE];
+	float scav = GEN[o + G_SCAV];
+	vec4 diet = vec4(GEN[o + G_DIET], GEN[o + G_DIET + 1], GEN[o + G_DIET + 2], GEN[o + G_DIET + 3]);
+	int best_food = -1;
+	float best_score = 0.0;
+	float food_d = 1e30;
+	float food_v = 0.0;
+	int thr = -1;
+	float thr_d = 1e30;
+	int kin = 0;
+	vec3 kin_sum = vec3(0.0);
+	int crowd = 0;
+	float sx = P[P_WX];
+	float sz = P[P_WZ];
+	int my_line = ai(i, I_LINEAGE);
+	vec4 my_elem = elem_of(i);
+	float my_mass = max(af(i, F_BIOMASS), 1e-6);
+
+	// 1) movers around
+	{
+		int W = PI[PI_MG_W];
+		int H = PI[PI_MG_H];
+		float cell = P[P_MG_CELL];
+		int r = min(int(ceil(rng / cell)), (min(W, H) - 1) / 2);
+		int cx = clamp(int(me.x / cell), 0, W - 1);
+		int cz = clamp(int(me.z / cell), 0, H - 1);
+		int seen = 0;
+		int scan = 0;
+		for (int k = 0; k <= r && scan < SCAN_MAX; k++) {
+			if (k > 0 && seen >= MOVERS_MAX) break;
+			int per = k == 0 ? 1 : 8 * k;
+			for (int idx = 0; idx < per && scan < SCAN_MAX; idx++) {
+				int c = ring_cell(cx, cz, k, idx, W, H);
+				for (int t = MG_START[c]; t < MG_START[c + 1]; t++) {
+					if (++scan > SCAN_MAX) break;
+					int j = MG_ITEMS[t];
+					if (j == i) continue;
+					vec3 q = pos_of(j);
+					float dx = wrapd(q.x - me.x, sx);
+					float dz = wrapd(q.z - me.z, sz);
+					float d2 = dx * dx + dz * dz;
+					if (d2 > r2) continue;
+					seen++;
+					crowd++;
+					if (seen > MOVERS_MAX * 2) break;
+					float sj = af(j, F_SIZE);
+					if (bite > 0.05 && my_size >= sj * 0.8) {
+						float v = food_value(j, diet);
+						if (v > 0.12) {
+							float dist = sqrt(d2);
+							float s = v * min(af(j, F_BIOMASS), 1.0) / (1.0 + dist);
+							if (s > best_score) { best_score = s; best_food = j; food_d = dist; food_v = v; }
+						}
+					}
+					if (ai(j, I_LINEAGE) == my_line) {
+						kin++;
+						kin_sum += vec3(dx, q.y - me.y, dz);
+					}
+					int jo = j * G;
+					if (sj >= my_size * 0.8 && GEN[jo + G_BITE] > 0.05 && d2 < thr_d * thr_d) {
+						vec4 jd = vec4(GEN[jo + G_DIET], GEN[jo + G_DIET + 1], GEN[jo + G_DIET + 2], GEN[jo + G_DIET + 3]);
+						if (dot(jd, my_elem) / my_mass > 0.25) { thr = j; thr_d = sqrt(d2); }
+					}
+				}
+			}
+		}
+	}
+	// 2) plants and corpses
+	if (bite > 0.05) {
+		int W = PI[PI_SG_W];
+		int H = PI[PI_SG_H];
+		float cell = P[P_SG_CELL];
+		int r = min(int(ceil(rng / cell)), (min(W, H) - 1) / 2);
+		int cx = clamp(int(me.x / cell), 0, W - 1);
+		int cz = clamp(int(me.z / cell), 0, H - 1);
+		int checks = 0;
+		bool done = false;
+		int scan = 0;
+		for (int k = 0; k <= r && !done && scan < SCAN_MAX; k++) {
+			if (k > 0 && (checks >= FOOD_MAX || (best_food >= 0 && checks >= FOOD_ENOUGH))) break;
+			int per = k == 0 ? 1 : 8 * k;
+			for (int idx = 0; idx < per && scan < SCAN_MAX; idx++) {
+				int c = ring_cell(cx, cz, k, idx, W, H);
+				for (int t = SG_START[c]; t < SG_START[c + 1]; t++) {
+					if (++scan > SCAN_MAX) break;
+					int j = SG_ITEMS[t];
+					int st = ai(j, I_STATE);
+					if (st == FREE || (st == ALIVE && ai(j, I_TIER) != 0)) continue;
+					vec3 q = pos_of(j);
+					float dx = wrapd(q.x - me.x, sx);
+					float dz = wrapd(q.z - me.z, sz);
+					float d2 = dx * dx + dz * dz;
+					if (d2 > r2) continue;
+					float v = 0.0;
+					if (st == CORPSE) {
+						if (scav <= 0.01) continue;
+						v = scav * (0.5 + 0.5 * food_value(j, diet));
+					} else {
+						v = food_value(j, diet);
+					}
+					checks++;
+					if (v > 0.12) {
+						float dist = sqrt(d2);
+						float s = v * min(af(j, F_BIOMASS), 1.0) / (1.0 + dist);
+						if (s > best_score) { best_score = s; best_food = j; food_d = dist; food_v = v; }
+					}
+					if (checks >= FOOD_MAX) break;
+				}
+				if (checks >= FOOD_MAX) { done = true; break; }
+			}
+		}
+	}
+	sai(i, I_FOOD, best_food);
+	sai(i, I_THREAT, thr);
+	set_vec(i, F_KIN, kin > 0 ? kin_sum / float(kin) : vec3(0.0));
+
+	// smell
+	float smell = GEN[o + G_SMELL];
+	float scent = 0.0;
+	set_vec(i, F_SDIR, vec3(0.0));
+	if (smell > 0.01 && bite > 0.05) {
+		int W = PI[PI_SC_W];
+		int H = PI[PI_SC_H];
+		float cell = P[P_SC_CELL];
+		int x = clamp(int(me.x / cell), 0, W - 1);
+		int z = clamp(int(me.z / cell), 0, H - 1);
+		float here = smell_value(x, z, diet, scav);
+		float gx = smell_value((x + 1) % W, z, diet, scav) - smell_value((x - 1 + W) % W, z, diet, scav);
+		float gz = smell_value(x, (z + 1) % H, diet, scav) - smell_value(x, (z - 1 + H) % H, diet, scav);
+		scent = clamp(here * smell * P[P_SCENT_SCALE], 0.0, 1.0);
+		vec3 g = vec3(gx, 0.0, gz);
+		if (dot(g, g) > 1e-8) set_vec(i, F_SDIR, normalize(g));
+	}
+
+	// inputs
+	float cap = max(af(i, F_BIOMASS) * P[P_ECAP], 1e-6);
+	int b = i * AFS + F_INPUTS;
+	AF[b + IN_HUNGER] = clamp(1.0 - af(i, F_ENERGY) / cap, 0.0, 1.0);
+	AF[b + IN_GROWN] = clamp(af(i, F_BIOMASS) / max(adult_mass(o), 1e-6), 0.0, 1.0);
+	AF[b + IN_FOOD_NEAR] = best_food >= 0 ? clamp(1.0 - food_d / rng, 0.0, 1.0) : 0.0;
+	AF[b + IN_FOOD_QUALITY] = clamp(food_v, 0.0, 1.0);
+	AF[b + IN_FOOD_SCENT] = scent;
+	AF[b + IN_FOOD_ANY] = max(best_food >= 0 ? 1.0 : 0.0, scent);
+	AF[b + IN_THREAT_NEAR] = thr >= 0 ? clamp(1.0 - thr_d / rng, 0.0, 1.0) : 0.0;
+	AF[b + IN_KIN_NEAR] = clamp(float(kin) / 5.0, 0.0, 1.0);
+	AF[b + IN_CROWD] = clamp(float(crowd) / 12.0, 0.0, 1.0);
+	AF[b + IN_LIGHT] = P[P_SKY];
+	AF[b + IN_AGE] = clamp(af(i, F_AGE) * GEN[o + G_AGING] * P[P_AGESP], 0.0, 1.0);   // its wear
+}
+void choose(int i) {
+	int o = i * G;
+	int b = i * AFS + F_INPUTS;
+	int mode = ai(i, I_MODE);
+	int best = 0;
+	float best_s = -1.0;
+	for (int a = 0; a < NA; a++) {
+		float s = GEN[o + ACT_W[a]];
+		if (s > 0.0) {
+			for (int c = 0; c < NCONS; c++) {
+				int ci = o + CONS_IDX[a * NCONS + c];
+				int inp = int(GEN[ci]);
+				if (inp <= 0 || inp >= NI) continue;
+				s *= curve(int(GEN[ci + 1]), AF[b + inp], GEN[ci + 2], GEN[ci + 3], GEN[ci + 4] > 0.5);
+			}
+			if (a == mode) s *= GEN[o + G_COMMIT];
+		}
+		if (a == 0 || s > best_s) { best_s = s; best = a; }
+	}
+	sai(i, I_MODE, best);
+}
+void k_brain(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE || ai(i, I_TIER) != 1) return;
+	int think = max(int(GEN[i * G + G_THINK]) * PI[PI_BRAIN_EVERY], 1);
+	if ((i + PI[PI_TICK]) % think != 0) return;
+	sense(i);
+	choose(i);
+}
+
+// ---- act (sys_act.gd): movement; a forager next to its food asks for a bite
+vec2 move_toward2(vec2 from, vec2 to, float delta) {
+	vec2 d = to - from;
+	float l = length(d);
+	if (l <= delta || l < 1e-9) return to;
+	return from + d / l * delta;
+}
+float move_toward1(float from, float to, float delta) {
+	if (abs(to - from) <= delta) return to;
+	return from + sign(to - from) * delta;
+}
+vec3 wander(int i, float speed, float dt) {
+	float a = af(i, F_WANDER) + (rnd() * 4.0 - 2.0) * dt;
+	saf(i, F_WANDER, a);
+	return vec3(cos(a), 0.0, sin(a)) * speed;
+}
+vec3 desired(int i, float speed, float dt) {
+	int mode = ai(i, I_MODE);
+	if (mode == ACT_FORAGE) {
+		int f = ai(i, I_FOOD);
+		if (f >= 0 && ai(f, I_STATE) != FREE) {
+			vec3 d = wdelta(pos_of(i), pos_of(f));
+			d.y = 0.0;
+			float reach = (af(i, F_SIZE) + af(f, F_SIZE)) * 0.5 + 0.3;
+			if (length(d) <= reach) {
+				float have = af(f, F_BIOMASS);
+				if (have > 1e-6) {
+					float amount = min(GEN[i * G + G_BITE] * P[P_BITE_RATE] * max(af(i, F_SIZE), 0.2) * dt, have);
+					saf(i, F_BITE_AMT, amount);
+					atomicAdd(AI[f * AIS + I_DEMAND], int(ceil(amount * BS)));
+				}
+				return vec3(0.0);
+			}
+			return length(d) > 1e-9 ? normalize(d) * speed : vec3(0.0);
+		}
+		vec3 sd = vec_of(i, F_SDIR);
+		if (dot(sd, sd) > 0.0) return sd * speed;
+		return wander(i, speed * 0.6, dt);
+	}
+	if (mode == ACT_FLEE) {
+		int t = ai(i, I_THREAT);
+		if (t >= 0 && ai(t, I_STATE) == ALIVE) {
+			vec3 d = wdelta(pos_of(t), pos_of(i));
+			d.y = 0.0;
+			if (dot(d, d) > 1e-6) return normalize(d) * speed;
+		}
+		return wander(i, speed, dt);
+	}
+	if (mode == ACT_FLOCK) {
+		vec3 k = vec_of(i, F_KIN);
+		k.y = 0.0;
+		vec3 to_kin = length(k) > 2.0 ? normalize(k) * speed * 0.6 : vec3(0.0);
+		return to_kin + wander(i, speed * 0.3, dt);
+	}
+	if (mode == ACT_REST) return vec3(0.0);
+	return wander(i, speed * 0.5, dt);
+}
+void k_act(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE || ai(i, I_TIER) != 1) return;
+	atomicAdd(HDR[H_MOVERS_NOW], 1);
+	rng_seed(i, 1);
+	saf(i, F_BITE_AMT, 0.0);
+	float dt = P[P_DT];
+	int o = i * G;
+	float speed = GEN[o + G_MOB] * P[P_MAX_SPEED];
+	float flyer = GEN[o + G_FLY];
+	if (flyer > 0.05) speed = max(speed, flyer * P[P_MAX_SPEED]);
+	vec3 want = i == PI[PI_CTRL] ? vec3(P[P_CTRL], 0.0, P[P_CTRL + 1]) * speed : desired(i, speed, dt);
+	vec3 v = vec_of(i, F_VEL);
+	vec2 hv = move_toward2(v.xz, want.xz, max(speed, 0.5) * 3.0 * dt);
+	vec3 p0 = pos_of(i);
+	vec3 q = p0 + vec3(hv.x, 0.0, hv.y) * dt;
+	float alt = 0.0;
+	if (flyer > 0.05) {
+		alt = flyer * P[P_FLY_H];
+		int mode = ai(i, I_MODE);
+		int f = ai(i, I_FOOD);
+		if (mode == ACT_REST || (mode == ACT_FORAGE && f >= 0 && length(wdelta(p0, pos_of(f))) < 6.0)) alt = 0.0;
+	}
+	q.y = move_toward1(p0.y, alt, max(speed, 1.0) * 0.8 * dt);
+	set_vec(i, F_VEL, vec3(hv.x, (q.y - p0.y) / max(dt, 1e-6), hv.y));
+	set_pos(i, wrap_pos(q));
+}
+// each food: gives min(demand, what it has), shared by its eaters
+void k_bite_resolve(int j) {
+	if (j >= count()) return;
+	int dem = AI[j * AIS + I_DEMAND];
+	if (dem <= 0) return;
+	AI[j * AIS + I_DEMAND] = 0;
+	float D = float(dem) / BS;
+	saf(j, F_BITE_DEM, D);
+	int st = ai(j, I_STATE);
+	sai(j, I_WASC, st == CORPSE ? 1 : 0);
+	float have = af(j, F_BIOMASS);
+	if (have <= 1e-6 || st == FREE) {
+		set_vec(j, F_BITTEN, vec3(0.0));
+		AF[j * AFS + F_BITTEN + 3] = 0.0;
+		return;
+	}
+	float take = min(D, have);
+	float s = take / have;
+	vec4 e = elem_of(j);
+	vec4 bit = e * s;
+	set_elem(j, e - bit);
+	int b = j * AFS + F_BITTEN;
+	AF[b] = bit.x; AF[b + 1] = bit.y; AF[b + 2] = bit.z; AF[b + 3] = bit.w;
+	float left = have - take;
+	saf(j, F_BIOMASS, left);
+	if (st != ALIVE || ai(j, I_TIER) != 0) saf(j, F_SIZE, size_of(left));   // (a living plant keeps its shape)
+	if (st == ALIVE) {
+		if (left < 0.005) {
+			kill(j, D_EATEN);
+		} else if (ai(j, I_TIER) == 1) {
+			int jo = j * G;
+			float adult = adult_mass(jo);
+			float start = max(GEN[jo + G_OMASS], adult * float(ai(j, I_STAGE)) / float(max(int(GEN[jo + G_STAGES]), 1)));
+			if (left < start * 0.6) kill(j, D_EATEN);
+		}
+	}
+}
+void k_eat(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
+	float amt = af(i, F_BITE_AMT);
+	if (amt <= 0.0) return;
+	saf(i, F_BITE_AMT, 0.0);
+	int f = ai(i, I_FOOD);
+	if (f < 0) return;
+	float D = af(f, F_BITE_DEM);
+	if (D <= 0.0) return;
+	float frac = amt / D;
+	int fb = f * AFS + F_BITTEN;
+	vec4 got = vec4(AF[fb], AF[fb + 1], AF[fb + 2], AF[fb + 3]) * frac;
+	bool corpse = ai(f, I_WASC) == 1;
+	int o = i * G;
+	vec4 diet = vec4(GEN[o + G_DIET], GEN[o + G_DIET + 1], GEN[o + G_DIET + 2], GEN[o + G_DIET + 3]);
+	if (corpse) diet *= GEN[o + G_SCAV];
+	float gained = dot(got, diet);
+	float mass = af(i, F_BIOMASS);
+	float cap = mass * P[P_ECAP];
+	float e = af(i, F_ENERGY);
+	e = min(e + gained * GEN[o + G_DIGEST] * P[P_FOOD_E], max(cap, e));
+	// growth from food (its own proportions)
+	int stages = max(int(GEN[o + G_STAGES]), 1);
+	float target = adult_mass(o) * float(ai(i, I_STAGE) + 1) / float(stages);
+	vec4 el = elem_of(i);
+	if (mass < target && e > 0.0) {
+		vec4 comp = vec4(GEN[o + G_COMP], GEN[o + G_COMP + 1], GEN[o + G_COMP + 2], GEN[o + G_COMP + 3]);
+		comp /= max(comp.x + comp.y + comp.z + comp.w, 1e-6);
+		float g = min(target - mass, e / P[P_GROW_COST]);
+		for (int k = 0; k < NE; k++) if (comp[k] > 1e-6) g = min(g, got[k] / comp[k]);
+		if (g > 1e-6) {
+			el += comp * g;
+			got -= comp * g;
+			mass += g;
+			e -= g * P[P_GROW_COST];
+		}
+	}
+	// Full size (its last stage): what it eats beyond its body fills its litter, in its
+	// proportions, at its growth rate at most (grow_cost + child_energy per unit). (sys_act)
+	if (ai(i, I_STAGE) >= stages - 1 && mass >= adult_mass(o) * 0.999) {
+		vec4 comp = vec4(GEN[o + G_COMP], GEN[o + G_COMP + 1], GEN[o + G_COMP + 2], GEN[o + G_COMP + 3]);
+		comp /= max(comp.x + comp.y + comp.z + comp.w, 1e-6);
+		float lit = GEN[o + G_OMASS] * float(max(int(GEN[o + G_LITTER]), 1));
+		float store = af(i, F_STORE);
+		float put = min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * lit * P[P_DT], 2.0 * lit - store);
+		for (int k = 0; k < NE; k++) if (comp[k] > 1e-6) put = min(put, got[k] / comp[k]);
+		if (put > 1e-6) {
+			el += comp * put;
+			got -= comp * put;
+			saf(i, F_STORE, store + put);
+			e -= put * (P[P_GROW_COST] + P[P_CHILD_E]);
+		}
+	}
+	// the rest: droppings to the soil (whole units; the last fraction stays in the body)
+	int c = soil_cell(pos_of(i));
+	for (int k = 0; k < NE; k++) {
+		float v = max(got[k], 0.0);
+		float given = give_soil(c, k, v);
+		el[k] += v - given;
+		mass += v - given;
+	}
+	set_elem(i, el);
+	saf(i, F_BIOMASS, mass);
+	saf(i, F_SIZE, size_of(mass));
+	saf(i, F_ENERGY, e);
+}
+
+// ---- metabolism (sys_metabolism.gd): energy, then growth from the soil in two passes
+bool metab_turn(int i, out float step) {
+	if (ai(i, I_TIER) == 1) { step = P[P_DT]; return true; }
+	int S = max(PI[PI_METAB_EVERY], 1);
+	step = P[P_DT] * float(S);
+	return i % S == PI[PI_TICK] % S;
+}
+vec4 comp_of(int o) {
+	vec4 c = vec4(GEN[o + G_COMP], GEN[o + G_COMP + 1], GEN[o + G_COMP + 2], GEN[o + G_COMP + 3]);
+	return c / max(c.x + c.y + c.z + c.w, 1e-6);
+}
+void finish_energy(int i, float e) {
+	float rs = af(i, F_RESERVE);
+	if (e < 0.0 && rs > 0.0) {                      // short: its seed reserve pays
+		float take = min(rs, -e);
+		e += take;
+		saf(i, F_RESERVE, rs - take);
+	}
+	e = min(e, af(i, F_BIOMASS) * P[P_ECAP]);
+	saf(i, F_ENERGY, e);
+	if (e < 0.0) {
+		if (i == PI[PI_IMMORTAL]) saf(i, F_ENERGY, 0.0);
+		else kill(i, D_STARVED);
+	}
+}
+void k_metab_request(int i) {
+	saf(i, F_GREQ, 0.0);
+	saf(i, F_SREQ, 0.0);
+	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
+	float step;
+	if (!metab_turn(i, step)) return;
+	int o = i * G;
+	float mass = af(i, F_BIOMASS);
+	float s = af(i, F_SIZE);
+	vec4 bd = body_of(o, s);
+	// its leaves fill its crown (EvoLight.leaf_volume): leaf = the volume (what they cost),
+	// work = the part that works (light fades inside: exp(-crown_density x depth))
+	float hc = max(bd.w - bd.y, 0.0), kh = P[P_DENS] * hc, A = 3.14159265 * bd.z * bd.z;
+	float leaf = A * hc;
+	float work = kh < 1e-3 ? leaf * (1.0 - 0.5 * kh) : A * (1.0 - exp(-kh)) / P[P_DENS];
+	float photo = GEN[o + G_PHOTO];
+	float adult = adult_mass(o);
+	float um = upkeep_mass(mass, photo);
+	float lo = GEN[o + G_LOPT];
+	float e = af(i, F_ENERGY);
+	if (ai(i, I_TIER) == 0) {
+		float Lt = P[P_SKY] * af(i, F_LIGHT);
+		float pr = response(Lt, lo) * af(i, F_SHARE);
+		float dm = P[P_DMG] * damage(Lt, lo) * af(i, F_SHARE);
+		float side = (P[P_GUP] * GEN[o + G_GROWTH]          // its growth capacity (rule growth_upkeep)
+					+ P[P_LUP] * life_share(GEN[o + G_AGING])) * leaf   // its life's length (rule life_upkeep)
+				* lo                                         // x its leaves' capacity (best light)
+				+ P[P_BSUP] * 8.0 * bd.z * bd.z * bd.z / pow(max(bd.w, 1.0), P[P_BEXP]) + P[P_HCOST] * hc * hc   // its shape (EvoCosts.shape_cost)
+				+ stem_cost(GEN[o + G_STEMH], bd.y);
+		e += photo * (work * (lo * pr * P[P_PHOTO_RATE] - dm) - leaf * lo * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step - side * step
+				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
+					+ P[P_MOVE_C] * 0.3 * GEN[o + G_MOB] + P[P_FLY_C] * 0.3 * GEN[o + G_FLY]) * step;
+	} else {
+		float moving = clamp(length(vec_of(i, F_VEL)) / max(P[P_MAX_SPEED], 0.01), 0.0, 1.0);
+		float pr = 0.0, dm = 0.0;
+		if (photo > 0.0) {                        // in the canopy (photo > 0.05): its shade from there
+			float sh = af(i, F_LIGHT);
+			if (photo <= 0.05) { sh = shade_at(pos_of(i), bd.w); saf(i, F_LIGHT, sh); saf(i, F_SHARE, 1.0); }
+			pr = response(P[P_SKY] * sh, lo) * af(i, F_SHARE);
+			dm = P[P_DMG] * damage(P[P_SKY] * sh, lo) * af(i, F_SHARE);
+		}
+		e += photo * (work * (lo * pr * P[P_PHOTO_RATE] - dm) - leaf * lo * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step
+				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
+					+ (P[P_MOVE_C] * GEN[o + G_MOB] + P[P_FLY_C] * GEN[o + G_FLY]) * (0.3 + moving)) * step;
+	}
+	float sreq = 0.0, g = 0.0;
+	// growth wanted (it takes the soil's answer in K_METAB_APPLY)
+	if (e > 0.0 && GEN[o + G_UPTAKE] > 0.0) {
+		// a plant towards its adult mass (its stages come with age), a mover this stage's
+		int stages = max(int(GEN[o + G_STAGES]), 1);
+		bool plant = ai(i, I_TIER) == 0;
+		float target = plant ? adult : adult * float(ai(i, I_STAGE) + 1) / float(stages);
+		if (mass < target) {
+			g = min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * mass * step, target - mass);
+			g = min(g, GEN[o + G_UPTAKE] * P[P_UPTAKE_RATE] * s * s * step);   // roots: size²
+			g = min(g, e / max(P[P_GROW_COST], 1e-6));
+			// exclusion: a plant only grows if its new body touches no other plant
+			float ns = size_of(mass + g);
+			if (g > 1e-6 && plant && P[P_EXCL] > 0.5 && ns > s && !fits(i, pos_of(i), body_of(o, ns), step)) g = 0.0;
+			if (g <= 1e-6) g = 0.0;
+		}
+	}
+	// Growth until full size; then a plant's seeds, from its spare energy: what it has above
+	// seed_keep x its store's size (energy_cap x its mass), at most growth x grow_rate x its mass
+	// per s (grow_cost + child_energy per unit of seed mass, elements from the soil): never in debt.
+	// A litter's worth: it breeds (k_repro). (sys_metabolism)
+	// (a mover, in its last stage, if it has roots: at its growth rate x its litter's mass, a fixed
+	// draw; what it eats fills it too: k_eat)
+	bool full = mass >= adult * 0.999 && (ai(i, I_TIER) == 0
+			|| (GEN[o + G_UPTAKE] > 0.0 && ai(i, I_STAGE) >= max(int(GEN[o + G_STAGES]), 1) - 1));
+	if (full) {                                   // seeds only once full size
+		float lit = GEN[o + G_OMASS] * float(max(int(GEN[o + G_LITTER]), 1));
+		if (ai(i, I_TIER) == 0) {
+			float per = P[P_GROW_COST] + P[P_CHILD_E];
+			float spare = e - g * P[P_GROW_COST] - P[P_KEEP] * mass * P[P_ECAP];
+			sreq = min(min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * mass * step, spare / per), 20.0 * lit - af(i, F_STORE));   // (up to 20 litters held)
+		} else
+			sreq = min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * lit * step, 2.0 * lit - af(i, F_STORE));   // (no pause between litters)
+		if (sreq <= 1e-6) sreq = 0.0;
+	}
+	if (g + sreq > 0.0) {                         // body and seeds: from the soil under it
+		vec4 comp = comp_of(o);
+		int c = soil_cell(pos_of(i));
+		for (int k = 0; k < NE; k++)
+			if (comp[k] > 1e-6) atomicAdd(SDEM[c * NE + k], int(ceil((g + sreq) * comp[k] * P[P_SS])));
+		saf(i, F_ENERGY, e);
+		saf(i, F_GREQ, g);
+		saf(i, F_SREQ, sreq);
+		return;
+	}
+	finish_energy(i, e);
+}
+void k_soil_scale(int o) {
+	if (o >= PI[PI_SOIL_W] * PI[PI_SOIL_H] * NE) return;
+	int dem = SDEM[o];
+	SSCALE[o] = dem > 0 ? min(1.0, float(SOIL[o]) / float(dem)) : 1.0;
+	SDEM[o] = 0;
+}
+void k_metab_apply(int i) {
+	if (i >= count()) return;
+	float gb = af(i, F_GREQ), sr = af(i, F_SREQ);
+	if (gb + sr <= 0.0) return;
+	saf(i, F_GREQ, 0.0);
+	saf(i, F_SREQ, 0.0);
+	int o = i * G;
+	vec4 comp = comp_of(o);
+	int c = soil_cell(pos_of(i));
+	float s = 1.0;
+	for (int k = 0; k < NE; k++) if (comp[k] > 1e-6) s = min(s, SSCALE[c * NE + k]);
+	float g = (gb + sr) * s;
+	vec4 el = elem_of(i);
+	float added = 0.0;
+	for (int k = 0; k < NE; k++) {
+		int u = int(floor(g * comp[k] * P[P_SS]));
+		if (u > 0) {
+			atomicAdd(SOIL[c * NE + k], -u);
+			float v = float(u) / P[P_SS];
+			el[k] += v;
+			added += v;
+		}
+	}
+	float e = af(i, F_ENERGY);
+	if (added > 0.0) {
+		set_elem(i, el);
+		float seed = added * sr / (gb + sr);         // (its seed store's part: same elements)
+		float body = added - seed;
+		saf(i, F_STORE, af(i, F_STORE) + seed);
+		// (its body: never more than the energy it had; float rounding of the element units
+		// could leave a tiny debt and starve a plant that spent all on growth)
+		e -= min(body * P[P_GROW_COST], max(e, 0.0)) + seed * (P[P_GROW_COST] + P[P_CHILD_E]);
+		if (body > 0.0) {
+			float mass = af(i, F_BIOMASS) + body;
+			saf(i, F_BIOMASS, mass);
+			float ns = size_of(mass);
+			if (ns > af(i, F_SIZE) || ai(i, I_TIER) != 0) saf(i, F_SIZE, ns);   // (a plant's shape never shrinks)
+			if (ai(i, I_TIER) == 0) outer_seen(body_of(o, af(i, F_SIZE)));
+		}
+	}
+	finish_energy(i, e);
+}
+
+// ---- lifecycle (sys_lifecycle.gd)
+void k_life(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
+	int S = max(PI[PI_LIFE_EVERY], 1);
+	if (i % S != PI[PI_TICK] % S) return;
+	int o = i * G;
+	float age = af(i, F_AGE) + P[P_DT] * float(S);
+	saf(i, F_AGE, age);
+	int stages = max(int(GEN[o + G_STAGES]), 1);
+	int stage = ai(i, I_STAGE);
+	if (stage < stages - 1) {
+		float target = adult_mass(o) * float(stage + 1) / float(stages);   // (plants too: by mass)
+		if (af(i, F_BIOMASS) >= target * 0.95) sai(i, I_STAGE, stage + 1);
+	}
+	if (age * GEN[o + G_AGING] * P[P_AGESP] >= 1.0 && i != PI[PI_IMMORTAL]) kill(i, D_OLD);   // worn out
+}
+
+// ---- reproduction (sys_reproduction.gd): children are queued, born in K_SPAWN
+void k_repro(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
+	int S = max(PI[PI_REPRO_EVERY], 1);
+	if (i % S != PI[PI_TICK] % S) return;
+	int o = i * G;
+	if (ai(i, I_TIER) != 0 && ai(i, I_STAGE) < max(int(GEN[o + G_STAGES]), 1) - 1)
+		return;                                   // a mover: not adult (a plant breeds once big enough for a litter)
+	int litter = max(int(GEN[o + G_LITTER]), 1);
+	float child_mass = GEN[o + G_OMASS];
+	float mass_cost = child_mass * float(litter);
+	float energy_cost = mass_cost * P[P_CHILD_E];
+	float biomass = af(i, F_BIOMASS);
+	bool plant = ai(i, I_TIER) == 0;
+	float store = af(i, F_STORE);
+	if (store < mass_cost - 1e-4) return;         // its litter store holds a litter? (paid as it filled)
+	// every whole litter it holds (a plant's store can hold more than one: seeds from spare energy)
+	int litters = plant ? max(int(floor((store + 1e-4) / mass_cost)), 1) : 1;
+	rng_seed(i, 2);
+	float share = child_mass / biomass;
+	float disp = body_of(o, af(i, F_SIZE)).z + P[P_REACH] / pow(child_mass, 1.0 / 3.0);   // 0 .. its crown's radius + reach (rule seed_reach)
+	vec4 el = elem_of(i);
+	vec3 p = pos_of(i);
+	int made = 0;
+	for (int c = 0; c < litter * litters; c++) {
+		int q = atomicAdd(HDR[H_QUEUE_N], 1);
+		if (q >= PI[PI_QCAP]) break;              // queue full: no birth, nothing moved
+		share = child_mass / max(biomass + store, 1e-6);   // (from its store; its body stays)
+		vec4 body = el * share;
+		el -= body;
+		store = max(store - child_mass, 0.0);
+		float a = rnd() * 6.2831853;
+		float d = rnd() * disp;
+		vec3 at = p + vec3(cos(a) * d, 0.0, sin(a) * d);
+		at.y = 0.0;
+		at = wrap_pos(at);
+		int qb = q * QFS;
+		QF[qb] = at.x; QF[qb + 1] = at.y; QF[qb + 2] = at.z; QF[qb + 3] = energy_cost / float(litter);
+		QF[qb + 4] = body.x; QF[qb + 5] = body.y; QF[qb + 6] = body.z; QF[qb + 7] = body.w;
+		QI[q * QIS] = ai(i, I_LINEAGE);
+		QI[q * QIS + 1] = i;
+		QI[q * QIS + 2] = ai(i, I_CLADE);
+		// mutated copy of the genome
+		float rate = GEN[o + G_MUTATION] * P[P_MUT_SCALE];
+		for (int k = 0; k < G; k++) {
+			float v = GEN[o + k];
+			int gb = k * 4;
+			int flags = int(GINFO[gb + 3]);
+			if (rate > 0.0 && (flags & 2) != 0 && rnd() <= rate) {
+				float lo = GINFO[gb];
+				float hi = GINFO[gb + 1];
+				if ((flags & 8) != 0) {
+					lo = P[P_IMMB];                          // by a factor; below its floor (lo): 0
+					if (v <= 0.0) v = lo * exp(abs(rndn()) * GINFO[gb + 2]);   // (from 0: always out, at the floor or just above)
+					else {
+						v = v * exp(rndn() * GINFO[gb + 2]);
+						v = v < lo ? 0.0 : min(v, hi);
+					}
+				}
+				else if ((flags & 4) != 0) v = clamp(v * exp(rndn() * GINFO[gb + 2]), lo, hi);   // by a factor
+				else v = clamp(v + rndn() * GINFO[gb + 2] * (hi - lo), lo, hi);
+				if ((flags & 1) != 0) v = (flags & 4) != 0 ? clamp(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), lo, hi) : round(v);   // (by a factor: random rounding, EvoGenome.mutate)
+			}
+			QGEN[q * G + k] = v;
+		}
+		made++;
+	}
+	if (made > 0) {
+		set_elem(i, el);
+		saf(i, F_STORE, store);                   // (its body stays: it paid its litter's energy as it filled)
+	}
+}
+
+// ---- decay (sys_decay.gd): corpses give their elements back; gone = slot freed
+void free_slot(int i) {
+	sai(i, I_STATE, FREE);
+	FREEL[atomicAdd(HDR[H_FREE_N], 1)] = i;
+}
+void k_decay(int i) {
+	if (i >= count() || ai(i, I_STATE) != CORPSE) return;
+	int S = max(PI[PI_DECAY_EVERY], 1);
+	if (i % S != PI[PI_TICK] % S) return;
+	float f = clamp(P[P_DECAY] * P[P_DT] * float(S), 0.0, 1.0);
+	int c = soil_cell(pos_of(i));
+	bool gone = af(i, F_BIOMASS) < CORPSE_GONE;
+	vec4 el = elem_of(i);
+	float left = 0.0;
+	float given = 0.0;
+	for (int k = 0; k < NE; k++) {
+		float out_v = gone ? el[k] : el[k] * f;
+		float g = give_soil(c, k, out_v);
+		el[k] -= g; given += g; left += el[k];
+	}
+	// nothing could be given (soil counts whole units): it would never shrink, so it ends now
+	if (!gone && given <= 0.0) {
+		gone = true;
+		for (int k = 0; k < NE; k++) { el[k] -= give_soil(c, k, el[k]); }
+		left = 0.0;
+	}
+	set_elem(i, el);
+	saf(i, F_BIOMASS, left);
+	saf(i, F_SIZE, size_of(left));
+	if (gone) free_slot(i);
+}
+
+// Exclusion: seeds born in the same step don't see each other (K_SPAWN runs them side by
+// side). The step after, with the plant grid rebuilt, a plant born then that touches another
+// one (older, or as old with a lower slot) is undone: its matter back to the soil, counted
+// as a seed with no room (EvoWorld.SEED_SPACE), as on the CPU.
+void k_excl_cull(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE || ai(i, I_TIER) != 0) return;
+	int born = ai(i, I_BORN);
+	if (born != PI[PI_TICK] - 1) return;
+	vec3 p = pos_of(i);
+	vec4 a = body_of(i * G, af(i, F_SIZE));
+	int W = PI[PI_SG_W], H = PI[PI_SG_H];
+	float cell = P[P_SG_CELL];
+	float reach = max(a.x * 0.5, a.z) + intBitsToFloat(max(HDR[H_OUTER], 0)) + 0.01;
+	int r = min(int(ceil(reach / cell)), (min(W, H) - 1) / 2);
+	int cx = clamp(int(p.x / cell), 0, W - 1), cz = clamp(int(p.z / cell), 0, H - 1);
+	bool hit = false;
+	for (int k = 0; k <= r && !hit; k++) {
+		int per = k == 0 ? 1 : 8 * k;
+		for (int idx = 0; idx < per && !hit; idx++) {
+			int c = ring_cell(cx, cz, k, idx, W, H);
+			for (int t = SG_START[c]; t < SG_START[c + 1]; t++) {
+				int j = SG_ITEMS[t];
+				if (j == i || ai(j, I_STATE) != ALIVE || ai(j, I_TIER) != 0) continue;
+				int bj = ai(j, I_BORN);
+				if (bj > born || (bj == born && j > i)) continue;   // (the younger one goes)
+				vec3 q = pos_of(j);
+				float dx = wrapd(q.x - p.x, P[P_WX]), dz = wrapd(q.z - p.z, P[P_WZ]);
+				if (touches(a, body_of(j * G, af(j, F_SIZE)), dx * dx + dz * dz, true)) { hit = true; break; }
+			}
+		}
+	}
+	if (!hit) return;
+	int c = soil_cell(p);
+	vec4 el = elem_of(i);
+	for (int k = 0; k < NE; k++) give_soil(c, k, el[k]);
+	int par = ai(i, I_PARENT);
+	int lk = lin_idx(i);
+	if (par >= 0 && lk >= 0) {
+		if (ai(par, I_LINEAGE) == ai(i, I_LINEAGE)) atomicAdd(AI[par * AIS + I_KIDS], -1);
+		atomicAdd(LIN[lk * LINS], -1);
+	}
+	set_elem(i, vec4(0.0));
+	saf(i, F_BIOMASS, 0.0);
+	saf(i, F_SIZE, 0.0);
+	atomicAdd(HDR[H_BIRTHS], -1);
+	atomicAdd(HDR[H_SEED_SPACE], par >= 0 ? 1 : 0);
+	free_slot(i);
+}
+
+// ---- clades (EvoWorld.clade_for_birth): a child's clade, its parent's or a new branch
+int clade_for_birth(int o, int pc, int line) {
+	float x[CLADE_NG];
+	float d = pc >= 0 ? 0.0 : 1e9;
+	int pb = CLH + max(pc, 0) * CLS + 3;
+	for (int k = 0; k < CLADE_NG; k++) {
+		float v = GEN[o + PI[PI_DLG + k]];
+		x[k] = (CL[2 * k] > 0.5 ? log(max(v, 1e-4)) : v) * CL[2 * k + 1];
+		if (pc >= 0) d = max(d, abs(x[k] - CL[pb + k]));
+	}
+	if (d <= CLADE_R) return pc;
+	int c = atomicAdd(HDR[H_CLADES], 1);
+	if (c >= CLADE_MAX) return pc;                 // (table full: it stays in its parent's)
+	int b = CLH + c * CLS;
+	CL[b] = float(pc);
+	CL[b + 1] = P[P_TIME];
+	CL[b + 2] = float(line);
+	for (int k = 0; k < CLADE_NG; k++) CL[b + 3 + k] = x[k];
+	return c;
+}
+void k_clade_count(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
+	int c = ai(i, I_CLADE);
+	if (c >= 0 && c < CLADE_MAX) atomicAdd(CLN[c], 1);
+}
+
+// ---- births and placements: a free slot (or a new one) per queued child
+void k_spawn(int q) {
+	if (q >= min(HDR[H_QUEUE_N], PI[PI_QCAP])) return;
+	int qb = q * QFS;
+	vec3 p = vec3(QF[qb], QF[qb + 1], QF[qb + 2]);
+	vec4 body = vec4(QF[qb + 4], QF[qb + 5], QF[qb + 6], QF[qb + 7]);
+	// A seed that lives on light sprouts only with light enough (not under, or in, another
+	// crown); a plant (doesn't move) doesn't sprout inside another plant (rule exclusion)
+	int qg = q * G;
+	bool born = QI[q * QIS + 1] >= 0;
+	bool plant = QGEN[qg + G_MOB] <= 0.05 && QGEN[qg + G_FLY] <= 0.05;
+	bool sunny = QGEN[qg + G_PHOTO] > 0.05;
+	if (plant || sunny) {
+		float s0 = size_of(body.x + body.y + body.z + body.w);
+		vec4 bd0 = body_q(qg, s0);
+		float m0 = body.x + body.y + body.z + body.w;
+		if (born && plant && P[P_GMASS] > 0.0) {         // germination: heavy seeds more often
+			rng_seed(q, 9);
+			if (rnd() >= m0 * m0 / (m0 * m0 + P[P_GMASS] * P[P_GMASS])) {
+				int c = soil_cell(p);
+				for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
+				atomicAdd(HDR[H_SEED_DUD], 1);
+				return;
+			}
+		}
+		float sl = sprout_light(p, bd0.w);
+		if (born && sunny && sl < P[P_GERM] * min(QGEN[qg + G_LOPT], 1.0)) {
+			int c = soil_cell(p);
+			for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
+			atomicAdd(HDR[H_SEED_FAIL], 1);
+			return;
+		}
+		if (plant && P[P_EXCL] > 0.5 && !fits(-1, p, bd0, 0.0)) {   // it would sprout inside another plant
+			if (born) {
+				int c = soil_cell(p);
+				for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
+				atomicAdd(HDR[H_SEED_SPACE], 1);
+			} else {
+				atomicAdd(HDR[H_PLACE_ROOM], 1);
+			}
+			return;
+		}
+		if (plant) outer_seen(bd0);
+		int sl0 = light_slot(p, bd0.w), per0 = int(crown_leaf(2.0 * bd0.z) * LS);
+		atomicAdd(LAI[sl0], per0);
+		atomicAdd(LDARK[sl0], int(float(per0) * crown_dark(bd0)));
+	}
+	int k = atomicAdd(HDR[H_FREE_TAKEN], 1);
+	int fn = HDR[H_FREE_N];
+	int i;
+	if (k < fn) {
+		i = FREEL[fn - 1 - k];
+	} else {
+		i = atomicAdd(HDR[H_COUNT], 1);
+		if (i >= PI[PI_LIMIT] || i >= PI[PI_CAP]) {         // world full: its matter to the soil
+			int c = soil_cell(p);
+			for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
+			atomicAdd(HDR[H_SPAWN_FAIL], 1);
+			return;
+		}
+	}
+	int b = i * AFS;
+	for (int x = 0; x < AFS; x++) AF[b + x] = 0.0;
+	set_pos(i, p);
+	set_elem(i, body);
+	float m = body.x + body.y + body.z + body.w;
+	saf(i, F_BIOMASS, m);
+	saf(i, F_SIZE, size_of(m));
+	float e0 = QF[qb + 3], cap0 = m * P[P_ECAP];      // what it can't hold: its reserve
+	saf(i, F_ENERGY, min(e0, cap0));
+	saf(i, F_RESERVE, max(e0 - cap0, 0.0));
+	saf(i, F_LIGHT, 1.0);
+	saf(i, F_SHARE, 1.0);
+	saf(i, F_WANDER, float(i % 628) * 0.01);
+	for (int g = 0; g < G; g++) GEN[i * G + g] = QGEN[q * G + g];
+	int o = i * G;
+	sai(i, I_TIER, (GEN[o + G_MOB] > 0.05 || GEN[o + G_FLY] > 0.05) ? 1 : 0);
+	if (ai(i, I_TIER) == 1) atomicAdd(HDR[H_MOVERS_NOW], 1);
+	sai(i, I_STAGE, 0);
+	sai(i, I_LINEAGE, QI[q * QIS]);
+	sai(i, I_PARENT, QI[q * QIS + 1]);
+	sai(i, I_CLADE, born ? clade_for_birth(i * G, QI[q * QIS + 2], QI[q * QIS]) : QI[q * QIS + 2]);
+	sai(i, I_KIDS, 0);
+	{
+		int par = QI[q * QIS + 1];
+		int lk = lin_idx(i);
+		if (par >= 0 && lk >= 0) {
+			if (ai(par, I_LINEAGE) == ai(i, I_LINEAGE)) atomicAdd(AI[par * AIS + I_KIDS], 1);
+			atomicAdd(LIN[lk * LINS], 1);
+		}
+	}
+	sai(i, I_BORN, PI[PI_TICK]);
+	sai(i, I_MODE, 0);
+	sai(i, I_FOOD, -1);
+	sai(i, I_THREAT, -1);
+	sai(i, I_WASC, 0);
+	AI[i * AIS + I_DEMAND] = 0;
+	sai(i, I_STATE, ALIVE);
+	atomicAdd(HDR[H_BIRTHS], 1);
+}
+void k_fixup() {
+	int taken = HDR[H_FREE_TAKEN];
+	HDR[H_FREE_N] = max(HDR[H_FREE_N] - taken, 0);
+	HDR[H_FREE_TAKEN] = 0;
+	HDR[H_QUEUE_N] = 0;
+	HDR[H_COUNT] = min(HDR[H_COUNT], min(PI[PI_LIMIT], PI[PI_CAP]));
+	HDR[H_MOVERS] = HDR[H_MOVERS_NOW];
+	HDR[H_MOVERS_NOW] = 0;
+	HDR[H_DRAW_M] = 0;                                   // (the draw and sample passes after it)
+	HDR[H_DRAW_S] = 0;
+	HDR[H_SAMPLE_N] = 0;
+}
+
+// ---- drawing (EvoView): one multimesh instance per agent (transform 3x4 + colour)
+// The draw colour table (EvoView.draw_table), after the gene info in GINFO
+#define DT (G * 4)
+vec3 dt_pal(int k) {
+	if (k < 0) return vec3(0.6);
+	int b = DT + 784 + (k % 7) * 3;
+	return vec3(GINFO[b], GINFO[b + 1], GINFO[b + 2]);
+}
+vec3 dt_color(int i, bool groups) {
+	if (!groups) {                                 // by species: its lineage's colour (pairs)
+		int ln = ai(i, I_LINEAGE), nl = int(GINFO[DT + 1]);
+		for (int k = 0; k < nl; k++)
+			if (int(GINFO[DT + 808 + 2 * k]) == ln) return dt_pal(int(GINFO[DT + 809 + 2 * k]));
+		return dt_pal(-1);
+	}
+	int ng = int(GINFO[DT + 2]), nq = int(GINFO[DT]);   // by genetic group: its nearest centre
+	int best = -1;
+	float bd = 1e30;
+	for (int q = 0; q < nq; q++) {
+		float d = 0.0;
+		for (int g = 0; g < ng; g++) {
+			float v = GEN[i * G + int(GINFO[DT + 4 + g])];
+			float x = (GINFO[DT + 24 + g] > 0.5 ? log(max(v, 1e-4)) : v) / GINFO[DT + 44 + g];
+			d = max(d, abs(x - GINFO[DT + 104 + q * 17 + g]));
+		}
+		if (d < bd) { bd = d; best = q; }
+	}
+	return dt_pal(best >= 0 ? int(GINFO[DT + 64 + best]) : -1);
+}
+
+// Colour of clade code c (EvoView.clade_colour): a hue per code, the same forever
+vec3 clade_colour(float c) {
+	if (c < 0.0) return vec3(0.6);
+	vec3 k = clamp(abs(fract(fract(c * 0.618034) + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+	return 0.9 * mix(vec3(1.0), k, 0.65);
+}
+void k_draw(int i, int still) {
+	if (i >= count()) return;
+	int st = ai(i, I_STATE);
+	if (st == FREE) return;
+	bool mover = st == ALIVE && ai(i, I_TIER) == 1;
+	if ((still == 0) != mover) return;
+	if (still == 1 && pc.a1 >= 0 && i % DRAW_CHUNKS != pc.a1) return;   // one part of the plants
+	int k = still == 0 ? atomicAdd(HDR[H_DRAW_M], 1) : atomicAdd(HDR[H_DRAW_S], 1);
+	float s = max(af(i, F_SIZE), 0.15);
+	float sw = s, sh = s;                         // a plant's shape (alive or dead): crown width, top
+	float cw = 0.0, ch = 0.0;                     // its stem (EvoView: column 0's y, column 2's y)
+	if (GEN[i * G + G_PHOTO] > 0.05) {
+		vec4 bd = body_of(i * G, af(i, F_SIZE));
+		sw = max(2.0 * bd.z, 0.15);
+		sh = max(bd.w, 0.15);
+		cw = bd.x;
+		ch = bd.y;
+	}
+	vec3 q = pos_of(i);
+	vec3 col = vec3(0.45);
+	if (st == ALIVE && pc.f0 < -3.5) {              // by clade (-4): its code
+		int c = ai(i, I_CLADE);
+		col = clade_colour(c >= 0 && c < CLADE_MAX ? CL[CLD + c] : -1.0);
+	} else if (st == ALIVE && pc.f0 < -1.5) {       // by species (-2) or genetic group (-3)
+		col = dt_color(i, pc.f0 < -2.5);
+	} else if (st == ALIVE && pc.f0 >= 0.0) {       // by a gene: gold (low) to blue (high)
+		float v = GEN[i * G + int(pc.f0)];
+		float lo = abs(pc.f1), hi = pc.f2;
+		float f = pc.f1 < 0.0
+				? (log(clamp(v, lo, hi)) - log(lo)) / max(log(hi) - log(lo), 1e-6)
+				: (clamp(v, lo, hi) - lo) / max(hi - lo, 1e-6);
+		col = mix(vec3(1.0, 0.8, 0.25), vec3(0.35, 0.55, 1.0), f);
+	} else if (st == ALIVE) {
+		vec4 e = elem_of(i) / max(af(i, F_BIOMASS), 1e-6);
+		col = EL_COL0 * e.x + EL_COL1 * e.y + EL_COL2 * e.z + EL_COL3 * e.w;
+	}
+	int o = k * 16;
+	if (still == 0) {
+		DRAW_M[o] = sw; DRAW_M[o + 1] = 0.0; DRAW_M[o + 2] = 0.0; DRAW_M[o + 3] = q.x;
+		DRAW_M[o + 4] = cw; DRAW_M[o + 5] = sh; DRAW_M[o + 6] = ch; DRAW_M[o + 7] = q.y + sh * 0.5;
+		DRAW_M[o + 8] = 0.0; DRAW_M[o + 9] = 0.0; DRAW_M[o + 10] = sw; DRAW_M[o + 11] = q.z;
+		DRAW_M[o + 12] = col.x; DRAW_M[o + 13] = col.y; DRAW_M[o + 14] = col.z; DRAW_M[o + 15] = 1.0;
+	} else {
+		DRAW_S[o] = sw; DRAW_S[o + 1] = 0.0; DRAW_S[o + 2] = 0.0; DRAW_S[o + 3] = q.x;
+		DRAW_S[o + 4] = cw; DRAW_S[o + 5] = sh; DRAW_S[o + 6] = ch; DRAW_S[o + 7] = q.y + sh * 0.5;
+		DRAW_S[o + 8] = 0.0; DRAW_S[o + 9] = 0.0; DRAW_S[o + 10] = sw; DRAW_S[o + 11] = q.z;
+		DRAW_S[o + 12] = col.x; DRAW_S[o + 13] = col.y; DRAW_S[o + 14] = col.z; DRAW_S[o + 15] = 1.0;
+	}
+}
+
+// ---- stats: per workgroup, the sums (EvoGpu adds the groups up)
+//   0 alive, 1 corpses, 2 movers, 3 eaters, 4 biomass alive, 5..8 elements in bodies, 9.. modes
+void k_stats(int i, uint lid, uint gid) {
+	float v[16];
+	for (int k = 0; k < 16; k++) v[k] = 0.0;
+	if (i < count()) {
+		int st = ai(i, I_STATE);
+		if (st != FREE) {
+			vec4 e = elem_of(i);
+			v[5] = e.x; v[6] = e.y; v[7] = e.z; v[8] = e.w;
+		}
+		if (st == CORPSE) v[1] = 1.0;
+		if (st == ALIVE) {
+			v[0] = 1.0;
+			v[4] = af(i, F_BIOMASS);
+			if (ai(i, I_TIER) == 1) {
+				v[2] = 1.0;
+				int m = ai(i, I_MODE);
+				if (m >= 0 && m < 7) v[9 + m] = 1.0;
+			}
+			if (GEN[i * G + G_BITE] > 0.05) v[3] = 1.0;
+		}
+	}
+	for (int k = 0; k < 16; k++) red[lid * 16 + k] = v[k];
+	barrier();
+	for (uint s = 32u; s > 0u; s >>= 1u) {
+		if (lid < s) for (int k = 0; k < 16; k++) red[lid * 16 + k] += red[(lid + s) * 16 + k];
+		barrier();
+	}
+	if (lid == 0u && int(gid * 64u) < pc.n) for (int k = 0; k < 16; k++) PART[gid * 16 + k] = red[k];
+}
+void k_sample(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
+	if (i % max(PI[PI_SAMPLE_STRIDE], 1) != 0) return;
+	int k = atomicAdd(HDR[H_SAMPLE_N], 1);
+	if (k >= PI[PI_SAMPLE_MAX]) return;
+	for (int g = 0; g < G; g++) SAMP[k * (G + 1) + g] = GEN[i * G + g];
+	SAMP[k * (G + 1) + G] = af(i, F_BIOMASS);         // (biomass-weighted gene means)
+}
+
+// ---- erase (EvoWorld.erase): f0, f1 = x, z; f2 = radius (< 0: all); a0 = pick; a1 = remove
+bool picked(int i, int pick) {
+	int st = ai(i, I_STATE);
+	if (pick == 0) return st != FREE;
+	if (pick == 1) return st == ALIVE && ai(i, I_TIER) == 0;
+	if (pick == 2) return st == ALIVE && ai(i, I_TIER) == 1;
+	return st == CORPSE;
+}
+// light intercepted by each strategy's plants now (light x leaf area, x100), for the stats
+void k_lin_light(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE || ai(i, I_TIER) != 0) return;
+	int lk = lin_idx(i);
+	if (lk < 0) return;
+	int o = i * G;
+	vec4 bd = body_of(o, af(i, F_SIZE));
+	float kh = P[P_DENS] * max(bd.w - bd.y, 0.0), A = 3.14159265 * bd.z * bd.z;   // its working leaves (EvoLight.leaf_volume)
+	float leaf = kh < 1e-3 ? A * max(bd.w - bd.y, 0.0) * (1.0 - 0.5 * kh) : A * (1.0 - exp(-kh)) / P[P_DENS];
+	atomicAdd(LIN[lk * LINS + 3], int(af(i, F_LIGHT) * af(i, F_SHARE) * leaf * 100.0));
+}
+// a sample of the living plants (EvoWorld.sample_living): each taken with chance P_GATHER
+void k_gather(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE || ai(i, I_TIER) != 0) return;
+	rng_seed(i, 4242);
+	if (rnd() >= P[P_GATHER]) return;
+	int k = atomicAdd(HDR[H_GATHER], 1);
+	if (k >= GATH_MAX) return;
+	int b = k * DLS, o = i * G;
+	for (int g = 0; g < DLOG_NG; g++) GATH[b + g] = GEN[o + PI[PI_DLG + g]];
+	float s = af(i, F_SIZE);
+	vec4 bd = body_of(o, s);
+	b += DLOG_NG;
+	GATH[b] = float(ai(i, I_LINEAGE));
+	GATH[b + 1] = float(ai(i, I_KIDS));
+	GATH[b + 2] = af(i, F_AGE);
+	GATH[b + 3] = af(i, F_BIOMASS);
+	GATH[b + 4] = s;
+	GATH[b + 5] = af(i, F_LIGHT);
+	GATH[b + 6] = bd.w;
+	GATH[b + 7] = 2.0 * bd.z;
+}
+// A perturbation (EvoWorld.perturb): pc.a0 who (0 all alive, 1 plants, 2 movers), pc.a1
+// 1 = bodies back to the soil, pc.f0 / f1 its centre, pc.f2 its radius (< 0: everywhere);
+// the chance to die: P_PT strength, aimed at a gene (or the height now) or not
+void k_perturb(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
+	int t = ai(i, I_TIER);
+	if ((pc.a0 == 1 && t != 0) || (pc.a0 == 2 && t != 1)) return;
+	if (pc.f2 >= 0.0) {
+		vec3 d = wdelta(vec3(pc.f0, 0.0, pc.f1), pos_of(i));
+		if (d.x * d.x + d.z * d.z > pc.f2 * pc.f2) return;
+	}
+	float chance = P[P_PT];
+	int target = int(P[P_PT + 1]);
+	if (target != -1) {
+		int o = i * G;
+		float v = target == -2
+				? height_of(o, af(i, F_SIZE))
+				: GEN[o + target];
+		float lo = P[P_PT + 2], hi = P[P_PT + 3];
+		v = clamp(v, lo, hi);
+		float f = P[P_PT + 4] > 0.5
+				? (log(v) - log(lo)) / max(log(hi) - log(lo), 1e-6)
+				: (v - lo) / max(hi - lo, 1e-6);
+		if (P[P_PT + 5] < 0.5) f = 1.0 - f;
+		chance *= pow(max(f, 0.0), P[P_PT + 6]);
+	}
+	rng_seed(i, 9001 + int(P[P_PT + 7]));
+	if (rnd() >= chance) return;
+	kill_h(i, H_PERTURB);
+	if (pc.a1 == 1) {                                // gone: its body back to the soil
+		int c = soil_cell(pos_of(i));
+		vec4 el = elem_of(i);
+		for (int k = 0; k < NE; k++) give_soil(c, k, el[k]);
+		set_elem(i, vec4(0.0));
+		saf(i, F_BIOMASS, 0.0);
+		saf(i, F_SIZE, 0.0);
+		free_slot(i);
+	}
+}
+void k_erase(int i) {
+	if (i >= count() || !picked(i, pc.a0)) return;
+	if (pc.f2 < -1.5) {                                 // -2: those rooted in this light tile
+		int W = PI[PI_L_W], H = PI[PI_L_H];
+		if (cell_in(pos_of(i), P[P_L_CELL], W, H) != cell_in(vec3(pc.f0, 0.0, pc.f1), P[P_L_CELL], W, H)) return;
+	} else if (pc.f2 >= 0.0) {
+		vec3 d = wdelta(vec3(pc.f0, 0.0, pc.f1), pos_of(i));
+		if (d.x * d.x + d.z * d.z > pc.f2 * pc.f2) return;
+	}
+	if (pc.a1 == 1) {
+		kill(i, D_ERASED);
+		int c = soil_cell(pos_of(i));
+		vec4 el = elem_of(i);
+		for (int k = 0; k < NE; k++) give_soil(c, k, el[k]);
+		set_elem(i, vec4(0.0));
+		saf(i, F_BIOMASS, 0.0);
+		saf(i, F_SIZE, 0.0);
+		free_slot(i);
+	} else if (ai(i, I_STATE) == ALIVE) {
+		kill(i, D_ERASED);
+	} else {
+		return;
+	}
+	atomicAdd(HDR[H_ERASED], 1);
+}
+
+void main() {
+	// Groups in 2D (a GPU takes at most 65535 per axis): their linear index, then the item
+	uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * uint(pc.gx);
+	int i = int(group * 64u + gl_LocalInvocationID.x);
+	int k = pc.kernel;
+	if (k == K_STATS) { k_stats(i, gl_LocalInvocationID.x, group); return; }
+	if (i >= pc.n) return;
+	if (k == K_GRID_CLEAR) k_grid_clear(i, pc.a0);
+	else if (k == K_GRID_COUNT) k_grid_count(i, pc.a0);
+	else if (k == K_GRID_SCAN) { if (i == 0) k_grid_scan(pc.a0); }
+	else if (k == K_GRID_SCATTER) k_grid_scatter(i, pc.a0);
+	else if (k == K_LIGHT_CLEAR) k_light_clear(i);
+	else if (k == K_LIGHT_ADD) k_light_add(i);
+	else if (k == K_LIGHT_CELLS) k_light_cells(i);
+	else if (k == K_LIGHT_PLANTS) k_light_plants(i);
+	else if (k == K_SCENT_DEPOSIT) k_scent_deposit(i);
+	else if (k == K_SCENT_SPREAD) k_scent_spread(i);
+	else if (k == K_SCENT_COPY) k_scent_copy(i);
+	else if (k == K_BRAIN) k_brain(i);
+	else if (k == K_ACT) k_act(i);
+	else if (k == K_BITE_RESOLVE) k_bite_resolve(i);
+	else if (k == K_EAT) k_eat(i);
+	else if (k == K_METAB_REQUEST) k_metab_request(i);
+	else if (k == K_SOIL_SCALE) k_soil_scale(i);
+	else if (k == K_METAB_APPLY) k_metab_apply(i);
+	else if (k == K_LIFE) k_life(i);
+	else if (k == K_REPRO) k_repro(i);
+	else if (k == K_DECAY) k_decay(i);
+	else if (k == K_SPAWN) k_spawn(i);
+	else if (k == K_FIXUP) { if (i == 0) k_fixup(); }
+	else if (k == K_DRAW) k_draw(i, pc.a0);
+	else if (k == K_SAMPLE) k_sample(i);
+	else if (k == K_ERASE) k_erase(i);
+	else if (k == K_PERTURB) k_perturb(i);
+	else if (k == K_LIN_CLEAR) { if (i < LIN_MAX) LIN[i * LINS + 3] = 0; }
+	else if (k == K_LIN_LIGHT) k_lin_light(i);
+	else if (k == K_GATHER) k_gather(i);
+	else if (k == K_EXCL_CULL) k_excl_cull(i);
+	else if (k == K_CLADE_CLEAR) { if (i < CLADE_MAX) CLN[i] = 0; }
+	else if (k == K_CLADE_COUNT) k_clade_count(i);
+}
+"""

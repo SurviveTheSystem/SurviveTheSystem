@@ -1,0 +1,1346 @@
+class_name EvoWorld
+extends RefCounted
+## One complete simulation, with no nodes: several can run at the same time (EvoRunner,
+## one per worker thread) and faster than real time. Reproducible: same seed, same run.
+##
+## A step: every system in `systems`, in order, then the stats every few steps.
+## Matter is conserved: the elements are in the soil or in bodies (living or dead), never
+## created or lost (except placing a design, which brings its own body).
+
+const MetabolismSys := preload("res://evo/systems/sys_metabolism.gd")
+const LifecycleSys := preload("res://evo/systems/sys_lifecycle.gd")
+const ReproductionSys := preload("res://evo/systems/sys_reproduction.gd")
+const DecaySys := preload("res://evo/systems/sys_decay.gd")
+const BrainSys := preload("res://evo/systems/sys_brain.gd")
+const ActSys := preload("res://evo/systems/sys_act.gd")
+
+var name := "World"
+var world_seed := 1
+var rng := RandomNumberGenerator.new()
+var size := Vector2(200, 200)
+var tick := 0
+var time := 0.0
+var max_agents := 0                           # 0 = no limit (the arrays grow as needed)
+## Per gene, 1 = never mutates in this world (the strategy panel: only some genes evolve).
+## Empty: every gene may. Changed through set_locked() (the GPU engine keeps a copy).
+var locked := PackedByteArray()
+## Strategies sown by the strategy panel: lineage -> {"name", "genome"} (EvoStrategies).
+var strategies := {}
+## Per strategy (lineages lin_base .. lin_base + LIN_MAX - 1, from the last sowing; -1: none):
+## lineage -> [offspring established, deaths, offspring of the dead]. reset_lineage_stats()
+## at sowing. GPU engine: kept there (lineage_stats() reads it).
+const LIN_MAX := 4096
+## Individuals (the strategy analysis): every plant that dies is written in death_log, a
+## ring of the last DLOG_MAX deaths, DLS floats each: the DLOG_GENES genes as it had them,
+## then lineage, offspring established, age, mass, size, time of death, height, 0.
+## sample_living(): living plants, the same layout but ... size, light, height, crown.
+const DLOG_MAX := 32768
+const DLS := 28
+const DLOG_NG := 20                            # genes per record (EvoStrategies.RANDOM_GENES)
+static var DLOG_GENES := _dlog_genes()
+var death_log := PackedFloat32Array()          # (sized at the first death)
+var death_n := 0                               # deaths written so far (the ring: death_n % DLOG_MAX)
+var sow_time := 0.0                            # the last sowing (reset_lineage_stats)
+var lin_base := -1
+var lin_stats := {}
+## Clades (descent): every agent carries one, inherited at birth. A child whose genes
+## drifted more than CLADE_R (the sown genes, DLOG_GENES, each scaled to its sowing range as
+## the genetic groups: EvoStats) from its clade's founder founds a new clade, a branch of its
+## parent's. A placed design starts a root clade (one per lineage and genome). Per clade:
+## its parent (-1: a root), when it was founded, its founder's scaled genes (CLADE_NG).
+## GPU engine: the table is kept there too (EvoGpu: "clade"), read back by clades_sync().
+const CLADE_MAX := 8192
+const CLADE_NG := DLOG_NG
+const CLADE_R := 0.2
+static var CLADE_SCALE := _clade_scale()      # per gene: log (1/0), 1 / span (0: unused slot)
+var clade_parent := PackedInt32Array()
+var clade_born := PackedFloat32Array()
+var clade_line := PackedInt32Array()           # the lineage it descends from (its root's)
+var clade_found := PackedFloat32Array()        # CLADE_NG per clade
+
+
+static func _clade_scale() -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(CLADE_NG * 2)
+	for g in mini(CLADE_NG, EvoStrategies.RANDOM_GENES.size()):
+		var r: Array = EvoStrategies.RANDOM_GENES[g]
+		var lg: bool = r[3] == "log"
+		var lo := float(r[1])
+		var hi := float(r[2])
+		out[2 * g] = 1.0 if lg else 0.0
+		out[2 * g + 1] = 1.0 / maxf(log(maxf(hi, 1e-4)) - log(maxf(lo, 1e-4)) if lg else hi - lo, 1e-6)
+	return out
+
+
+## Genome g (at offset o) scaled as clades compare genes.
+static func clade_genes(g: PackedFloat32Array, o: int) -> PackedFloat32Array:
+	var x := PackedFloat32Array()
+	x.resize(CLADE_NG)
+	for k in CLADE_NG:
+		var v := g[o + DLOG_GENES[k]]
+		x[k] = (log(maxf(v, 1e-4)) if CLADE_SCALE[2 * k] > 0.5 else v) * CLADE_SCALE[2 * k + 1]
+	return x
+
+
+## Most a scaled gene of g differs from clade c's founder.
+func clade_dist(x: PackedFloat32Array, c: int) -> float:
+	var d := 0.0
+	var b := c * CLADE_NG
+	for k in CLADE_NG:
+		d = maxf(d, absf(x[k] - clade_found[b + k]))
+	return d
+
+
+func _clade_new(x: PackedFloat32Array, parent_clade: int, line: int) -> int:
+	if clade_parent.size() >= CLADE_MAX:
+		return parent_clade                        # (table full: it stays in its parent's)
+	clade_parent.append(parent_clade)
+	clade_born.append(time)
+	clade_line.append(line)
+	clade_found.append_array(x)
+	return clade_parent.size() - 1
+
+
+## A child's clade: its parent's, or a new branch of it if it drifted far from its founder.
+func clade_for_birth(g: PackedFloat32Array, o: int, parent_clade: int, line: int) -> int:
+	var x := clade_genes(g, o)
+	if parent_clade < 0 or parent_clade >= clade_parent.size():
+		return _clade_new(x, -1, line)
+	if clade_dist(x, parent_clade) <= CLADE_R:
+		return parent_clade
+	return _clade_new(x, parent_clade, line)
+
+
+## A placed design's clade: a root of this lineage as alike, or a new root.
+func clade_for_place(design: PackedFloat32Array, line: int) -> int:
+	var x := clade_genes(design, 0)
+	for c in clade_parent.size():
+		if clade_parent[c] < 0 and clade_line[c] == line and clade_dist(x, c) <= 1e-4:
+			return c
+	return _clade_new(x, -1, line)
+
+
+## The clade table up to date (GPU engine: the clades founded there copied in).
+func clades_sync() -> void:
+	if engine != null:
+		engine.clades_sync(self)
+
+
+## Agents alive per clade (index: clade), the table synced first.
+func clade_counts() -> PackedInt32Array:
+	clades_sync()
+	var n := clade_parent.size()
+	if engine != null:
+		return engine.clade_counts(n)
+	var out := PackedInt32Array()
+	out.resize(n)
+	for i in pop.count:
+		if pop.state[i] == EvoPopulation.ALIVE:
+			var c := pop.clade[i]
+			if c >= 0 and c < n:
+				out[c] += 1
+	return out
+
+
+## Only the clades marked in keep stay (renumbered in order; a kept one's parent must be
+## kept too); the agents of the others: -1. Returns old -> new (-1: gone).
+func clades_keep(keep: PackedByteArray) -> PackedInt32Array:
+	if engine != null:
+		engine.pull_all(self)
+	var n := clade_parent.size()
+	var map := PackedInt32Array()
+	map.resize(n)
+	var np := PackedInt32Array()
+	var nb := PackedFloat32Array()
+	var nl := PackedInt32Array()
+	var nf := PackedFloat32Array()
+	for c in n:
+		map[c] = -1
+		if c < keep.size() and keep[c] != 0:
+			map[c] = np.size()
+			var pa := clade_parent[c]
+			np.append(map[pa] if pa >= 0 else -1)
+			nb.append(clade_born[c])
+			nl.append(clade_line[c])
+			nf.append_array(clade_found.slice(c * CLADE_NG, (c + 1) * CLADE_NG))
+	clade_parent = np
+	clade_born = nb
+	clade_line = nl
+	clade_found = nf
+	for i in pop.count:
+		var c := pop.clade[i]
+		pop.clade[i] = map[c] if c >= 0 and c < n else -1
+	if engine != null:
+		engine.push_all(self)
+	return map
+
+
+func clades_clear() -> void:
+	clade_parent = PackedInt32Array()
+	clade_born = PackedFloat32Array()
+	clade_line = PackedInt32Array()
+	clade_found = PackedFloat32Array()
+
+
+## Time back to 0: the clades of the living kept as roots founded at 0 (renumbered), the
+## rest forgotten.
+func clades_compact() -> void:
+	var map := {}
+	var np := PackedInt32Array()
+	var nb := PackedFloat32Array()
+	var nl := PackedInt32Array()
+	var nf := PackedFloat32Array()
+	for i in pop.count:
+		if pop.state[i] != EvoPopulation.ALIVE:
+			continue
+		var c := pop.clade[i]
+		if c < 0 or c >= clade_parent.size():
+			pop.clade[i] = -1
+			continue
+		if not map.has(c):
+			map[c] = np.size()
+			np.append(-1)
+			nb.append(0.0)
+			nl.append(clade_line[c])
+			nf.append_array(clade_found.slice(c * CLADE_NG, (c + 1) * CLADE_NG))
+		pop.clade[i] = map[c]
+	clade_parent = np
+	clade_born = nb
+	clade_line = nl
+	clade_found = nf
+## Perturbations (the lab's Perturbation tab): events that kill part of the living in an
+## area, now and then, for everyone alike or aimed at a gene. Each a Dictionary:
+##   on, every (s, mean time between two), random (bool: random times, else regular),
+##   radius (m; 0 = the whole world), strength (0..1: chance each one hit dies),
+##   who (0 all alive, 1 plants, 2 movers), target (-1 everyone alike, -2 height now, k:
+##   gene k), lo / hi / log (the target's range), high (bool: high values hit more, else
+##   low), sharp (how much more: chance x f^sharp, f = 0..1 along the range), remove (bool:
+##   bodies back to the soil, else corpses). Kept up to date here: next (time of the next
+##   one), events, killed.
+var perturbations: Array = []
+## Control (EvoPlay): the agent the player's keys drive instead of its brain (-1: none; the
+## one born at controlled_born: its slot, reused later, is another agent), the way it is
+## asked to go on the ground (x, z; length 0..1 of its top speed), and the one that can't
+## die of hunger or old age (the Play entity; -1: none).
+var controlled := -1
+var controlled_born := -1
+var control := Vector2.ZERO
+var immortal := -1
+
+
+## The player takes agent i (-1: lets go). Plants are only followed (they don't move).
+func take_control(i: int, cannot_starve := false) -> void:
+	controlled = i
+	control = Vector2.ZERO
+	immortal = i if cannot_starve else -1
+	controlled_born = -1
+	if i >= 0:
+		controlled_born = engine.born_of(self, i) if engine != null else pop.born[i]
+
+
+## Where the controlled agent is and whether it is still that one, alive: [ok, position].
+## Gone (died, slot reused): control ends.
+func control_state() -> Array:
+	if controlled < 0:
+		return [false, Vector3.ZERO]
+	var r: Array
+	if engine != null:
+		r = engine.agent_state(self, controlled)
+	else:
+		var i := controlled
+		r = [i < pop.count and pop.state[i] == EvoPopulation.ALIVE, pop.born[i], pop.pos[i] if i < pop.count else Vector3.ZERO]
+	if not r[0] or int(r[1]) != controlled_born:
+		take_control(-1)
+		return [false, Vector3.ZERO]
+	return [true, r[2]]
+var event_log: Array = []                      # recent events: [centre, radius, time] (drawn)
+const PERTURBED := "perturbation"
+
+## Plants don't move: their contact grid is rebuilt every `plant_grid_every` steps. (Plant
+## metabolism, life stages, reproduction and decay have their own `every`, per system:
+## EvoSystem.every. Movers think and act every step.) All tunable in the lab's Settings.
+var plant_grid_every := 8
+
+var pop: EvoPopulation
+var soil := EvoSoil.new()
+var grid_movers := EvoSpatial.new()           # alive movers
+var grid_still := EvoSpatial.new()            # plants and corpses
+var scent := EvoScent.new()
+var light := EvoLight.new()                   # canopy shade (plants shade each other)
+var stats := EvoStats.new()
+var systems: Array[EvoSystem] = []
+
+## The physics of this world: change them per world to compare runs (EvoRunner sweeps).
+var rules := {
+	"photo_rate": 1.2,        # energy per second per unit of leaf: x light_opt x L / (L + light_opt) (EvoLight.response)
+	"upkeep_base": 0.25,      # energy per second per unit of mass
+	"move_cost": 0.6,         # extra upkeep per unit of mass at mobility 1 (x how fast it goes)
+	"flight_cost": 1.2,       # extra upkeep per unit of mass at flight 1
+	"defence_cost": 0.8,
+	"photo_cost": 0.2,        # leaves cost too, x light_opt (sun leaves: more machinery to keep)
+	"light_damage": 0.05,     # too much light for its leaves: this x photo x L² / light_opt per unit of leaf per second (shade leaves scorch in full sun)
+	"grow_rate": 1.0,         # growth per second, x growth gene x mass
+	"uptake_rate": 0.5,       # max element uptake per second per unit of leaf
+	"grow_cost": 2.0,         # energy per unit of mass built
+	"child_energy": 6.0,      # energy given to offspring per unit of their mass (above its energy_cap: its seed reserve)
+	"decay_rate": 0.05,       # part of a corpse returned to the soil per second
+	"max_speed": 8.0,
+	"fly_height": 12.0,
+	"soil_per_cell": 30000.0,   # of each element per 4 x 4 m of ground, at the start (a plant draws only from the cell under its stem: a big tree needs a lot)
+	"energy_cap": 10.0,       # energy a body can hold, per unit of mass
+	"seed_keep": 0.5,         # an adult plant keeps this share of its energy store; what it has above goes into seeds
+	"bite_rate": 1.5,         # mass bitten per second, x bite gene x size
+	"food_energy": 15.0,      # energy per unit of digested mass
+	"scent_scale": 0.5,       # how strong a smell reads (food scent input)
+	"light": 1.0,             # sunlight at noon (0..1)
+	"day_length": 0.0,        # seconds of a day / night cycle (0 = always noon)
+	"night_light": 0.1,       # sunlight at midnight (0..1), with a day / night cycle
+	"stem_thickness": 0.02,   # stem width: this x the plant's total height (stem + crown)^1.5 (to hold it up, McMahon) ...
+	"stem_per_width": 0.05,   # ... + this x its crown's width (to carry its crown: a crown about 20 x the stem's width)
+	"branch_support": 0.08,   # a plant's crown costs this x its width³ / (its total height, 1 m or more)^branch_height_exp per second (side branches: longer ones need more wood; a tall plant holds them more cheaply)
+	"branch_height_exp": 0.35, # how much a plant's height (stem + crown) eases its branches' cost (0: not at all, 1: their cost / its height)
+	"crown_height_cost": 0.2, # a plant's crown costs this x its height² per second (holding a tall crown up)
+	"stem_cost": 3.5,         # a plant's stem costs this x its height^stem_cost_exp per second (0: free; no stem: nothing)
+	"stem_cost_exp": 0.9,     # (below 1: even a short stem costs: it needs a big crown to pay)
+	"exclusion": 1.0,         # 1: nothing grows into a stem; overlapping crowns: the lower gets no light there; no seed sprouts in a crown or stem (0: off)
+	"crown_darkness": 1.5,    # shade_by_depth off: how dark one crown is, light under n crowns = exp(-this x n) (1.5: 22%)
+	"leaf_mass_exp": 0.5,     # thin shade leaves weigh less: a plant crown's mass = H x W² x min(best light, 1)^this (0: all alike; EvoLight.leaf_density)
+	"crown_density": 0.5,     # leaves fill a crown; light fades inside it, exp(-this x depth): its working leaves top area x (1 - exp(-this x height)) / this (EvoLight.leaf_volume)
+	"shade_by_depth": 1.0,    # 1: a crown's shade below = exp(-crown_density x its height); 0: exp(-crown_darkness) whatever its height
+	"seed_reach": 5.0,        # offspring land up to this / their size (mass^1/3) beyond the parent's crown (from its centre: random 0 .. crown radius + that): heavy seeds fall close
+	"germ_mass": 0.12,        # a plant's seed germinates with chance m² / (m² + this²): S-shaped, half at this mass, ~95% at 4x (0: always)
+	"growth_upkeep": 0.3,     # a plant's growth capacity costs this x its growth gene per m² of leaf per second, always, x its best light (fast growth: costly in shade)
+	"life_upkeep": 0.4,       # a plant's long life costs this x lifespan / (lifespan + life_half) per m³ of leaf per second, always, x its best light (durable tissue; immortal: all of it)
+	"immortal_below": 0.01,   # aging gene: a mutation taking it below this makes the plant immortal (0); an immortal's mutation brings it back to this (0.01: 2000 s at aging_speed 0.05)
+	"life_half": 2000.0,      # the lifespan (s) that costs half of life_upkeep (short lives: cost about in proportion to lifespan; long ones level off)
+	"aging_speed": 0.05,      # wear per second = aging gene x this; worn out (1): dies. Lifespan 1 / (aging x this): aging 1 lives 20 s, 0.1 200 s, 0 forever
+	"germ_light": 0.5,        # light a plant's seed needs to sprout (x its light_opt, at most 1)
+	"mutation_scale": 1.0,    # x every agent's mutation gene (0 = no mutation)
+}
+
+var deaths := {}             # cause -> count (since the start)
+var births := 0
+
+## Performance, measured inside step() (on the world's own thread): smoothed milliseconds
+## per part of a step (spatial grid, scent, each system, stats) and for the whole step.
+const PERF_SMOOTH := 0.05
+var perf_names := PackedStringArray()
+var perf_ms := PackedFloat64Array()
+var step_ms := 0.0
+var frame_steps := 0                          # steps done in the last frame (EvoRunner budget)
+## The GPU engine (EvoGpu), or null: the GDScript systems. While it runs, `pop`, the soil
+## and the scent here are stale: read them through it (pull_agent, pull_grids...).
+var engine: EvoGpu = null
+
+
+func _init(seed_value := 1, world_size := Vector2(200, 200)) -> void:
+	world_seed = seed_value
+	size = world_size
+	rng.seed = world_seed
+	pop = EvoPopulation.new()
+	soil.setup(size, 4.0, _fresh_soil(4.0))
+	grid_movers.setup(size, 8.0)
+	grid_still.setup(size, 4.0)                   # dense: smaller cells
+	scent.setup(size, 10.0)
+	light.setup(size, 1.0)                        # 1 m tiles: a crown shades the ground under it
+	_body_rules()
+	systems = [BrainSys.new(), ActSys.new(), MetabolismSys.new(), LifecycleSys.new(),
+			ReproductionSys.new(), DecaySys.new()]
+	# New systems: add them here (order = the order they run in)
+	perf_names = PackedStringArray(["grids + scent + light", "scent spread"])
+	for sy in systems:
+		perf_names.append(sy.name)
+	perf_names.append("births + stats")
+	perf_ms.resize(perf_names.size())
+
+
+## Switches engine: true = the GPU (EvoGpu), false = the GDScript systems. The whole state
+## moves over, the run goes on. Call from the main thread, worlds not stepping
+## (EvoRunner.sync()). Returns "" or why the GPU can't be used.
+func use_gpu(on: bool) -> String:
+	if on == (engine != null):
+		return ""
+	if on:
+		var g := EvoGpu.new()
+		if not g.start(self):
+			return g.error
+		engine = g
+		_cpu_perf_names = perf_names
+		perf_names = PackedStringArray(["GPU step (every pass)", "GPU stats sample"])
+	else:
+		engine.pull_all(self)
+		engine.stop()
+		engine = null
+		perf_names = _cpu_perf_names
+	perf_ms.resize(perf_names.size())
+	perf_ms.fill(0.0)
+	step_ms = 0.0
+	return ""
+
+var _cpu_perf_names := PackedStringArray()
+
+
+## Nutrients, while it runs: every soil cell gets `level` of an element (element -1: of
+## each) per 4 x 4 m of ground, or that much more (add). New matter (or matter gone): an
+## outside change, like a placement. Returns the change in the world's soil.
+func set_soil(level: float, element := -1, add := false) -> float:
+	if engine != null:
+		engine.pull_all(self)                     # the soil lives on the GPU: done here
+	var per := maxf(level, 0.0) * (soil.cell / SOIL_REF) * (soil.cell / SOIL_REF)
+	var N := EvoRegistry.ELEMENTS
+	var a := soil.amount
+	var before := 0.0
+	var after := 0.0
+	for c in soil.W * soil.H:
+		for e in N:
+			if element >= 0 and e != element:
+				continue
+			var o := c * N + e
+			before += a[o]
+			a[o] = a[o] + per if add else per
+			after += a[o]
+	soil.amount = a
+	if engine != null:
+		engine.push_all(self)
+	return after - before
+
+
+## Mean soil per 4 x 4 m of ground, per element.
+func soil_level() -> PackedFloat32Array:
+	if engine != null:
+		engine.pull_soil(self)
+	var t := soil.totals()
+	var cells := maxf(soil.W * soil.H * (soil.cell / SOIL_REF) * (soil.cell / SOIL_REF), 1e-6)
+	for e in t.size():
+		t[e] /= cells
+	return t
+
+
+## Changes rules then rebuilds the soil (before any agent is placed).
+## Per lineage of the living: [count, biomass, then the sum of each gene in `genes`]
+## (PackedFloat64Array). Reads the GPU when on it (not the whole state).
+func lineage_summary(genes: PackedInt32Array) -> Dictionary:
+	if engine != null:
+		return engine.lineage_summary(genes)
+	var out := {}
+	var p := pop
+	var ng := genes.size()
+	var G := p.genes
+	for i in p.count:
+		if p.state[i] != EvoPopulation.ALIVE:
+			continue
+		var ln := p.lineage[i]
+		var r: PackedFloat64Array = out.get(ln, PackedFloat64Array())
+		if r.is_empty():
+			r.resize(2 + ng)
+		r[0] += 1.0
+		r[1] += p.biomass[i]
+		for k in ng:
+			r[2 + k] += p.genome[i * G + genes[k]]
+		out[ln] = r
+	return out
+
+
+static func _dlog_genes() -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for r in EvoStrategies.RANDOM_GENES:
+		out.append(EvoRegistry.index_of(r[0]))
+	assert(out.size() <= DLOG_NG, "more sown genes than DLOG_NG")
+	out.resize(DLOG_NG)                         # (spare slots: gene 0, never read as a gene)
+	return out
+
+
+func _log_death(i: int) -> void:
+	if death_log.is_empty():
+		death_log.resize(DLOG_MAX * DLS)
+	var b := (death_n % DLOG_MAX) * DLS
+	death_n += 1
+	var o := i * pop.genes
+	for g in DLOG_NG:
+		death_log[b + g] = pop.genome[o + DLOG_GENES[g]]
+	b += DLOG_NG
+	death_log[b] = pop.lineage[i]
+	death_log[b + 1] = pop.kids[i]
+	death_log[b + 2] = pop.age[i]
+	death_log[b + 3] = pop.biomass[i]
+	death_log[b + 4] = pop.size[i]
+	death_log[b + 5] = time
+	death_log[b + 6] = body_of(i).w
+	death_log[b + 7] = 0.0
+
+
+## The plants that died (the last DLOG_MAX at most), oldest first: DLS floats each.
+func deaths_logged() -> PackedFloat32Array:
+	var log_ := engine.dlog_read(self) if engine != null else death_log
+	var n_ := engine.dlog_count() if engine != null else death_n
+	if n_ <= 0 or log_.is_empty():
+		return PackedFloat32Array()
+	if n_ <= DLOG_MAX:
+		return log_.slice(0, n_ * DLS)
+	var k := (n_ % DLOG_MAX) * DLS                 # (the oldest: where the next one goes)
+	return log_.slice(k) + log_.slice(0, k)
+
+
+## A random sample of about n living plants: DLS floats each (DLOG_GENES, lineage,
+## offspring, age, mass, size, light, height, crown). Doesn't touch the world's rng.
+func sample_living(n: int) -> PackedFloat32Array:
+	if engine != null:
+		return engine.gather(self, n)
+	var p := pop
+	var plants := 0
+	for i in p.count:
+		if p.state[i] == EvoPopulation.ALIVE and p.tier[i] == 0:
+			plants += 1
+	var chance := float(n) / maxf(plants, 1.0)
+	var r := RandomNumberGenerator.new()
+	r.seed = tick * 7919 + 13
+	var out := PackedFloat32Array()
+	for i in p.count:
+		if p.state[i] != EvoPopulation.ALIVE or p.tier[i] != 0 or r.randf() >= chance:
+			continue
+		var o := i * p.genes
+		var b := out.size()
+		out.resize(b + DLS)
+		for g in DLOG_NG:
+			out[b + g] = p.genome[o + DLOG_GENES[g]]
+		var bd := body_of(i)
+		b += DLOG_NG
+		out[b] = p.lineage[i]
+		out[b + 1] = p.kids[i]
+		out[b + 2] = p.age[i]
+		out[b + 3] = p.biomass[i]
+		out[b + 4] = p.size[i]
+		out[b + 5] = p.light[i]
+		out[b + 6] = bd.w
+		out[b + 7] = 2.0 * bd.z
+	return out
+
+
+func _lin(line: int) -> Array:
+	var r: Array = lin_stats.get(line, [])
+	if r.is_empty():
+		r = [0, 0, 0]
+		lin_stats[line] = r
+	return r
+
+
+## A new sowing: its lineages start at base; their counts start at 0.
+func reset_lineage_stats(base: int) -> void:
+	lin_base = base
+	sow_time = time
+	lin_stats.clear()
+	if engine != null:
+		engine.reset_lin(self)
+
+
+## Per strategy: [offspring established, deaths, offspring of the dead, light intercepted]
+## (light: sum over its living plants of light x leaf area; GPU engine: at the last graph
+## sample). Lifetime reproductive success = offspring of the dead / deaths.
+func lineage_stats() -> Dictionary:
+	if engine != null:
+		return engine.lin_read(self)
+	var out := {}
+	for line in lin_stats:
+		var r: Array = lin_stats[line]
+		out[line] = PackedFloat64Array([r[0], r[1], r[2], 0.0])
+	if lin_base < 0:
+		return out
+	var p := pop
+	var G := p.genes
+	for i in p.count:
+		if p.state[i] != EvoPopulation.ALIVE or p.tier[i] != 0:
+			continue
+		var line := p.lineage[i]
+		if line - lin_base < 0 or line - lin_base >= LIN_MAX:
+			continue
+		var leaf := EvoLight.leaf_volume(body_of(i), float(rules.get("crown_density", 0.5))).y
+		var o: PackedFloat64Array = out.get(line, PackedFloat64Array([0.0, 0.0, 0.0, 0.0]))
+		o[3] += p.light[i] * p.share[i] * leaf
+		out[line] = o
+	return out
+
+
+func set_locked(mask: PackedByteArray) -> void:
+	locked = mask
+	if engine != null:
+		engine.set_locked(self)
+
+
+func set_rules(overrides: Dictionary) -> void:
+	for k in overrides:
+		rules[k] = overrides[k]
+	soil.setup(size, soil.cell, _fresh_soil(soil.cell))
+
+
+## A new empty world set up like this one: size, grid cells, rules, timing, perturbations
+## (fresh soil, no agents, time 0). For replicate runs (EvoBatch).
+func blank_copy(seed_value: int, world_name: String) -> EvoWorld:
+	var w := EvoWorld.new(seed_value, size)
+	w.name = world_name
+	w.apply_config(get_config())
+	w.soil.setup(w.size, w.soil.cell, w._fresh_soil(w.soil.cell))   # (fresh, by its rules)
+	return w
+
+
+## Everything that sets this world up (not what lives in it), as plain data (JSON-safe):
+## size, grid cells, rules, timing, limits, perturbations. Presets and replicate runs keep it.
+func get_config() -> Dictionary:
+	var timing := {}
+	for sy in systems:
+		timing[sy.name] = sy.every
+	var perts: Array = []
+	for pt: Dictionary in perturbations:
+		var c := pt.duplicate(true)
+		c.erase("next")
+		c.erase("events")
+		c.erase("killed")
+		perts.append(c)
+	return {"size": [size.x, size.y], "cells": {"soil": soil.cell, "scent": scent.cell,
+			"movers": grid_movers.cell, "still": grid_still.cell, "light": light.cell},
+			"rules": rules.duplicate(true), "timing": timing, "plant_grid_every": plant_grid_every,
+			"scent_every": scent.every, "light_every": light.every, "scent_fade": scent.fade,
+			"scent_spread": scent.spread, "max_agents": max_agents, "perturbations": perts}
+
+
+## Sets this world up from get_config() data (keys missing: left as they are). A new size
+## or new cells reshape it (EvoWorld.reshape); the rest applies at once. Call with the
+## world not stepping (EvoRunner.sync()).
+func apply_config(c: Dictionary) -> void:
+	if c.has("rules"):
+		for k in c.rules:
+			if rules.has(k):
+				rules[k] = c.rules[k]
+	if c.has("timing"):
+		for sy in systems:
+			if c.timing.has(sy.name):
+				sy.every = maxi(int(c.timing[sy.name]), 1)
+	plant_grid_every = int(c.get("plant_grid_every", plant_grid_every))
+	scent.every = int(c.get("scent_every", scent.every))
+	light.every = int(c.get("light_every", light.every))
+	scent.fade = float(c.get("scent_fade", scent.fade))
+	scent.spread = float(c.get("scent_spread", scent.spread))
+	max_agents = int(c.get("max_agents", max_agents))
+	if c.has("perturbations"):
+		perturbations.clear()
+		for pt in c.perturbations:
+			var p := new_perturbation()
+			for k in pt:
+				p[k] = pt[k]
+			p["target"] = int(p["target"])
+			p["who"] = int(p["who"])
+			perturbations.append(p)
+	if c.has("size") or c.has("cells"):
+		var sz: Array = c.get("size", [size.x, size.y])
+		var ce: Dictionary = c.get("cells", {})
+		var ns := Vector2(float(sz[0]), float(sz[1]))
+		var cs := [float(ce.get("soil", soil.cell)), float(ce.get("scent", scent.cell)),
+				float(ce.get("movers", grid_movers.cell)), float(ce.get("still", grid_still.cell)),
+				float(ce.get("light", light.cell))]
+		if ns != size or cs != [soil.cell, scent.cell, grid_movers.cell, grid_still.cell, light.cell]:
+			reshape(ns, cs[0], cs[1], cs[2], cs[3], cs[4])
+
+
+## Ground of reference for soil_per_cell: that much of each element per SOIL_REF x SOIL_REF m.
+const SOIL_REF := 4.0
+
+
+## Of each element, in a fresh soil cell of this size (the same per m², whatever the cell).
+func _fresh_soil(cell_size: float) -> PackedFloat32Array:
+	var per := PackedFloat32Array()
+	per.resize(EvoRegistry.ELEMENTS)
+	per.fill(float(rules.soil_per_cell) * (cell_size / SOIL_REF) * (cell_size / SOIL_REF))
+	return per
+
+
+## Starts again from nothing: no agents, fresh soil, no scent, time 0, the same seed.
+## Keeps the size, grids, rules and timing settings.
+func reset() -> void:
+	pop = EvoPopulation.new()
+	clades_clear()
+	soil.setup(size, soil.cell, _fresh_soil(soil.cell))
+	scent.setup(size, scent.cell)
+	light.setup(size, light.cell)
+	grid_movers.setup(size, grid_movers.cell)
+	grid_still.setup(size, grid_still.cell)
+	var every := stats.every
+	stats = EvoStats.new()
+	stats.every = every
+	_births.clear()
+	tick = 0
+	time = 0.0
+	deaths = {}
+	births = 0
+	rng.seed = world_seed
+	if engine != null:
+		engine.push_all(self)
+
+
+## Time back to 0, with what is counted over time (deaths, births, the graph): the agents
+## and the soil stay as they are (sowing on a cleared world).
+## After the agents were replaced (a world loaded: EvoWorldSave): the grids, the canopy
+## and the plants' bodies rebuilt from them.
+func rebuild_caches() -> void:
+	_born.clear()
+	_births.clear()
+	grid_movers.build_movers(pop)                 # (the grids first: the canopy reads them)
+	grid_still.build_still(pop)
+	light.bodies = PackedVector4Array()
+	_light_update()
+
+
+func restart_clock() -> void:
+	if engine != null:
+		engine.pull_all(self)
+	clades_compact()
+	var every := stats.every
+	stats = EvoStats.new()
+	stats.every = every
+	_births.clear()
+	tick = 0
+	time = 0.0
+	deaths = {}
+	births = 0
+	if engine != null:
+		engine.push_all(self)
+
+
+## New size and grid cells, while it runs. The ground that stays keeps its soil (spread
+## over the new cells: nothing lost); new ground gets fresh soil; ground cut off is gone,
+## with the agents on it (counted as "cut off"). The scent starts again. Returns how many
+## agents were cut off.
+func reshape(new_size: Vector2, soil_cell: float, scent_cell: float, movers_cell: float,
+		still_cell: float, light_cell := -1.0) -> int:
+	new_size = new_size.max(Vector2(10, 10))
+	if engine != null:
+		engine.pull_all(self)                     # done here in GDScript, then back to the GPU
+	# Agents on ground cut off: gone (their matter too)
+	var cut := 0
+	var N := EvoRegistry.ELEMENTS
+	for i in pop.count:
+		if pop.state[i] == EvoPopulation.FREE:
+			continue
+		var q := pop.pos[i]
+		if q.x < new_size.x and q.z < new_size.y:
+			continue
+		kill(i, "cut off")
+		for e in N:
+			pop.elem[i * N + e] = 0.0
+		pop.biomass[i] = 0.0
+		pop.free_slot(i)
+		cut += 1
+	# Soil: each old cell's content spread over the new cells it overlaps (by area)
+	var old := soil
+	var ns := EvoSoil.new()
+	var zero := PackedFloat32Array()
+	zero.resize(N)
+	ns.setup(new_size, maxf(soil_cell, 0.5), zero)
+	ns.light = old.light
+	var ox := _overlaps(old.W, old.cell, size.x, ns.W, ns.cell, new_size.x)
+	var oz := _overlaps(old.H, old.cell, size.y, ns.H, ns.cell, new_size.y)
+	var a := ns.amount
+	for z in old.H:
+		var hz := minf((z + 1) * old.cell, size.y) - z * old.cell
+		for x in old.W:
+			var c := x + old.W * z
+			var area := (minf((x + 1) * old.cell, size.x) - x * old.cell) * hz
+			if area <= 0.0:
+				continue
+			for px in ox[x]:
+				for pz in oz[z]:
+					var f: float = px[1] * pz[1] / area
+					var nc: int = px[0] + ns.W * pz[0]
+					for e in N:
+						a[nc * N + e] += old.amount[c * N + e] * f
+	# New ground (beyond the old size): fresh soil, per m²
+	var fresh := _fresh_soil(1.0)
+	for z in ns.H:
+		var z0 := z * ns.cell
+		var hz := minf(z0 + ns.cell, new_size.y) - z0
+		var cz := clampf(minf(z0 + ns.cell, new_size.y), 0.0, size.y) - minf(z0, size.y)
+		for x in ns.W:
+			var x0 := x * ns.cell
+			var hx := minf(x0 + ns.cell, new_size.x) - x0
+			var cx := clampf(minf(x0 + ns.cell, new_size.x), 0.0, size.x) - minf(x0, size.x)
+			var bare := hx * hz - maxf(cx, 0.0) * maxf(cz, 0.0)
+			if bare > 1e-6:
+				var nc := x + ns.W * z
+				for e in N:
+					a[nc * N + e] += fresh[e] * bare
+	ns.amount = a
+	soil = ns
+	size = new_size
+	scent.setup(size, maxf(scent_cell, 1.0))
+	grid_movers.setup(size, maxf(movers_cell, 1.0))
+	grid_still.setup(size, maxf(still_cell, 1.0))
+	light.setup(size, light.cell if light_cell <= 0.0 else maxf(light_cell, 0.5))
+	_light_update()
+	grid_movers.build_movers(pop)
+	grid_still.build_still(pop)
+	_born.clear()
+	if engine != null:
+		engine.push_all(self)
+	return cut
+
+
+## 1D: for each old cell, the new cells it overlaps and by how much: [[new index, length]...]
+## (each grid covers 0..its length; the last cell may be cut short).
+static func _overlaps(on: int, oc: float, ol: float, nn: int, nc: float, nl: float) -> Array:
+	var out := []
+	for i in on:
+		var a0 := i * oc
+		var a1 := minf(a0 + oc, ol)
+		var list := []
+		var j0 := int(a0 / nc)
+		for j in range(j0, nn):
+			var b0 := j * nc
+			if b0 >= a1:
+				break
+			var l := minf(a1, minf(b0 + nc, nl)) - maxf(a0, b0)
+			if l > 0.0:
+				list.append([j, l])
+		out.append(list)
+	return out
+
+
+## A new perturbation with its defaults (see `perturbations`).
+static func new_perturbation() -> Dictionary:
+	return {"on": true, "every": 30.0, "random": true, "radius": 20.0, "strength": 0.9,
+			"who": 1, "target": -1, "lo": 0.0, "hi": 1.0, "log": false, "high": true,
+			"sharp": 2.0, "remove": true, "gradient": 0.0, "next": -1.0, "events": 0, "killed": 0}
+
+
+## Chance that agent i dies in perturbation `pt` (its strength, aimed or not).
+func perturb_chance(pt: Dictionary, i: int) -> float:
+	var t: int = pt.target
+	if t == -1:
+		return pt.strength
+	var v: float
+	if t == -2:                                   # its height now
+		v = body_of(i).w
+	else:
+		v = pop.genome[i * pop.genes + t]
+	var lo: float = pt.lo
+	var hi: float = pt.hi
+	v = clampf(v, lo, hi)
+	var f := (log(v) - log(lo)) / maxf(log(hi) - log(lo), 1e-6) if pt.log 			else (v - lo) / maxf(hi - lo, 1e-6)
+	if not pt.high:
+		f = 1.0 - f
+	return pt.strength * pow(f, pt.sharp)
+
+
+## Perturbation `pt` happens now, around `at` (random if INF). Returns how many died.
+func perturb(pt: Dictionary, at := Vector3.INF) -> int:
+	if at == Vector3.INF:
+		at = Vector3(_perturb_x(float(pt.get("gradient", 0.0))), 0.0, rng.randf() * size.y)
+	var radius: float = pt.radius
+	var n := 0
+	if engine != null:
+		n = engine.perturb(self, pt, at)
+	else:
+		var r2 := radius * radius
+		var who: int = pt.who
+		for i in pop.count:
+			if pop.state[i] != EvoPopulation.ALIVE:
+				continue
+			if (who == 1 and pop.tier[i] != 0) or (who == 2 and pop.tier[i] != 1):
+				continue
+			if radius > 0.0:
+				var d := delta(at, pop.pos[i])
+				if d.x * d.x + d.z * d.z > r2:
+					continue
+			if rng.randf() >= perturb_chance(pt, i):
+				continue
+			if pt.remove:
+				remove(i, PERTURBED)
+			else:
+				kill(i, PERTURBED)
+			n += 1
+	pt.events = int(pt.events) + 1
+	pt.killed = int(pt.killed) + n
+	event_log.append([at, radius, time])
+	if event_log.size() > 16:
+		event_log.pop_front()
+	return n
+
+
+## Where along x a perturbation lands. gradient 0: anywhere alike. Above 0: more often near
+## x = 0 (the world wraps: also near its far edge) and less in the middle (x = half the
+## width), as 1 + gradient x cos(2 pi x / width): 1, the middle is never hit and the band at
+## x = 0 twice as often as without. Same number of events: only where they land changes.
+func _perturb_x(gradient: float) -> float:
+	var g := clampf(gradient, 0.0, 1.0)
+	for k in 1000:
+		var x := rng.randf() * size.x
+		if rng.randf() * (1.0 + g) <= 1.0 + g * cos(TAU * x / size.x):
+			return x
+	return 0.0
+
+
+## The perturbations due by now happen (each at most once per step).
+func _perturbations_due() -> void:
+	for pt: Dictionary in perturbations:
+		if not pt.on:
+			continue
+		var every := maxf(float(pt.every), 0.1)
+		if pt.next < 0.0:                         # (new: its first one)
+			pt.next = time + (-log(maxf(rng.randf(), 1e-6)) * every if pt.random else every)
+		if time >= pt.next:
+			perturb(pt)
+			pt.next = time + (-log(maxf(rng.randf(), 1e-6)) * every if pt.random else every)
+
+
+## One step of dt seconds.
+func step(dt: float) -> void:
+	tick += 1
+	time += dt
+	if not perturbations.is_empty():
+		_perturbations_due()
+	var day: float = rules.day_length
+	if day > 0.0:                                 # day / night: noon at a quarter day
+		soil.light = lerpf(rules.night_light, rules.light, 0.5 + 0.5 * sin(TAU * time / day))
+	else:
+		soil.light = rules.light
+	_body_rules()
+	var t0 := Time.get_ticks_usec()
+	if engine != null:
+		if engine.lost:
+			return                                # (GPU lost: nothing runs; see engine.error)
+		engine.step(self, dt)
+		var t1 := _lap(0, t0)
+		if tick % stats.every == 0:
+			engine.sample_stats(self)
+			if tick % (stats.every * EvoStats.GENO_EVERY) == 0:
+				stats.record_genotypes(self)
+		t1 = _lap(1, t1)
+		step_ms = lerpf(step_ms, (t1 - t0) / 1000.0, PERF_SMOOTH)
+		return
+	grid_movers.build_movers(pop)                 # who is where (senses)
+	if (tick - 1) % maxi(plant_grid_every, 1) == 0:
+		grid_still.build_still(pop)               # plants don't move: rebuilt now and then
+		_born.clear()
+	if (tick - 1) % maxi(light.every, 1) == 0:
+		_light_update()                           # canopy: who shades whom
+	scent.deposit_part(pop, tick)
+	var t := _lap(0, t0)
+	if tick % scent.every == 0:
+		scent.update(pop)
+	t = _lap(1, t)
+	for k in systems.size():
+		systems[k].tick(self, dt)
+		t = _lap(2 + k, t)
+	_flush_births()
+	stats.maybe_sample(self)
+	if tick % (stats.every * EvoStats.GENO_EVERY) == 0:
+		stats.record_genotypes(self)
+	t = _lap(perf_ms.size() - 1, t)
+	step_ms = lerpf(step_ms, (t - t0) / 1000.0, PERF_SMOOTH)
+
+
+## Performance: the time since `since` goes to part k (smoothed). Returns now.
+func _lap(k: int, since: int) -> int:
+	var now := Time.get_ticks_usec()
+	perf_ms[k] = lerpf(perf_ms[k], (now - since) / 1000.0, PERF_SMOOTH)
+	return now
+
+
+func step_many(n: int, dt: float) -> void:
+	for k in n:
+		step(dt)
+
+
+## A child to be born at the end of this step. Systems queue births instead of spawning:
+## spawn() writes the population's packed arrays (genome...), and a system still holding
+## them in its variables would make every birth copy those arrays whole (copy-on-write).
+var _births: Array = []
+
+func queue_birth(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, e: float,
+		line: int, from: int) -> void:
+	_births.append([g, at, body, e, line, from])
+
+
+func _flush_births() -> void:
+	for b in _births:
+		var why := _sprouts(b[0], b[1], b[2], b[5])
+		if why != "":
+			deaths[why] = deaths.get(why, 0) + 1
+			var c0 := soil.cell_at(b[1])
+			var body0: PackedFloat32Array = b[2]
+			for k in EvoRegistry.ELEMENTS:
+				soil.give(c0, k, body0[k])
+			continue
+		if spawn(b[0], b[1], b[2], b[3], b[4], b[5]) < 0:
+			# World full: the child's matter goes to the soil (nothing lost)
+			var body: PackedFloat32Array = b[2]
+			var c := soil.cell_at(b[1])
+			for k in EvoRegistry.ELEMENTS:
+				soil.give(c, k, body[k])
+	_births.clear()
+
+
+## A new agent (from a parent, or placed). Returns its slot or -1 (world full).
+const SEED_FAIL := "seed: no light"
+const SEED_DUD := "seed: didn't germinate"
+const SEED_SPACE := "seed: no room"
+const SHADED_OUT := "shaded out"
+
+## Does this child sprout? "" = yes, else why not (a death cause).
+## - Anything born that lives on light (photo > 0.05: plants, and those that move, fly or
+##   eat too) needs light where it's born (EvoLight.sprout_light): not under, or in, another
+##   crown. Shade lovers need less. Placed agents (from < 0) don't.
+## - A plant's seed germinates with chance m² / (m² + germ_mass²) (rule germ_mass: S-shaped,
+##   so seeds per unit of mass spent sprout best at m = germ_mass).
+## - A plant (doesn't move nor fly) doesn't sprout inside another plant (rule exclusion).
+## One that sprouts puts its leaves in the canopy at once.
+func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from: int) -> String:
+	var plant := g[_gi_mob] <= 0.05 and g[_gi_fly] <= 0.05
+	var sunny := g[_gi_photo] > 0.05
+	if not plant and not sunny:
+		return ""
+	var m := 0.0
+	for v in body:
+		m += v
+	var s := EvoPopulation.size_of(m)
+	var bd := EvoLight.body(g, 0, s, light.stem, light.lme)
+	var gm := float(rules.get("germ_mass", 0.12))
+	if from >= 0 and plant and gm > 0.0 and rng.randf() >= m * m / (m * m + gm * gm):
+		return SEED_DUD                           # germination: heavy seeds more often
+	var sl := light.sprout_light(at, bd.w)
+	if from >= 0 and sunny and sl < float(rules.germ_light) * minf(g[_gi_lo], 1.0):
+		return SEED_FAIL
+	if plant and _excl and not fits(-1, at, bd):
+		return SEED_SPACE                         # it would sprout inside another plant
+	light.add_seedling(at, bd)
+	return ""
+
+
+## The light pass (EvoLight.update) with this world's rules.
+func _light_update() -> void:
+	light.dens = float(rules.get("crown_density", 0.5))
+	light.by_depth = float(rules.get("shade_by_depth", 1.0)) > 0.5
+	light.update(pop, rules.crown_darkness)
+	if _excl:
+		_crowd_shares()
+
+
+## Exclusion: crowns may grow into each other, and the part of a crown inside another crown
+## (their heights overlapping) gets no light, for the lower one: the taller crown (its top
+## higher) keeps its light there; two as tall both lose it. Its share (what its leaves make, x this) is
+## 1 - that part / its whole crown, as seen from above; it still pays for all its leaves.
+func _crowd_shares() -> void:
+	var sh := pop.share
+	var bodies := light.bodies
+	for i in pop.count:
+		if pop.state[i] != EvoPopulation.ALIVE or pop.tier[i] != 0:
+			continue
+		var a := bodies[i]
+		var area := PI * a.z * a.z
+		if area <= 0.0:
+			continue
+		var lost := 0.0
+		var at := pop.pos[i]
+		var n := grid_still.cells_around(at, a.z + light.max_outer + 0.01)
+		var cells := grid_still.around
+		var starts := grid_still.cell_start
+		var items := grid_still.items
+		for c in n:
+			var cl := cells[c]
+			for t in range(starts[cl], starts[cl + 1]):
+				var j := items[t]
+				if j != i:
+					lost += _crown_overlap(j, at, a)
+		for j in _born:
+			if j != i:
+				lost += _crown_overlap(j, at, a)
+		sh[i] = clampf(1.0 - lost / area, 0.0, 1.0)
+
+
+## How much of crown a (at `at`) plant j's crown covers, seen from above (m²; 0 if their
+## heights don't overlap, or if a's top is higher: it overtops j).
+func _crown_overlap(j: int, at: Vector3, a: Vector4) -> float:
+	if pop.state[j] != EvoPopulation.ALIVE or pop.tier[j] != 0:
+		return 0.0
+	var b := light.bodies[j]
+	if not (a.y < b.w and b.y < a.w) or a.w > b.w:
+		return 0.0
+	var q := pop.pos[j]
+	var dx := q.x - at.x
+	var dz := q.z - at.z
+	dx -= size.x * roundf(dx / size.x)
+	dz -= size.y * roundf(dz / size.y)
+	return EvoLight.disc_overlap(a.z, b.z, sqrt(dx * dx + dz * dz))
+
+
+
+## The rules of bodies (stem support, crown density, exclusion), read each step.
+var _excl := true
+func _body_rules() -> void:
+	light.stem = EvoCosts.stem(rules)
+	light.lme = float(rules.get("leaf_mass_exp", 0.5))
+	_excl = float(rules.get("exclusion", 1.0)) > 0.5
+	light.excl = _excl
+
+
+## Agent i's body now (EvoLight.body): core width, core height, crown radius, top.
+func body_of(i: int) -> Vector4:
+	return EvoLight.body(pop.genome, i * pop.genes, pop.size[i], light.stem, light.lme)
+
+
+## Exclusion (rule exclusion): would a plant with body bd (EvoLight.body) at `at` touch the
+## crown or the stem of another living plant (not moving)? Each is two upright cylinders:
+## its stem (from the ground up to its stem height; none if 0) and its crown (from there up
+## to its top); two cylinders touch when they are closer than their radii (on the ground)
+## and their heights overlap. i: the plant itself (skipped; -1: a seed).
+## Looks in grid_still (plants, rebuilt every few steps) and at the plants born since.
+var _born := PackedInt32Array()                # plants born since grid_still was rebuilt
+## crowns: crown against crown counts (seeds); growing, crowns may overlap (_crowd_shares).
+func fits(i: int, at: Vector3, bd: Vector4, crowns := true) -> bool:
+	var reach := maxf(bd.x * 0.5, bd.z)
+	var n := grid_still.cells_around(at, reach + light.max_outer + 0.01)
+	var cells := grid_still.around
+	var starts := grid_still.cell_start
+	var items := grid_still.items
+	for c in n:
+		var cl := cells[c]
+		for t in range(starts[cl], starts[cl + 1]):
+			var j := items[t]
+			if j != i and not _fits_with(j, at, bd, crowns):
+				return false
+	for j in _born:
+		if j != i and not _fits_with(j, at, bd, crowns):
+			return false
+	return true
+
+
+func _fits_with(j: int, at: Vector3, a: Vector4, crowns := true) -> bool:
+	if pop.state[j] != EvoPopulation.ALIVE or pop.tier[j] != 0:
+		return true
+	var q := pop.pos[j]
+	var dx := q.x - at.x
+	var dz := q.z - at.z
+	dx -= size.x * roundf(dx / size.x)
+	dz -= size.y * roundf(dz / size.y)
+	var d2 := dx * dx + dz * dz
+	var b := light.bodies[j]                      # (its body: kept up to date, see body_moved)
+	var ra := a.x * 0.5                           # stem radii
+	var rb := b.x * 0.5
+	var far := maxf(ra, a.z) + maxf(rb, b.z)
+	if d2 >= far * far:
+		return true
+	if crowns and a.y < b.w and b.y < a.w and d2 < (a.z + b.z) * (a.z + b.z):
+		return false                              # crown and crown
+	if a.y > 0.0 and b.y > 0.0 and d2 < (ra + rb) * (ra + rb):
+		return false                              # stem and stem
+	if a.y > b.y and d2 < (ra + b.z) * (ra + b.z):
+		return false                              # its stem into the other's crown
+	if b.y > a.y and d2 < (a.z + rb) * (a.z + rb):
+		return false                              # its crown into the other's stem
+	return true
+
+
+## Plant i's body changed (it grew, or was born): its cached body (light.bodies).
+func body_moved(i: int, bd: Vector4) -> void:
+	if light.bodies.size() < pop.capacity:
+		light.bodies.resize(pop.capacity)
+	light.bodies[i] = bd
+
+var _gi_photo := EvoRegistry.index_of("photo")
+var _gi_lo := EvoRegistry.index_of("light_opt")
+var _gi_h := EvoRegistry.index_of("max_size")
+var _gi_w := EvoRegistry.index_of("width")
+var _gi_mob := EvoRegistry.index_of("mobility")
+var _gi_fly := EvoRegistry.index_of("flight")
+
+
+func spawn(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, e: float,
+		line := 0, from := -1) -> int:
+	var i := pop.spawn(g, at, body, e, line, from, tick, max_agents)
+	if i >= 0:
+		births += 1
+		if from >= 0:                             # (placed: place() sets it)
+			pop.clade[i] = clade_for_birth(pop.genome, i * pop.genes, pop.clade[from], line)
+		var cap := float(rules.energy_cap) * pop.biomass[i]   # what it can't hold: its reserve
+		if e > cap:
+			pop.energy[i] = cap
+			pop.reserve[i] = e - cap
+		if pop.tier[i] == 0:
+			_born.append(i)                       # (exclusion: not in grid_still yet)
+			body_moved(i, body_of(i))
+		if from >= 0 and lin_base >= 0 and line - lin_base >= 0 and line - lin_base < LIN_MAX:
+			if pop.lineage[from] == line:
+				pop.kids[from] += 1
+			_lin(line)[0] += 1
+		for s in systems:
+			s.on_birth(self, i)
+	return i
+
+
+## Places a design: `count` agents scattered around `at` (radius), each a newborn of the
+## design (its offspring mass, made of its composition). New matter: a placement.
+## replace: the plants rooted in the light tiles the new ones land in are removed first
+## (bodies back to the soil), so they can be put anywhere, under a canopy too (else a
+## plant only takes a tile where it gets more light than the one rooted in it).
+func place(design: PackedFloat32Array, at: Vector3, count := 1, radius := 0.0, line := 0,
+		replace := false) -> int:
+	var pts := PackedVector3Array()
+	for k in count:
+		var a := rng.randf() * TAU
+		var d := sqrt(rng.randf()) * radius
+		var q := wrap_pos(at + Vector3(cos(a) * d, 0.0, sin(a) * d))
+		q.y = 0.0
+		pts.append(q)
+	if replace:
+		_clear_tiles(pts)
+	var cl := clade_for_place(design, line)
+	if engine != null:
+		return engine.place(self, design, pts, line, cl)
+	var made := 0
+	var comp := EvoGenome.composition(design)
+	var m: float = design[EvoRegistry.index_of("offspring_mass")]
+	for p in pts:
+		var body := PackedFloat32Array()
+		body.resize(EvoRegistry.ELEMENTS)
+		for e in EvoRegistry.ELEMENTS:
+			body[e] = comp[e] * m
+		if _sprouts(design, p, body, -1) != "":
+			continue                              # (a plant, its light tile full: not made)
+		var j := spawn(design, p, body, m * rules.child_energy, line)
+		if j >= 0:
+			pop.clade[j] = cl
+			made += 1
+	return made
+
+
+## Removes the living plants rooted in the light tiles of these points (bodies back to the
+## soil); the canopy is rebuilt without them.
+func _clear_tiles(pts: PackedVector3Array) -> int:
+	if engine != null:
+		return engine.clear_tiles(self, pts)
+	var tiles := {}
+	for q in pts:
+		tiles[light.cell_of(q)] = true
+	var n := 0
+	for i in pop.count:
+		if pop.state[i] == EvoPopulation.ALIVE and pop.tier[i] == 0 and tiles.has(light.cell_of(pop.pos[i])):
+			remove(i)
+			n += 1
+	if n > 0:
+		_light_update()
+	return n
+
+
+## Agent i dies: it becomes a corpse (decays back into the soil).
+func kill(i: int, cause := "") -> void:
+	if pop.state[i] != EvoPopulation.ALIVE:
+		return
+	var line := pop.lineage[i]
+	if lin_base >= 0 and line - lin_base >= 0 and line - lin_base < LIN_MAX:
+		var r := _lin(line)
+		r[1] += 1
+		r[2] += pop.kids[i]
+	if pop.tier[i] == 0:
+		_log_death(i)
+	pop.die(i)                                    # a corpse, on the ground
+	deaths[cause] = deaths.get(cause, 0) + 1
+	for s in systems:
+		s.on_death(self, i)
+
+
+## Agent i is gone at once (alive or corpse): its whole body goes back to the soil under it
+## (nothing lost), its slot is free. An alive one counts as a death (`cause`).
+func remove(i: int, cause := "erased") -> void:
+	if pop.state[i] == EvoPopulation.FREE:
+		return
+	kill(i, cause)                                # (alive: out of the movers list, systems told)
+	var N := EvoRegistry.ELEMENTS
+	var c := soil.cell_at(pop.pos[i])
+	for e in N:
+		soil.give(c, e, pop.elem[i * N + e])
+		pop.elem[i * N + e] = 0.0
+	pop.biomass[i] = 0.0
+	pop.size[i] = 0.0
+	pop.free_slot(i)
+
+
+## What erase() and erase_all() take: everything, or only one kind.
+enum Pick { ALL, PLANTS, MOVERS, CORPSES }
+
+
+## Does agent i match `pick`? (FREE slots never do.)
+func picked(i: int, pick: int) -> bool:
+	var st := pop.state[i]
+	match pick:
+		Pick.ALL: return st != EvoPopulation.FREE
+		Pick.PLANTS: return st == EvoPopulation.ALIVE and pop.tier[i] == 0
+		Pick.MOVERS: return st == EvoPopulation.ALIVE and pop.tier[i] == 1
+		Pick.CORPSES: return st == EvoPopulation.CORPSE
+	return false
+
+
+## Erases the agents within `radius` of `at` (through the wrapping edges) that match `pick`.
+## remove_body: true = gone, body back to the soil (remove()); false = they die and leave
+## corpses (kill()). Returns how many.
+func erase(at: Vector3, radius: float, pick: int = Pick.ALL, remove_body := true) -> int:
+	if engine != null:
+		return engine.erase(self, at, radius, pick, remove_body)
+	var n := 0
+	var r2 := radius * radius
+	for i in pop.count:
+		if not picked(i, pick):
+			continue
+		var d := delta(at, pop.pos[i])
+		if d.x * d.x + d.z * d.z > r2:
+			continue
+		if remove_body:
+			remove(i)
+		elif pop.state[i] == EvoPopulation.ALIVE:
+			kill(i, "erased")
+		else:
+			continue                              # (a corpse can't die again)
+		n += 1
+	return n
+
+
+## Erases every agent of the world that matches `pick` (see erase()). Returns how many.
+func erase_all(pick: int = Pick.ALL, remove_body := true) -> int:
+	if engine != null:
+		return engine.erase(self, Vector3.ZERO, -1.0, pick, remove_body)
+	var n := 0
+	for i in pop.count:
+		if not picked(i, pick):
+			continue
+		if remove_body:
+			remove(i)
+		elif pop.state[i] == EvoPopulation.ALIVE:
+			kill(i, "erased")
+		else:
+			continue
+		n += 1
+	return n
+
+
+## Shortest way from a to b, through the wrapping edges (x, z).
+func delta(a: Vector3, b: Vector3) -> Vector3:
+	var d := b - a
+	d.x -= size.x * roundf(d.x / size.x)
+	d.z -= size.y * roundf(d.z / size.y)
+	return d
+
+
+## The world wraps on x and z.
+func wrap_pos(p: Vector3) -> Vector3:
+	return Vector3(fposmod(p.x, size.x), p.y, fposmod(p.z, size.y))
+
+
+## Elements everywhere (soil + bodies): must stay constant (debug check).
+func matter_totals() -> PackedFloat32Array:
+	if engine != null:
+		return engine.matter_totals()
+	var t := soil.totals()
+	var N := EvoRegistry.ELEMENTS
+	var state := pop.state
+	var elem := pop.elem
+	for i in pop.count:
+		if state[i] != EvoPopulation.FREE:
+			for e in N:
+				t[e] += elem[i * N + e]
+	return t

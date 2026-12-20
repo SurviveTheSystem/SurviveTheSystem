@@ -1,0 +1,194 @@
+class_name EvoPopulation
+## Every agent of one world, stored as one array per value (fast loops, easy to move to
+## native code later). Slot i is one agent; a dead and decayed agent's slot is reused.
+##
+## state: FREE (empty slot), ALIVE, CORPSE (dead, decaying: gives its elements back)
+## tier:  0 = doesn't move nor think (plants: cheap, ticked every few steps), 1 = moves
+##
+## TO ADD A PER-AGENT VALUE: declare the array below, add it to PER_AGENT (name, items per
+## agent, value of a new agent: it's then grown with the others) and reset it in _reset().
+##
+## SPEED: values that systems WRITE are typed Arrays (Array[float]...), not Packed arrays.
+## Writing `pop.energy[i] = x` from another script reads the array out of `pop`, changes it,
+## and sets it back: a Packed array is copied whole on every such write (copy-on-write), an
+## Array is shared, so the write costs nothing. Values only written in here (genome, tier,
+## lineage...) stay Packed (4 bytes per float instead of a Variant).
+
+enum { FREE, ALIVE, CORPSE }
+
+const N := EvoRegistry.ELEMENTS
+const NI := 12                                 # >= EvoBrainDefs.INPUTS.size()
+
+var capacity := 0
+var count := 0                                 # slots in use (alive + corpses)
+var genes := 0                                 # floats per genome
+
+var state: Array[int] = []
+var tier := PackedByteArray()
+var pos: Array[Vector3] = []
+var vel: Array[Vector3] = []
+var energy: Array[float] = []
+var elem: Array[float] = []               # N element masses per agent (its body)
+var biomass: Array[float] = []            # sum of its elements (cached)
+var size: Array[float] = []               # body size, from biomass
+var stage: Array[int] = []
+var age: Array[float] = []
+var genome := PackedFloat32Array()             # genes floats per agent
+var lineage := PackedInt32Array()              # id of the design it descends from
+var parent := PackedInt32Array()               # slot of its parent at birth (-1 = placed)
+var born := PackedInt32Array()                 # tick of birth
+var clade := PackedInt32Array()                # its clade (EvoWorld: descent; inherited, a new one when it drifted far)
+var kids: Array[int] = []                      # offspring it had that established (EvoWorld.spawn)
+# Brain / actions
+var mode: Array[int] = []                 # current action (EvoBrainDefs.ACTIONS index)
+var food: Array[int] = []                 # slot of the food it goes for (-1 = none)
+var threat: Array[int] = []               # slot of the closest danger (-1 = none)
+var wander: Array[float] = []             # wandering direction (radians)
+var kin_off: Array[Vector3] = []            # offset to its family's centre
+var scent_dir: Array[Vector3] = []          # direction of the best food smell
+var inputs: Array[float] = []             # NI brain inputs per agent (last think)
+var light: Array[float] = []              # shade (0..1): light passing the leaves above it (EvoLight)
+var reserve: Array[float] = []            # its seed reserve: energy it was born with above its cap, used when it runs short
+var seed_store: Array[float] = []         # its litter store: offspring mass built for its next litter (once full size, filled at its growth rate: a plant from the soil, a mover from food and roots); its elements are in elem
+var share: Array[float] = []              # its share of what its layer makes (1: alone; 1/n: n crowns as tall)
+
+## The alive movers' slots, as one list (systems for movers loop over it, not over every
+## slot: with 100k plants, that's most of the saving). Kept up to date by spawn() and die().
+## Looping over it while agents die: loop over a copy (`var list := pop.movers` is one).
+var movers := PackedInt32Array()
+var _mover_at := PackedInt32Array()            # per slot: its index in movers (-1 = none)
+
+## name, items per agent, value of a new agent (see "TO ADD A PER-AGENT VALUE")
+const PER_AGENT := [
+	["kids", 1, 0], ["state", 1, FREE], ["tier", 1, 0], ["pos", 1, Vector3.ZERO], ["vel", 1, Vector3.ZERO],
+	["energy", 1, 0.0], ["elem", N, 0.0], ["biomass", 1, 0.0], ["size", 1, 0.0],
+	["stage", 1, 0], ["age", 1, 0.0], ["lineage", 1, 0], ["parent", 1, -1], ["born", 1, 0], ["clade", 1, -1],
+	["mode", 1, 0], ["food", 1, -1], ["threat", 1, -1], ["wander", 1, 0.0],
+	["kin_off", 1, Vector3.ZERO], ["scent_dir", 1, Vector3.ZERO], ["inputs", NI, 0.0],
+	["light", 1, 1.0], ["share", 1, 1.0], ["reserve", 1, 0.0], ["seed_store", 1, 0.0], ["_mover_at", 1, -1],
+]
+
+var _free := PackedInt32Array()                # reusable slots
+
+
+func _init(start_capacity := 1024) -> void:
+	genes = EvoRegistry.gene_count()
+	_grow(start_capacity)
+
+
+func _grow(n: int) -> void:
+	var old := capacity
+	capacity = n
+	for d in PER_AGENT:
+		var a = get(d[0])
+		a.resize(n * d[1])
+		for k in range(old * d[1], n * d[1]):
+			a[k] = d[2]
+		set(d[0], a)
+	genome.resize(n * genes)
+
+
+## A new agent: its genome, where, its starting body (elements) and energy.
+## Returns its slot, or -1 if max_agents is reached (0 = no limit).
+func spawn(g: PackedFloat32Array, p: Vector3, body: PackedFloat32Array, e: float,
+		line: int, from: int, tick: int, max_agents: int) -> int:
+	var i: int
+	if _free.size() > 0:
+		i = _free[_free.size() - 1]
+		_free.resize(_free.size() - 1)
+	else:
+		if max_agents > 0 and count >= max_agents:
+			return -1
+		if count >= capacity:
+			_grow(capacity * 2)
+		i = count
+		count += 1
+	_reset(i)
+	state[i] = ALIVE
+	pos[i] = p
+	energy[i] = e
+	var b := 0.0
+	for k in N:
+		elem[i * N + k] = body[k]
+		b += body[k]
+	biomass[i] = b
+	size[i] = size_of(b)
+	for k in genes:
+		genome[i * genes + k] = g[k]
+	tier[i] = 1 if gene(i, "mobility") > 0.05 or gene(i, "flight") > 0.05 else 0
+	lineage[i] = line
+	parent[i] = from
+	born[i] = tick
+	wander[i] = float(i % 628) * 0.01
+	_mover_at[i] = -1
+	if tier[i] == 1:
+		_mover_at[i] = movers.size()
+		movers.append(i)
+	return i
+
+
+## Agent i dies: a corpse on the ground (EvoWorld.kill calls this, then tells the systems).
+func die(i: int) -> void:
+	state[i] = CORPSE
+	vel[i] = Vector3.ZERO
+	var q := pos[i]
+	q.y = 0.0
+	pos[i] = q
+	var k := _mover_at[i]
+	if k >= 0:                                    # out of the movers list (swap with the last)
+		var last := movers[movers.size() - 1]
+		movers[k] = last
+		_mover_at[last] = k
+		movers.resize(movers.size() - 1)
+		_mover_at[i] = -1
+
+
+## Every per-agent value back to a new agent's. Written one by one (see SPEED above).
+## (A new per-agent array: reset it here too.)
+func _reset(i: int) -> void:
+	vel[i] = Vector3.ZERO
+	stage[i] = 0
+	age[i] = 0.0
+	mode[i] = 0
+	food[i] = -1
+	threat[i] = -1
+	kin_off[i] = Vector3.ZERO
+	scent_dir[i] = Vector3.ZERO
+	light[i] = 1.0
+	share[i] = 1.0
+	reserve[i] = 0.0
+	seed_store[i] = 0.0
+	kids[i] = 0
+	for k in NI:
+		inputs[i * NI + k] = 0.0
+
+
+## The slot is empty again (the agent decayed completely).
+func free_slot(i: int) -> void:
+	state[i] = FREE
+	_free.append(i)
+
+
+func gene(i: int, id: String) -> float:
+	return genome[i * genes + EvoRegistry.index_of(id)]
+
+
+func genome_of(i: int) -> PackedFloat32Array:
+	return genome.slice(i * genes, (i + 1) * genes)
+
+
+func body_of(i: int) -> PackedFloat32Array:
+	return PackedFloat32Array(elem.slice(i * N, (i + 1) * N))
+
+
+## Size grows with the cube root of the mass (a body twice as wide weighs 8 times more).
+static func size_of(mass: float) -> float:
+	return pow(maxf(mass, 0.0), 1.0 / 3.0)
+
+
+func alive_count() -> int:
+	var n := 0
+	for i in count:
+		if state[i] == ALIVE:
+			n += 1
+	return n

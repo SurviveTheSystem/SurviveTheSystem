@@ -1,0 +1,1574 @@
+class_name EvoDesignStudio
+extends Control
+## The design studio: edit a design's genes, see at once what it costs and earns (EvoCosts:
+## energy, nutrients, compute, its life), and try it in a small test bench world of its own
+## (outside the lab's simulation). Runs on its own (scene evo_designer.tscn) or over the
+## lab (Designer button). Built from the registries: new genes, inputs, curves or actions
+## show up here by themselves.
+##
+## Layout: header (name, load, save, use) / gene groups | genes of the group | cost sheet /
+## test bench.
+
+signal use_design(design_name: String, genome: PackedFloat32Array)
+signal design_saved(design_name: String)
+signal design_deleted(design_name: String)
+signal closed
+
+## A design sent from the studio run on its own to the lab ("Try in the lab"): the lab
+## picks it up when it starts.
+static var pending_name := ""
+static var pending_genome := PackedFloat32Array()
+
+const GROUP_NAMES := {
+	"body": "Body", "composition": "Body make-up", "metabolism": "Energy and food",
+	"senses": "Senses", "lifecycle": "Life, breeding, aging", "reproduction": "Breeding",
+	"aging": "Aging", "behaviour": "Behaviour",
+}
+const GROUP_INFO := {
+	"body": "Size, and what the body can do. Moving or flying makes it an animal: it thinks, and costs much more to simulate.",
+	"composition": "What the body is made of. Each element must come from the soil (roots) or from food: the scarcest one limits growth.",
+	"metabolism": "Where energy comes from: light (photosynthesis), food (bite + what it can digest), and how it takes elements from the soil.",
+	"senses": "How far it sees, and how well it smells food from afar. A bigger range costs more computing (more neighbours to look at).",
+	"lifecycle": "How fast it grows (a plant: up to full size, then its seeds fill at that same rate), what it puts in each offspring and how many, how much its children vary, and when it dies of old age. Animals: stages from newborn to adult (it breeds in the last).",
+	"reproduction": "What it puts in each offspring, how many, and how much its children vary. They land up to its crown's radius + seed_reach / mass^(1/3) m from its centre (rule).",
+	"aging": "How fast it wears out: it dies of old age once its wear (age x aging rate x rule aging_speed) reaches 1. Lifespan = 1 / (aging rate x aging_speed): at 0.05, aging 1 lives 20 s, 0.1 200 s, 0.01 2000 s; 0 never dies of age.",
+	"behaviour": "The brain of an animal: each action scores from what it senses; the best one wins. Plants don't use it.",
+}
+## Gene groups shown together on one tab (the tab: the first group's).
+const MERGED := {"lifecycle": ["lifecycle", "reproduction", "aging"]}
+const BENCH_SIZE := Vector2(40, 40)
+
+var embedded := false:                          # over the lab: "Use in lab", "Back to the lab"
+	set(v):
+		embedded = v
+		if is_inside_tree():
+			_use_btn.text = "Use in the lab" if v else "Try in the lab"
+			_close_btn.text = "Back to the lab" if v else "Quit"
+var genome := EvoGenome.make()
+var rules: Dictionary = EvoWorld.new(1, Vector2(8, 8)).rules   # the shown world's rules (use_rules; at first: a fresh world's)
+
+var _name_edit := LineEdit.new()
+var _load_pick := OptionButton.new()
+var _use_btn := Button.new()
+var _close_btn := Button.new()
+var _group := "body"
+var _group_btns := {}
+var _editor := VBoxContainer.new()
+var _widgets := {}                              # gene -> {ctrl, spin, label, reset}
+var _previews: Array = []
+var _comp_bar: Control
+var _dirty := true
+var _setting := false                           # (widgets being synced: no feedback)
+
+# Cost sheet
+var _kind := Label.new()
+var _warn_card: PanelContainer
+var _tabs: TabContainer                         # Costs, Warnings, Test bench
+var _warn_box := VBoxContainer.new()
+var _energy_box := VBoxContainer.new()
+var _glance_box := VBoxContainer.new()
+var _size_slider := HSlider.new()               # energy per second: at this share of its adult mass
+var _size_label := Label.new()          # its life at a glance: progress bars
+var _nutr_box := VBoxContainer.new()
+var _comp_box := VBoxContainer.new()
+var _life_box := VBoxContainer.new()
+var _life_chart: LifeChart
+var _light_card: Control
+var _light_box := VBoxContainer.new()
+var _resp_chart: ResponseChart
+var _env_light := HSlider.new()
+var _env_food := OptionButton.new()
+var _env_moving := HSlider.new()
+var _env_eating := HSlider.new()
+var _env_rows := {}                             # slider / pick -> [its row's controls]
+
+# Test bench
+var _bench: EvoWorld = null
+var _bench_view := EvoView.new()
+var _bench_running := false
+var _bench_speed := 1
+var _bench_copies := SpinBox.new()
+var _bench_food := OptionButton.new()
+var _bench_food_n := SpinBox.new()
+var _bench_info := Label.new()
+var _bench_run_btn := Button.new()
+var _bench_chart: BenchChart
+var _bench_timer := 0.0
+var _bench_us := 0.0
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	theme = EvoTheme.make()
+	var bg := ColorRect.new()
+	bg.color = Color(0.06, 0.07, 0.09)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 10)
+	add_child(margin)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	margin.add_child(col)
+	col.add_child(_build_header())
+	var main := HBoxContainer.new()
+	main.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	main.add_theme_constant_override("separation", 8)
+	col.add_child(main)
+	main.add_child(_build_groups())
+	main.add_child(_build_editor())
+	main.add_child(_build_sheet())
+	embedded = embedded
+	refresh_list()
+	_show_group("body")
+	_bench_reset()
+
+
+## Shows a design in the studio.
+## Costs, warnings, its life and the test bench: by these rules (the lab: the shown world's,
+## each time the studio opens), so they say what happens in that world.
+func use_rules(r: Dictionary) -> void:
+	rules = r.duplicate(true)
+	_dirty = true
+
+
+func edit(design_name: String, g: PackedFloat32Array) -> void:
+	genome = g.duplicate()
+	_name_edit.text = design_name
+	_sync_widgets()
+	_pick_food()
+	_dirty = true
+
+
+## An eater: the design it digests best becomes its food (in the costs and the bench).
+func _pick_food() -> void:
+	if EvoCosts.gene(genome, "bite") <= 0.05:
+		return
+	var all := EvoDesigns.all()
+	var best := ""
+	var best_v := 0.0
+	for n in all:
+		if n == _name_edit.text:
+			continue
+		var v := EvoCosts.food_value(genome, all[n], rules)
+		if v > best_v:
+			best_v = v
+			best = n
+	for pick in [_env_food, _bench_food]:
+		var ob: OptionButton = pick
+		for k in ob.item_count:
+			if ob.get_item_text(k) == best:
+				ob.select(k)
+
+
+func refresh_list() -> void:
+	var keep := _env_food.get_item_text(_env_food.selected) if _env_food.item_count > 0 else "Grass"
+	var keep_b := _bench_food.get_item_text(_bench_food.selected) if _bench_food.item_count > 0 else "Grass"
+	_load_pick.clear()
+	_load_pick.add_item("Load a design…")
+	_env_food.clear()
+	_bench_food.clear()
+	_bench_food.add_item("(none)")
+	for n in EvoDesigns.all():
+		_load_pick.add_item(n)
+		_env_food.add_item(n)
+		_bench_food.add_item(n)
+		if n == keep:
+			_env_food.select(_env_food.item_count - 1)
+		if n == keep_b:
+			_bench_food.select(_bench_food.item_count - 1)
+
+
+func _process(delta: float) -> void:
+	if _dirty and visible:
+		_dirty = false
+		_update_costs()
+	if _bench != null and _bench_running and visible:
+		var t0 := Time.get_ticks_usec()
+		for k in _bench_speed:
+			_bench.step(1.0 / 30.0)
+		var n := maxi(_bench.pop.alive_count(), 1)
+		_bench_us = lerpf(_bench_us, float(Time.get_ticks_usec() - t0) / _bench_speed / n, 0.1)
+	_bench_timer -= delta
+	if _bench_timer <= 0.0 and _bench != null:
+		_bench_timer = 0.25
+		_bench_update_info()
+
+
+# --- Header ---------------------------------------------------------------------------------
+
+func _build_header() -> Control:
+	var bar := PanelContainer.new()
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	bar.add_child(row)
+	var title := Label.new()
+	title.text = "Design studio"
+	title.add_theme_font_size_override("font_size", 18)
+	title.add_theme_color_override("font_color", EvoTheme.ACCENT)
+	row.add_child(title)
+	row.add_child(VSeparator.new())
+	_name_edit.placeholder_text = "design name"
+	_name_edit.custom_minimum_size.x = 220
+	row.add_child(_name_edit)
+	_load_pick.custom_minimum_size.x = 220
+	_load_pick.fit_to_longest_item = false
+	_load_pick.item_selected.connect(_on_load)
+	row.add_child(_load_pick)
+	row.add_child(_btn("New", "Start again from the default design", func(): edit("New design", EvoGenome.make())))
+	row.add_child(_btn("Save", "Save it (user://evo_designs): it shows in the lab's design list", _save))
+	row.add_child(_btn("Delete", "Delete the saved design of this name", _ask_delete))
+	_use_btn.tooltip_text = "Place it in the lab's world (pick a spot with the Place tool)"
+	_use_btn.pressed.connect(_use)
+	row.add_child(_use_btn)
+	var gap := Control.new()
+	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(gap)
+	_close_btn.pressed.connect(_close)
+	row.add_child(_close_btn)
+	return bar
+
+
+func _on_load(k: int) -> void:
+	if k <= 0:
+		return
+	var n := _load_pick.get_item_text(k)
+	var all := EvoDesigns.all()
+	if all.has(n):
+		edit(n, all[n])
+	_load_pick.select(0)
+
+
+func _save() -> void:
+	var n := _name_edit.text.strip_edges()
+	if n == "":
+		n = "Custom"
+		_name_edit.text = n
+	if EvoDesigns.save_design(n, genome):
+		refresh_list()
+		design_saved.emit(n)
+
+
+func _ask_delete() -> void:
+	var n := _name_edit.text.strip_edges()
+	var dlg: AcceptDialog = ConfirmationDialog.new()   # (an AcceptDialog when there's nothing to delete)
+	if n == "" or not EvoDesigns.is_saved(n):
+		dlg.free()
+		dlg = AcceptDialog.new()
+		dlg.dialog_text = "No saved design named \"%s\"." % n
+	else:
+		dlg.dialog_text = "Delete the saved design \"%s\"? Its file is removed; this can't be undone." % n
+		dlg.confirmed.connect(func():
+			if EvoDesigns.delete_design(n):
+				refresh_list()
+				design_deleted.emit(n))
+	dlg.title = "Delete design"
+	add_child(dlg)
+	dlg.visibility_changed.connect(func(): if not dlg.visible: dlg.queue_free())
+	dlg.popup_centered()
+
+
+func _use() -> void:
+	var n := _name_edit.text.strip_edges()
+	if n == "":
+		n = "Custom"
+	if embedded:
+		use_design.emit(n, genome.duplicate())
+		_close()
+	else:
+		pending_name = n
+		pending_genome = genome.duplicate()
+		get_tree().change_scene_to_file("res://evo/scenes/evo_lab.tscn")
+
+
+func _close() -> void:
+	_bench_running = false
+	if embedded:
+		visible = false
+		closed.emit()
+	else:
+		get_tree().quit()
+
+
+# --- Gene groups and the editor -----------------------------------------------------------------
+
+func _build_groups() -> Control:
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size.x = 150
+	var box := VBoxContainer.new()
+	panel.add_child(box)
+	var head := Label.new()
+	head.text = "Genes"
+	head.modulate = EvoTheme.DIM
+	box.add_child(head)
+	var inside := []
+	for tab in MERGED:
+		inside.append_array(MERGED[tab].slice(1))
+	for group in EvoRegistry.GROUPS:
+		if group in inside:
+			continue                              # (shown on its merged tab)
+		var b := Button.new()
+		b.text = GROUP_NAMES.get(group, String(group).capitalize())
+		b.toggle_mode = true
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.pressed.connect(_show_group.bind(group))
+		box.add_child(b)
+		_group_btns[group] = b
+	box.add_child(HSeparator.new())
+	box.add_child(_kind)
+	_kind.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_kind.modulate = EvoTheme.DIM
+	return panel
+
+
+func _build_editor() -> Control:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	_editor.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_editor.add_theme_constant_override("separation", 6)
+	scroll.add_child(_editor)
+	return panel
+
+
+func _show_group(group: String) -> void:
+	_group = group
+	for gname in _group_btns:
+		_group_btns[gname].set_pressed_no_signal(gname == group)
+	for c in _editor.get_children():
+		c.queue_free()
+	_widgets.clear()
+	_previews.clear()
+	_comp_bar = null
+	var title := Label.new()
+	title.text = GROUP_NAMES.get(group, group)
+	title.add_theme_font_size_override("font_size", 17)
+	_editor.add_child(title)
+	var info := Label.new()
+	info.text = GROUP_INFO.get(group, "")
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info.modulate = EvoTheme.DIM
+	_editor.add_child(info)
+	_editor.add_child(HSeparator.new())
+	if group == "composition":
+		_comp_bar = CompBar.new()
+		_comp_bar.studio = self
+		_editor.add_child(_comp_bar)
+	var parts: Array = MERGED.get(group, [group])
+	for gp in parts:
+		if parts.size() > 1:                      # a merged tab: a small heading per part
+			var h := Label.new()
+			h.text = {"lifecycle": "Growth and stages", "reproduction": "Breeding", "aging": "Aging"}.get(gp, String(gp).capitalize())
+			h.add_theme_color_override("font_color", EvoTheme.ACCENT)
+			h.add_theme_font_size_override("font_size", 14)
+			_editor.add_child(h)
+		for d in EvoRegistry.genes_in(gp):
+			_gene_row(_editor, EvoRegistry.index_of(d["id"]))
+	if group == "behaviour":
+		for a in EvoBrainDefs.ACTIONS.size():
+			_editor.add_child(_action_card(a))
+	_sync_widgets()
+
+
+## One gene: name (gold when it differs from the default), slider + number, or a drop-down
+## (choices) or a switch (0 / 1); ↺ puts the default back.
+func _gene_row(box: Control, k: int, text := "") -> void:
+	var d: Dictionary = EvoRegistry.GENES[k]
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var l := Label.new()
+	l.text = text if text != "" else d["label"]
+	l.custom_minimum_size.x = 180
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.tooltip_text = "%s\nrange %s .. %s, default %s%s" % [d["label"], _num(k, d["min"]), _num(k, d["max"]),
+			_num(k, d["default"]), "" if d.get("mutable", true) else "\n(never mutates)"]
+	l.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(l)
+	var w := {"label": l}
+	if d.get("choices", "") != "":
+		var ob := OptionButton.new()
+		var list: Array = EvoBrainDefs.INPUTS if d["choices"] == "inputs" else EvoBrainDefs.CURVES
+		for item in list:
+			ob.add_item(item["label"])
+		ob.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ob.fit_to_longest_item = false             # (long choices: don't widen the page)
+		ob.clip_text = true
+		ob.custom_minimum_size.x = 120
+		ob.item_selected.connect(func(v): _set_gene(k, float(v)))
+		row.add_child(ob)
+		w["ctrl"] = ob
+	elif d.get("int", false) and d["min"] == 0 and d["max"] == 1:
+		var cb := CheckButton.new()
+		cb.toggled.connect(func(on): _set_gene(k, 1.0 if on else 0.0))
+		row.add_child(cb)
+		var gap := Control.new()
+		gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(gap)
+		w["ctrl"] = cb
+	else:
+		var s := HSlider.new()
+		s.min_value = d["min"]
+		s.max_value = d["max"]
+		s.step = 1.0 if d.get("int", false) else (d["max"] - d["min"]) / 400.0
+		if d.get("log", false):                   # 0.1 .. 40 m: small and big alike
+			s.exp_edit = true
+			s.step = 1.0 if d.get("int", false) else 0.01
+			if d.has("floor"):                    # (a log slider can't reach 0: from the floor,
+				s.min_value = d["floor"]          # all the way left = 0)
+				s.step = float(d["floor"]) * 0.1
+		s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var fl := float(d.get("floor", -1.0))
+		s.value_changed.connect(func(v): _set_gene(k, 0.0 if fl > 0.0 and v <= fl * 1.0001 else v))
+		row.add_child(s)
+		var sp := SpinBox.new()
+		sp.min_value = d["min"]
+		sp.max_value = d["max"]
+		sp.step = 1.0 if d.get("int", false) else (0.001 if d.has("floor") else 0.01)
+		sp.custom_minimum_size.x = 76
+		sp.value_changed.connect(func(v): _set_gene(k, v))
+		row.add_child(sp)
+		w["ctrl"] = s
+		w["spin"] = sp
+	var reset := Button.new()
+	reset.text = "↺"
+	reset.flat = true
+	reset.tooltip_text = "Back to the default (%s)" % _num(k, d["default"])
+	reset.pressed.connect(func(): _set_gene(k, float(d["default"]), true))
+	row.add_child(reset)
+	w["reset"] = reset
+	box.add_child(row)
+	_widgets[k] = w
+
+
+func _set_gene(k: int, v: float, sync := false) -> void:
+	if _setting:
+		return
+	genome[k] = v
+	if sync:
+		_sync_widgets()
+	else:
+		_sync_one(k)
+	for p in _previews:
+		p.queue_redraw()
+	if _comp_bar != null:
+		_comp_bar.queue_redraw()
+	_dirty = true
+
+
+func _sync_widgets() -> void:
+	for k in _widgets:
+		_sync_one(k)
+	for p in _previews:
+		p.queue_redraw()
+	if _comp_bar != null:
+		_comp_bar.queue_redraw()
+
+
+func _sync_one(k: int) -> void:
+	var w: Dictionary = _widgets.get(k, {})
+	if w.is_empty():
+		return
+	_setting = true
+	var v := genome[k]
+	var c: Control = w["ctrl"]
+	if c is OptionButton:
+		(c as OptionButton).select(int(v))
+	elif c is CheckButton:
+		(c as CheckButton).set_pressed_no_signal(v > 0.5)
+	elif c is HSlider:
+		(c as HSlider).set_value_no_signal(maxf(v, (c as HSlider).min_value))
+		(w["spin"] as SpinBox).set_value_no_signal(v)
+	var changed := absf(v - float(EvoRegistry.GENES[k]["default"])) > 1e-4
+	(w["label"] as Label).add_theme_color_override("font_color", EvoTheme.ACCENT if changed else Color(1, 1, 1, 0.85))
+	(w["reset"] as Button).disabled = not changed
+	_setting = false
+
+
+func _num(k: int, v) -> String:
+	return str(int(v)) if EvoRegistry.GENES[k].get("int", false) else str(snappedf(float(v), 0.001 if EvoRegistry.GENES[k].has("floor") else 0.01))
+
+
+## An action: its weight, and per consideration the input, its curve (drawn) and settings.
+func _action_card(a: int) -> Control:
+	var card := EvoTheme.card()
+	var box := VBoxContainer.new()
+	card.add_child(box)
+	var t := Label.new()
+	t.text = EvoBrainDefs.ACTIONS[a]["label"]
+	t.add_theme_color_override("font_color", EvoTheme.ACCENT)
+	box.add_child(t)
+	_gene_row(box, EvoRegistry.action_weight_index(a), "Weight (how much it wants this)")
+	for c in EvoBrainDefs.CONSIDERATIONS:
+		var base := EvoRegistry.consideration_index(a, c)
+		var h := HBoxContainer.new()
+		box.add_child(h)
+		var left := VBoxContainer.new()
+		left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(left)
+		_gene_row(left, base, "Input %d" % (c + 1))
+		_gene_row(left, base + 1, "    curve")
+		_gene_row(left, base + 2, "    middle")
+		_gene_row(left, base + 3, "    steepness")
+		_gene_row(left, base + 4, "    inverted")
+		var prev := CurvePreview.new()
+		prev.studio = self
+		prev.base = base
+		h.add_child(prev)
+		_previews.append(prev)
+	return card
+
+
+# --- Cost sheet --------------------------------------------------------------------------------
+
+func _build_sheet() -> Control:
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size.x = 420
+	var tabs := TabContainer.new()
+	_tabs = tabs
+	panel.add_child(tabs)
+	# Costs
+	var scroll := ScrollContainer.new()
+	scroll.name = "Costs"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(scroll)
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 8)
+	scroll.add_child(col)
+	col.add_child(_section("Its life at a glance (alone, from seed)", _glance_box))
+	# Energy: where it lives, its size, its light curve, its energy per second and its leaves:
+	# one card
+	var eb := VBoxContainer.new()
+	eb.add_theme_constant_override("separation", 3)
+	eb.add_child(_build_env())
+	var srow := HBoxContainer.new()
+	var sl := _text("Its size")
+	sl.custom_minimum_size.x = 150
+	sl.tooltip_text = "The numbers below at this size (share of its adult mass): from a seed to full size"
+	sl.mouse_filter = Control.MOUSE_FILTER_PASS
+	srow.add_child(sl)
+	_size_slider.min_value = 0.01
+	_size_slider.max_value = 1.0
+	_size_slider.step = 0.001
+	_size_slider.exp_edit = true
+	_size_slider.value = 1.0
+	_size_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_size_slider.tooltip_text = "Its size: share of its adult mass (right: adult). The bars below are at that size"
+	_size_slider.value_changed.connect(func(_v): _dirty = true)
+	srow.add_child(_size_slider)
+	eb.add_child(srow)
+	_size_label.add_theme_color_override("font_color", EvoTheme.DIM)
+	_size_label.add_theme_font_size_override("font_size", 12)
+	_size_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	eb.add_child(_size_label)
+	_resp_chart = ResponseChart.new()
+	_light_card = _resp_chart                     # (hidden: no leaves)
+	eb.add_child(_resp_chart)
+	eb.add_child(_energy_box)
+	eb.add_child(_light_box)
+	col.add_child(_section("Energy (per second, where it lives)", eb))
+	col.add_child(_section("Nutrients (elements)", _nutr_box))
+	col.add_child(_section("Computing cost", _comp_box))
+	_life_chart = LifeChart.new()
+	var lb := VBoxContainer.new()
+	lb.add_child(_life_chart)
+	lb.add_child(_life_box)
+	col.add_child(_section("Its life, alone (fresh soil, the light above)", lb))
+	# Warnings: a tab of their own (their text no longer moves the Costs page); its title
+	# says how many
+	var wscroll := ScrollContainer.new()
+	wscroll.name = "Warnings"
+	wscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(wscroll)
+	_warn_card = EvoTheme.card()
+	_warn_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_warn_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_warn_card.add_child(_warn_box)
+	wscroll.add_child(_warn_card)
+	# Test bench
+	var bench := _build_bench()
+	bench.name = "Test bench"
+	tabs.add_child(bench)
+	return panel
+
+
+func _section(title: String, content: Control) -> Control:
+	var card := EvoTheme.card()
+	var box := VBoxContainer.new()
+	card.add_child(box)
+	var t := Label.new()
+	t.text = title
+	t.add_theme_color_override("font_color", EvoTheme.ACCENT)
+	box.add_child(t)
+	box.add_child(content)
+	return card
+
+
+func _build_env() -> Control:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	for s in [_env_light, _env_moving, _env_eating]:
+		s.min_value = 0.0
+		s.max_value = 1.0
+		s.step = 0.01
+		s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		s.value_changed.connect(func(_v): _dirty = true)
+	_env_light.value = float(rules.light)
+	_env_moving.value = 0.5
+	_env_eating.value = 0.5
+	_env_food.item_selected.connect(func(_k): _dirty = true)
+	_env_food.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_env_food.fit_to_longest_item = false
+	_env_food.clip_text = true
+	_env_food.tooltip_text = "What it eats (animals): its food's make-up sets what a bite is worth"
+	grid.columns = 3
+	var rows := [["Light on its leaves", _env_light, "1 = full sun, 0.3 = under leaves"],
+			["Food", _env_food, ""], ["Time moving", _env_moving, "Animals: part of the time it moves"],
+			["Time eating", _env_eating, "Eaters: part of the time it's biting food"]]
+	for r in rows:
+		var l := Label.new()
+		l.text = r[0]
+		l.tooltip_text = r[2]
+		l.custom_minimum_size.x = 150
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		grid.add_child(l)
+		var c: Control = r[1]
+		grid.add_child(c)
+		var v := Label.new()
+		v.custom_minimum_size.x = 40
+		v.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		grid.add_child(v)
+		if c is HSlider:
+			var sl := c as HSlider
+			v.text = "%.2f" % sl.value
+			sl.value_changed.connect(func(x): v.text = "%.2f" % x)
+		_env_rows[c] = [l, c, v]
+	return grid
+
+
+func _env() -> Dictionary:
+	var food := PackedFloat32Array()
+	if _env_food.item_count > 0:
+		food = EvoDesigns.all().get(_env_food.get_item_text(_env_food.selected), PackedFloat32Array())
+	var plant := EvoCosts.is_plant(genome)
+	return {"light": _env_light.value, "food": food,
+			"moving": 0.0 if plant else _env_moving.value,
+			"eating": _env_eating.value if EvoCosts.gene(genome, "bite") > 0.05 else 0.0}
+
+
+func _update_costs() -> void:
+	var env := _env()
+	var en := EvoCosts.energy(genome, rules, env)
+	var nu := EvoCosts.nutrients(genome, rules)
+	var cp := EvoCosts.compute(genome)
+	var lf := EvoCosts.life(genome, rules, env, 0.25, 1500.0)
+	var warns := EvoCosts.warnings(genome, rules, env)
+	if int(lf["litters"]) == 0:                   # (from its life alone: what the checks above don't see)
+		warns.append("It never breeds in its life (%s): %s." % [String(lf["end"]),
+				"it never reaches full size, where its %s starts to fill" % ("seeds" if EvoCosts.is_plant(genome) else "litter")
+				if float(lf["t_full"]) < 0.0 else "its first litter isn't full before it dies"])
+	var plant := EvoCosts.is_plant(genome)
+	var photo := EvoCosts.gene(genome, "photo") > 0.05
+	var eats := EvoCosts.gene(genome, "bite") > 0.05
+	var what := "A plant" if plant else ("A flyer" if EvoCosts.gene(genome, "flight") > 0.05 else "An animal")
+	var lives := PackedStringArray()
+	if photo:
+		lives.append("light")
+	if eats:
+		lives.append("food")
+	var sh := EvoCosts.shape_at(genome, en["mass"], rules)
+	_kind.text = "%s, %.1f m high, %.1f m %s, %.2f mass as an adult. Lives on %s." % [what, sh.x, sh.y,
+			"crown" if photo else "wide", en["mass"], " and ".join(lives) if not lives.is_empty() else "nothing (!)"]
+	for c in _env_rows:                            # only what applies to it
+		var show := true
+		if c == _env_moving:
+			show = not plant
+		elif c == _env_eating or c == _env_food:
+			show = eats
+		elif c == _env_light:
+			show = photo
+		for x in _env_rows[c]:
+			x.visible = show
+
+	# Warnings
+	_clear(_warn_box)
+	if warns.is_empty():
+		_warn_box.add_child(_text("✓ No problem found: it can live and breed here.", EvoTheme.GOOD, 13, true))
+	else:
+		for wtxt in warns:
+			_warn_box.add_child(_text("⚠ " + wtxt, EvoTheme.BAD, 13, true))
+	_tabs.set_tab_title(_warn_card.get_parent().get_index(), ("⚠ Warnings (%d)" % warns.size()) if not warns.is_empty() else "Warnings ✓")
+
+	# Energy: in and out, bars to scale
+	_clear(_energy_box)
+	# at the size picked: its upkeep and income, and (from its life alone) what it puts
+	# into growth and seeds at that point
+	var M: float = en["mass"]
+	var m := maxf(M * _size_slider.value, minf(EvoCosts.gene(genome, "offspring_mass"), M))
+	var d := EvoCosts.energy_at(genome, m, rules, env)
+	var at := -1
+	var lm: PackedFloat32Array = lf["mass"]
+	for k in lm.size():
+		if lm[k] >= m * 0.999:
+			at = k
+			break
+	# growth: what its life alone puts into it at that size; seeds: once full size, their
+	# draw (EvoCosts.energy: the same formula as the engines)
+	var full := _size_slider.value >= 0.999
+	var grow_r := 0.0
+	if at >= 0 and not full:
+		grow_r = lf["grow_rate"][mini(at + 1, lf["grow_rate"].size() - 1)]
+	var seed_r: float = en["seed_draw"] if full and plant else 0.0
+	var shm := EvoCosts.shape_at(genome, m, rules)
+	_size_label.text = "Mass %.2f (%d%%) · %.1f m high, %.1f m wide · %s" % [m, roundi(100.0 * m / maxf(M, 1e-6)),
+			shm.x, shm.y, ("at %.0f s alone" % lf["t"][at]) if at >= 0 else "never reached alone"]
+	var top := maxf(maxf(d["in"], d["out"] + grow_r + seed_r), 1e-3)
+	_bar(_energy_box, "Light", d["light_in"], top, Color(1.0, 0.9, 0.35), true)
+	_bar(_energy_box, "Food", d["food_in"], top, Color(0.95, 0.55, 0.3), true)
+	# its leaves: everything they cost, one stacked bar (parts: the line under it)
+	var leaf_parts := [["upkeep", d["leaves"], Color(0.6, 0.75, 0.6)],
+			["growth", d["growth_upkeep"], Color(0.5, 0.85, 0.5)], ["life", d["life_upkeep"], Color(0.75, 0.65, 0.5)],
+			["light damage", d["damage"], Color(0.95, 0.45, 0.35)], ["shape", d["side"], Color(0.6, 0.5, 0.75)]]
+	var leaf_all := 0.0
+	for r in leaf_parts:
+		leaf_all += r[1]
+	if leaf_all > 1e-5:
+		var row := HBoxContainer.new()
+		row.tooltip_text = ("Everything its leaves cost: they fill its crown (top area x height). Their upkeep (rule photo_cost), " +
+				"its growth capacity (rule growth_upkeep x growth gene) and its long life (rule life_upkeep x lifespan / (lifespan + life_half)), per m³ of crown, always. " +
+				"All x its best light: shade leaves are thin and cheap. And light damage on the leaves that work " +
+				"(rule light_damage x L² / best light; light fades inside the crown, rule crown_density). " +
+				"And its shape: its crown's side branches (rule branch_support x width³ / total height^branch_height_exp), its crown's height (rule crown_height_cost x height²) and its stem (rule stem_cost x stem height^stem_cost_exp)")
+		var l := _text("Leaf costs")
+		l.custom_minimum_size.x = 150
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		row.add_child(l)
+		var sb := StackBar.new()
+		sb.top = top
+		for r in leaf_parts:
+			if r[1] > 1e-6:
+				sb.parts.append([r[1], r[2]])
+		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sb.mouse_filter = Control.MOUSE_FILTER_PASS
+		row.add_child(sb)
+		var n := _text("−%.2f" % leaf_all)
+		n.custom_minimum_size.x = 60
+		n.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(n)
+		_energy_box.add_child(row)
+		var lg := HFlowContainer.new()                # (its parts: colour and value; wraps)
+		lg.add_theme_constant_override("h_separation", 10)
+		for r in leaf_parts:
+			if r[1] <= 1e-6:
+				continue
+			var cell := HBoxContainer.new()
+			cell.add_theme_constant_override("separation", 4)
+			var dot := ColorRect.new()
+			dot.color = r[2]
+			dot.custom_minimum_size = Vector2(8, 8)
+			dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			cell.add_child(dot)
+			cell.add_child(_text("%s %.2f" % [r[0], r[1]], EvoTheme.DIM, 11))
+			lg.add_child(cell)
+		_energy_box.add_child(lg)
+	_bar(_energy_box, "Body upkeep", d["body"], top, Color(0.7, 0.7, 0.75), false)
+	_bar(_energy_box, "Defence", d["defence"], top, Color(0.6, 0.6, 0.9), false)
+	_bar(_energy_box, "Moving / flying", d["motion"], top, Color(0.9, 0.6, 0.8), false)
+	var net: float = d["net"]
+	if at >= 0 or full:
+		_bar(_energy_box, "Building its body", grow_r, top, Color(0.45, 0.9, 0.45), false)
+		_bar(_energy_box, "Seeds" if plant else "Litter", seed_r, top, Color(1.0, 0.8, 0.3), false)
+	# one line: net (in − upkeep), and what's left for its store after growth and seeds
+	var kept := net - grow_r - seed_r
+	var nl := HBoxContainer.new()
+	nl.add_theme_constant_override("separation", 14)
+	nl.add_child(_text("Net %+.2f / s" % net, EvoTheme.GOOD if net >= 0.0 else EvoTheme.BAD, 14))
+	var kl := _text("into its store %+.2f / s%s" % [kept, "  (it starves)" if kept < 0.0 and full else ""],
+			EvoTheme.BAD if kept < 0.0 and full else EvoTheme.DIM, 13)
+	kl.tooltip_text = ("Net: what it gains minus its upkeep. Into its store: what's left after building its body (at this size, " +
+			"in its life alone) and its seeds (only once full size; a plant: from its spare energy, once its store is past seed_keep). " +
+			"Below 0: drawn from its store")
+	kl.mouse_filter = Control.MOUSE_FILTER_PASS
+	nl.add_child(kl)
+	_energy_box.add_child(nl)
+	# as an adult, one line (the long version: its tooltip)
+	var lt: String = ("%.1f s" % en["litter_time"]) if en["litter_time"] >= 0.0 else "never"
+	var al := _text("Adult: holds %.1f · litter of %d, %.1f energy, fills in %s (%.2f / s) · lands up to %.1f m" % [
+			en["cap"], en["litter"], en.get("litter_cost", 0.0), lt, en["seed_draw"], en["spread"]], EvoTheme.DIM, 12, true)
+	if plant:
+		al.tooltip_text = ("Holds up to %.1f energy. One breeding: %d offspring, %.1f energy; they land up to %.1f m from its centre (its crown's radius + rule seed_reach / seed size). " +
+				"Growth until full size; then its seeds are paid from its spare energy: in full sun it nets %.2f / s, all of it into seeds once its store is past seed_keep " +
+				"(at most growth x grow_rate x its mass of seed per s). A litter costs %.1f (its mass + their energy), so one every %s. Seeds never put it in debt; " +
+				"in shade it makes fewer.") % [en["cap"], en["litter"], en["breed_energy"], en["spread"], en["seed_draw"], en.get("litter_cost", 0.0), lt]
+	else:
+		al.tooltip_text = ("Holds up to %.1f energy. One breeding: %d offspring, %.1f energy. Growth until full size; then its litter fills, all in parallel, at its growth rate: a litter costs %.1f " +
+				"(its mass + their energy) and takes %s, so it draws %.2f / s, paid even from its store (it starves if it can't). " +
+				"Full: it breeds.") % [en["cap"], en["litter"], en["breed_energy"], en.get("litter_cost", 0.0), lt, en["seed_draw"]]
+	al.mouse_filter = Control.MOUSE_FILTER_PASS
+	_energy_box.add_child(al)
+
+	# Its leaves (an adult): the light curve, its numbers, its shape
+	_light_card.visible = photo
+	_light_box.visible = photo
+	_clear(_light_box)
+	if photo:
+		var lr := EvoCosts.light_response(genome, rules, env)
+		_resp_chart.data = lr
+		_resp_chart.light = _env_light.value
+		_resp_chart.tooltip_text = ("An adult's leaves: energy they make (less their light damage) by light. Best light %.2f: their capacity, " +
+				"they make at most photo_rate x it, half of it at light %.2f; sun leaves make more but cost more to keep, shade leaves are " +
+				"cheap. Too much light for them burns (rule light_damage): the curve falls again in strong light") % [lr["opt"], lr["opt"]]
+		_resp_chart.queue_redraw()
+		var comp: float = lr["comp"]
+		var g2 := GridContainer.new()
+		g2.columns = 4
+		g2.add_theme_constant_override("h_separation", 10)
+		g2.add_theme_constant_override("v_separation", 0)
+		for r in [["Best light", "%.2f" % lr["opt"], "Its light_opt gene: where its leaves work best"],
+				["Makes at best", "%.2f / s" % lr["pmax"], "Most energy an adult's leaves make (at light %.2f)" % lr["best"]],
+				["Breaks even", ("light %.2f" % comp) if comp >= 0.0 else "never", "Light where an adult makes all it burns; below it, it starves"],
+				["In full sun", "%.2f / s" % lr["full"], "Energy an adult's leaves make at light 1"],
+				["Half its best", "light %.2f" % lr["half"], "Lowest light at which it makes half its best (low: shade leaves)"],
+				["In the dark", "−%.2f / s" % lr["rd"], "What an adult burns with no light"]]:
+			var a := _text(r[0], EvoTheme.DIM, 12)
+			a.tooltip_text = r[2]
+			a.mouse_filter = Control.MOUSE_FILTER_PASS
+			g2.add_child(a)
+			g2.add_child(_text(r[1], EvoTheme.BAD if r[0] == "Breaks even" and comp < 0.0 else Color.WHITE, 12))
+		_light_box.add_child(g2)
+		var bd := EvoCosts.body_at(genome, en["mass"], rules)
+		var shape := _text("Adult: %.1f m high (layer %d / %d) · crown %.1f m wide, %.1f m² of leaves · %s" % [
+				EvoCosts.shape_at(genome, en["mass"], rules).x, EvoLight.layer_of(EvoCosts.shape_at(genome, en["mass"], rules).x) + 1,
+				EvoLight.B, 2.0 * bd.z, EvoLight.leaf_area(bd.z),
+				("stem %.2f m wide, %.1f m high" % [bd.x, bd.y]) if bd.y > 0.0 else "no stem"], EvoTheme.DIM, 12, true)
+		shape.tooltip_text = ("Crowns above it shade it, it shades those below (layers by height). Leaf area = its crown seen from above " +
+				"(π width² / 4): what makes and costs energy. Crowns may overlap: the lower one gets no light there. A stem lifts " +
+				"its crown; its width follows: stem_thickness x the plant's total height (stem + crown)^1.5 (to hold it up) + stem_per_width x its crown's width (to carry it)")
+		shape.mouse_filter = Control.MOUSE_FILTER_PASS
+		_light_box.add_child(shape)
+
+	# Nutrients: a row per element
+	_clear(_nutr_box)
+	var grid := GridContainer.new()
+	grid.columns = 5
+	grid.add_theme_constant_override("h_separation", 14)
+	var heads := [["", ""], ["adult", "In the adult body"], ["offspring", "In each offspring"],
+			["breeding", "Given away per breeding (the whole litter)"],
+			["soil m²", "Fresh soil (m²) holding what the adult body needs (gold: the most)"]]
+	for h in heads:
+		var hl := _text(h[0], EvoTheme.DIM)
+		hl.tooltip_text = h[1]
+		hl.mouse_filter = Control.MOUSE_FILTER_PASS
+		grid.add_child(hl)
+	for e in EvoRegistry.ELEMENTS:
+		var name_l := _text("● " + EvoRegistry.ELEMENT_NAMES[e], EvoRegistry.ELEMENT_COLORS[e])
+		grid.add_child(name_l)
+		var short: bool = nu["adult"][e] > nu["cell_holds"] and EvoCosts.gene(genome, "uptake") > 0.0 and not eats
+		grid.add_child(_text("%.2f" % nu["adult"][e], EvoTheme.BAD if short else Color.WHITE))
+		grid.add_child(_text("%.3f" % nu["offspring"][e]))
+		grid.add_child(_text("%.3f" % nu["breeding"][e]))
+		grid.add_child(_text("%.1f" % nu["soil_m2"][e], EvoTheme.ACCENT if e == nu["limiting"] else Color.WHITE))
+	_nutr_box.add_child(grid)
+	var src := "its roots (up to %.2f / s; they reach one 4 x 4 m soil cell, %.1f of each element when fresh)" % [
+			nu["uptake_per_s"], nu["cell_holds"]]
+	if eats and EvoCosts.gene(genome, "uptake") <= 0.0:
+		src = "its food (what it bites builds its body)"
+	elif eats:
+		src += " and its food"
+	_nutr_box.add_child(_text("Taken from %s. Scarcest for it: %s." % [src, EvoRegistry.ELEMENT_NAMES[nu["limiting"]]], EvoTheme.DIM, 13, true))
+
+	# Compute
+	_clear(_comp_box)
+	var grass_cp: float = EvoCosts.compute(EvoGenome.make())["total"]
+	var tot: float = cp["total"]
+	_comp_box.add_child(_text("%.0f µs per simulated second  (x%.0f a plant)" % [tot, tot / maxf(grass_cp, 1e-6)],
+			EvoTheme.GOOD if plant else (EvoTheme.ACCENT if tot < 800.0 else EvoTheme.BAD), 15))
+	if plant:
+		_bar(_comp_box, "Body (every 8 steps)", cp["body"], tot, Color(0.55, 0.85, 0.5), false)
+	else:
+		_bar(_comp_box, "Moving, eating (every step)", cp["moving"], tot, Color(0.9, 0.6, 0.8), false)
+		_bar(_comp_box, "Thinking (%.0f / s)" % cp["think_per_s"], cp["thinking"], tot, Color(0.6, 0.75, 1.0), false)
+		_bar(_comp_box, "Senses (~%.0f neighbours)" % cp["scan"], cp["senses"], tot, Color(0.5, 0.9, 0.9), false)
+	var per_frame := int(16000.0 / maxf(tot / EvoCosts.STEPS_PER_S, 1e-6))
+	_comp_box.add_child(_text("GDScript engine: about %d of them fill a 16 ms frame at normal speed. The GPU engine is far cheaper (its cost is mostly the agent count). Animals: think less often or sense less far to save." % per_frame, EvoTheme.DIM, 13, true))
+
+	_update_glance(lf, plant)
+
+	# Life
+	_life_chart.data = lf
+	_life_chart.queue_redraw()
+	_clear(_life_box)
+	var adult: float = lf["adult_at"]
+	var first: float = lf["first_breed"]
+	_life_box.add_child(_text("Adult stage at %s · first breeds at %s · %d offspring in its life · %s." % [
+			("%.0f s" % adult) if adult >= 0.0 else "never", ("%.0f s" % first) if first >= 0.0 else "never",
+			lf["offspring"], lf["end"]], EvoTheme.GOOD if lf["offspring"] > 1 else EvoTheme.BAD, 13, true))
+	_life_box.add_child(_text("Green: mass · yellow: energy · ticks: births. Alone, nothing eats it, its food never runs out: the test bench shows the real thing.", EvoTheme.DIM, 13, true))
+
+
+## Its life at a glance: one bar for its life (milestones and litters as lines), and where
+## its energy goes over its whole life (upkeep: its detail folds open).
+var _upkeep_open := false
+
+func _update_glance(lf: Dictionary, plant: bool) -> void:
+	_clear(_glance_box)
+	var span: float = lf["span"]
+	var b: Dictionary = lf["budget"]
+	var first: float = lf["first_breed"]
+	_glance_box.add_child(_head_text(("Its life: %.0f s, then old age" % span) if lf["dies_old"]
+			else "Its first %.0f s (it doesn't age)" % span))
+	var tl := TimelineBar.new()
+	tl.span = span
+	tl.t_half = lf["t_half"]
+	tl.t_full = lf["t_full"]
+	tl.first = first
+	tl.breeds = lf["breed_t"]
+	var early: bool = float(lf["lived"]) < span - 1.0
+	tl.lived = float(lf["lived"]) if early else -1.0
+	tl.tooltip_text = ("The bar: its lifespan, filled for as long as it lives (empty after: it died early). Red until its first seeds, blue after. Lines: white thin, half size; " +
+			"white, full size; gold, each litter released (thick: the first).")
+	_glance_box.add_child(tl)
+	var marks := PackedStringArray()
+	for m in [["half size", lf["t_half"]], ["full size", lf["t_full"]], ["first seeds" if plant else "first breeding", first]]:
+		marks.append("%s %s" % [m[0], ("%.0f s" % m[1]) if m[1] >= 0.0 else "never"])
+	if early:
+		marks.append(String(lf["end"]))
+	_glance_box.add_child(_text(" · ".join(marks), EvoTheme.BAD if early else EvoTheme.DIM, 12, true))
+	var lit: int = lf["litters"]
+	var adult_time: float = span - first if first >= 0.0 else 0.0
+	_glance_box.add_child(_text(("%d litters, %d offspring%s; %.1f offspring per 100 s once breeding." % [lit, lf["offspring"],
+			(", one every %s s" % (("%.0f" if lf["every"] >= 10.0 else "%.1f") % lf["every"])) if lf["every"] > 0.0 else "",
+			100.0 * lf["offspring"] / maxf(adult_time, 1e-6)])
+			if lit > 0 else "It never breeds in its life (" + String(lf["end"]) + ").",
+			EvoTheme.GOOD if lit > 0 else EvoTheme.BAD, 13, true))
+	# Energy over its life: what came in, where it went (one scale). Starved: the totals go
+	# on in debt to the end of its lifespan (life(in_debt)); the debt: red
+	# Energy of its plan (theoretical): it grows at its full growth gene to full size, its seeds
+	# fill at their full rate, to the end of its lifespan, nothing limiting it (in debt if it
+	# must): Out, what that plan costs; In, what its leaves make on it
+	var real_debt: float = lf.get("debt", 0.0)
+	var ld := EvoCosts.life(genome, rules, _env(), 0.25, 1500.0, true, true)
+	b = ld["budget"]
+	var gained: float = b.gained + float(ld["start_energy"])
+	var debt: float = ld.get("debt", 0.0)
+	var outs := [["Upkeep", b.upkeep, Color(0.7, 0.7, 0.75), "The price of being alive, summed over its life (small while young). Per second: the Energy section. Click: its detail"],
+			["Body", b.growth, Color(0.45, 0.9, 0.45), "Building its body: grow_cost per unit of mass"],
+			["Seeds" if plant else "Litter", b.seeds, Color(1.0, 0.8, 0.3), "Its litters: offspring mass built and the energy each carries (grow_cost + child_energy per unit)"],
+			["Wasted", b.lost, Color(0.85, 0.5, 0.25), "Made while its store was full (it holds at most energy cap x its mass): lost. Big: it could afford more growth, more seeds or cheaper leaves"],
+			["Unspent", ld["left"], Color(0.45, 0.45, 0.5), "Still in its store when it dies (or the run ends)"]]
+	var need := 0.0
+	for r in outs:
+		need += r[1]
+	var short := debt                             # (what it owes at the end of its lifespan)
+	if maxf(gained, need) <= 1e-6:
+		return
+	var eh := _head_text("Its plan's energy (full growth, full seeds, whole lifespan): in %.0f, out %.0f" % [gained, need])
+	eh.tooltip_text = ("Theoretical: it grows at its full growth gene to full size, then its seeds fill at their full rate, to the end " +
+			"of its lifespan, with no energy, soil or food limit (in debt if it must). Out: what that plan costs. In: what its leaves " +
+			"make along it. Short (red): the plan costs more than it makes. (Its real life, above: it may be slower, stunted or starve.)")
+	eh.mouse_filter = Control.MOUSE_FILTER_PASS
+	_glance_box.add_child(eh)
+	# its debt: one line, always there (the layout doesn't move when it starts to starve)
+	var short_now: bool = float(ld["max_debt"]) > 1e-3
+	var dl := _text(("Short: %s at most, %s at the end" % [_amount(ld["max_debt"]), _amount(debt)]) if short_now
+			else "Short: never, its leaves pay for its plan", EvoTheme.BAD if short_now else EvoTheme.DIM, 12)
+	dl.clip_text = true
+	dl.tooltip_text = ("Its plan in debt: how deep it went (at most) and what it still owes at the end of its lifespan. " +
+			"It grows smoothly with how far its design is from paying for its plan")
+	dl.mouse_filter = Control.MOUSE_FILTER_PASS
+	_glance_box.add_child(dl)
+	var top := maxf(gained, need)
+	var inb := StackBar.new()
+	inb.top = top
+	inb.parts = [[gained, Color(1.0, 0.92, 0.35)]]
+	if short > 0.5:
+		inb.parts.append([short, EvoTheme.BAD, true])        # (hatched: owed)
+	inb.tooltip_text = ("In: all it would gain on its plan (%s) and the energy its seed came with. " % ("light" if plant else "light and food")
+			+ ("Red, hatched: what its plan costs beyond what its leaves make on it (%.0f)" % short if short > 0.5 else "Its leaves pay for its plan"))
+	_glance_box.add_child(_labeled("In", inb, "%.0f" % gained))
+	var outb := StackBar.new()
+	outb.top = top
+	for r in outs:
+		if r[1] > 1e-6:
+			outb.parts.append([r[1], r[2]])
+	outb.tooltip_text = "Out: where it went (colours below)"
+	_glance_box.add_child(_labeled("Out", outb, "%.0f" % need, EvoTheme.BAD if short > 0.5 else Color.WHITE))
+	# legend: two columns, colour, name, value (share of out)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 14)
+	for r in outs:
+		var v: float = r[1]
+		if v <= 1e-6:
+			continue
+		var cell := HBoxContainer.new()
+		cell.add_theme_constant_override("separation", 5)
+		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cell.tooltip_text = r[3]
+		var dot := ColorRect.new()
+		dot.color = r[2]
+		dot.custom_minimum_size = Vector2(10, 10)
+		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		dot.mouse_filter = Control.MOUSE_FILTER_PASS
+		cell.add_child(dot)
+		var txt := "%s %.0f (%d%%)" % [r[0], v, roundi(100.0 * v / need)]
+		if r[0] == "Upkeep":
+			var arrow := Button.new()
+			arrow.flat = true
+			arrow.text = ("▾ " if _upkeep_open else "▸ ") + txt
+			arrow.tooltip_text = r[3]
+			arrow.add_theme_font_size_override("font_size", 12)
+			arrow.pressed.connect(func():
+				_upkeep_open = not _upkeep_open
+				_update_glance(lf, plant))
+			cell.add_child(arrow)
+		else:
+			var l := _text(txt, EvoTheme.BAD if r[2] == EvoTheme.BAD else Color.WHITE, 12)
+			l.mouse_filter = Control.MOUSE_FILTER_PASS
+			cell.add_child(l)
+		grid.add_child(cell)
+	_glance_box.add_child(grid)
+	if _upkeep_open:                              # its upkeep, part by part (after it starved: added in)
+		for r in [["leaves", "up_leaves", "Its leaves' upkeep and light damage (rules photo_cost, light_damage)"],
+				["body", "up_body", "Its body's upkeep (rule upkeep_base; a plant pays none)"],
+				["growth upkeep", "up_growth", "Its growth capacity, always (rule growth_upkeep x growth gene x leaf area x best light)"],
+				["life upkeep", "up_life", "A long life, always (rule life_upkeep x lifespan / (lifespan + life_half) x leaf volume x best light)"],
+				["shape", "up_shape", "Its crown's branches, its crown's height and its stem (rules branch_support x width³ / total height^branch_height_exp, crown_height_cost x height², stem_cost x stem height^stem_cost_exp)"],
+				["defence, moving", "up_other", "Defence, moving and flying"]]:
+			var v: float = b[r[1]]
+			if v > 1e-6:
+				_pbar(_glance_box, "    " + r[0], v / need, "%.0f  (%d%%)" % [v, roundi(100.0 * v / need)], Color(0.6, 0.6, 0.65), r[2])
+	# its store over its life: red where it's empty (it starves at zero)
+	var sl := StoreLine.new()
+	sl.span = span
+	sl.t = lf["t"]
+	sl.e = lf["energy"]
+	sl.cap = float(lf["adult_mass"]) * float(rules.energy_cap)
+	sl.died = float(lf["lived"]) if early else -1.0
+	sl.debt = real_debt
+	sl.tooltip_text = ("Its energy store over its lifespan (top: its highest). Red: its fall to empty; a red cross: it starved there"
+			+ (" (%.1f short)" % real_debt if real_debt > 0.0 else ""))
+	_glance_box.add_child(_labeled("Store", sl))
+
+
+## A row: a short label, then the control.
+func _labeled(label: String, c: Control, value := "", vcolor := Color.WHITE) -> Control:
+	var row := HBoxContainer.new()
+	var l := _text(label, EvoTheme.DIM, 12)
+	l.custom_minimum_size.x = 44
+	row.add_child(l)
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(c)
+	if value != "":                               # (its number, on the right)
+		var n := _text(value, vcolor, 12)
+		n.custom_minimum_size.x = 52
+		n.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(n)
+	return row
+
+
+static func _amount(v: float) -> String:
+	return ("%.0f" if v >= 10.0 else ("%.1f" if v >= 0.1 else "%.2f")) % v
+
+
+func _head_text(t: String) -> Label:
+	var l := _text(t, EvoTheme.ACCENT, 12)
+	return l
+
+
+## A progress bar: label, a 0..1 bar, its text on the right; tip on hover.
+func _pbar(box: Control, label: String, frac: float, value: String, color: Color, tip := "", head: Control = null) -> void:
+	var row := HBoxContainer.new()
+	row.tooltip_text = tip
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
+	var l: Control = head if head != null else _text(label, EvoTheme.DIM if label.begins_with("  ") else Color.WHITE)
+	l.custom_minimum_size.x = 150
+	l.mouse_filter = Control.MOUSE_FILTER_PASS if head == null else Control.MOUSE_FILTER_STOP
+	row.add_child(l)
+	var b := Bar.new()
+	b.frac = clampf(frac, 0.0, 1.0)
+	b.color = color
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(b)
+	var n := _text(value)
+	n.custom_minimum_size.x = 100
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(n)
+	box.add_child(row)
+
+
+func _bar(box: Control, label: String, v: float, top: float, color: Color, gain: bool, tip := "") -> void:
+	if v <= 1e-5:
+		return
+	var row := HBoxContainer.new()
+	row.tooltip_text = tip
+	var l := _text(label)
+	l.custom_minimum_size.x = 150
+	row.add_child(l)
+	var b := Bar.new()
+	b.frac = clampf(v / maxf(top, 1e-6), 0.0, 1.0)
+	b.color = color
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(b)
+	var n := _text(("+%.2f" if gain else "−%.2f") % v)
+	n.custom_minimum_size.x = 60
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(n)
+	box.add_child(row)
+
+
+func _text(t: String, color := Color.WHITE, font := 13, wrap := false) -> Label:
+	var l := Label.new()
+	l.text = t
+	if wrap:
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_font_size_override("font_size", font)
+	return l
+
+
+func _clear(box: Control) -> void:
+	for c in box.get_children():
+		box.remove_child(c)
+		c.queue_free()
+
+
+func _btn(text: String, tip: String, f: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.tooltip_text = tip
+	b.pressed.connect(f)
+	return b
+
+
+# --- Test bench ------------------------------------------------------------------------------
+# A small world of its own (40 x 40 m, GDScript engine): copies of the design, and some food
+# if it eats. Restart takes the design as it is now.
+
+func _build_bench() -> Control:
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	var vpc := SubViewportContainer.new()
+	vpc.stretch = true
+	vpc.custom_minimum_size = Vector2(0, 240)
+	vpc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(vpc)
+	var vp := SubViewport.new()
+	vp.own_world_3d = true
+	vpc.add_child(vp)
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color(0.08, 0.1, 0.12)
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.6, 0.6, 0.65)
+	env.environment = e
+	vp.add_child(env)
+	var sun := DirectionalLight3D.new()
+	sun.rotation = Vector3(-0.9, 0.6, 0.0)
+	vp.add_child(sun)
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = BENCH_SIZE
+	var gm := StandardMaterial3D.new()
+	gm.albedo_color = Color(0.22, 0.17, 0.12)
+	plane.material = gm
+	ground.mesh = plane
+	ground.position = Vector3(BENCH_SIZE.x * 0.5, 0, BENCH_SIZE.y * 0.5)
+	vp.add_child(ground)
+	var cam := Camera3D.new()
+	cam.position = Vector3(BENCH_SIZE.x * 0.5, 24, BENCH_SIZE.y * 0.5 + 21)
+	vp.add_child(cam)
+	cam.look_at_from_position(cam.position, Vector3(BENCH_SIZE.x * 0.5, 0, BENCH_SIZE.y * 0.5 + 2))
+	vp.add_child(_bench_view)
+
+	var row := HBoxContainer.new()
+	col.add_child(row)
+	_bench_run_btn.text = "▶ Run"
+	_bench_run_btn.pressed.connect(func():
+		_bench_running = not _bench_running
+		_bench_run_btn.text = "⏸ Pause" if _bench_running else "▶ Run")
+	row.add_child(_bench_run_btn)
+	row.add_child(_btn("↻ Restart", "Start again with the design as it is now", _bench_reset))
+	var speed := OptionButton.new()
+	for sp in [1, 4, 16, 64]:
+		speed.add_item("x%d" % sp)
+	speed.item_selected.connect(func(k): _bench_speed = [1, 4, 16, 64][k])
+	speed.tooltip_text = "Steps per frame"
+	row.add_child(speed)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	col.add_child(grid)
+	grid.add_child(_text("Copies"))
+	_bench_copies.min_value = 1
+	_bench_copies.max_value = 500
+	_bench_copies.value = 20
+	grid.add_child(_bench_copies)
+	grid.add_child(_text("Food"))
+	_bench_food.tooltip_text = "Placed with it (e.g. plants for an eater)"
+	_bench_food.fit_to_longest_item = false
+	_bench_food.clip_text = true
+	_bench_food.custom_minimum_size.x = 150
+	_bench_food.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_child(_bench_food)
+	grid.add_child(_text("Food count"))
+	_bench_food_n.min_value = 0
+	_bench_food_n.max_value = 3000
+	_bench_food_n.value = 300
+	grid.add_child(_bench_food_n)
+	_bench_chart = BenchChart.new()
+	col.add_child(_bench_chart)
+	_bench_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bench_info.custom_minimum_size.y = 60
+	col.add_child(_bench_info)
+	return col
+
+
+func _bench_reset() -> void:
+	_bench = EvoWorld.new(randi() % 100000, BENCH_SIZE)
+	_bench.set_rules(rules)                       # (the shown world's rules)
+	var c := BENCH_SIZE * 0.5
+	var at := Vector3(c.x, 0, c.y)
+	var food_name := _bench_food.get_item_text(_bench_food.selected) if _bench_food.item_count > 0 else "(none)"
+	var all := EvoDesigns.all()
+	if all.has(food_name) and _bench_food_n.value > 0:
+		_bench.place(all[food_name], at, int(_bench_food_n.value), 18.0, 2)
+	_bench.place(genome, at, int(_bench_copies.value), 8.0, 1)
+	_bench_view.world = _bench
+	_bench_us = 0.0
+	if _bench_chart != null:
+		_bench_chart.clear()
+	_bench_update_info()
+
+
+func _bench_update_info() -> void:
+	var p := _bench.pop
+	var mine := 0
+	var food := 0
+	var e_frac := 0.0
+	var size := 0.0
+	var cap := float(_bench.rules.energy_cap)
+	for i in p.count:
+		if p.state[i] != EvoPopulation.ALIVE:
+			continue
+		if p.lineage[i] == 1:
+			mine += 1
+			e_frac += p.energy[i] / maxf(p.biomass[i] * cap, 1e-6)
+			size += p.size[i]
+		else:
+			food += 1
+	var dead := PackedStringArray()
+	for cause in _bench.deaths:
+		dead.append("%s %d" % [cause, _bench.deaths[cause]])
+	_bench_info.text = "time %.0f s · design alive %d (mean size %.2f m, energy %.0f%% full) · food alive %d\nbirths %d · deaths: %s\nmeasured %.1f µs per agent per step (all agents, GDScript)" % [
+			_bench.time, mine, size / maxi(mine, 1), 100.0 * e_frac / maxi(mine, 1), food, _bench.births,
+			", ".join(dead) if not dead.is_empty() else "none", _bench_us]
+	if _bench_running:
+		_bench_chart.add(_bench.time, mine, food)
+
+
+# --- Small drawings ---------------------------------------------------------------------------
+
+## Its life as one bar: filled to its lifespan, red before its first seeds and blue after;
+## lines: half size, full size, every litter (the first thick).
+class TimelineBar extends Control:
+	var span := 1.0
+	var t_half := -1.0
+	var t_full := -1.0
+	var first := -1.0
+	var lived := -1.0                             # when it died (before its lifespan: starved)
+	var breeds := PackedFloat32Array()
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(200, 26)
+		mouse_filter = Control.MOUSE_FILTER_PASS
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		var xe := w * clampf(lived / span, 0.0, 1.0) if lived >= 0.0 else w   # (its life: filled)
+		draw_rect(Rect2(0, 4, w, h - 8), Color(1, 1, 1, 0.06))
+		var x0 := minf(w * clampf(first / span, 0.0, 1.0), xe) if first >= 0.0 else xe
+		draw_rect(Rect2(0, 4, x0, h - 8), Color(0.85, 0.3, 0.3, 0.85))
+		if x0 < xe:
+			draw_rect(Rect2(x0, 4, xe - x0, h - 8), Color(0.35, 0.6, 1.0, 0.85))
+		var last := -INF                          # (many litters: at most one line per 6 px)
+		for k in breeds.size():
+			var x := w * clampf(breeds[k] / span, 0.0, 1.0)
+			if x - last < 6.0:
+				continue
+			last = x
+			draw_line(Vector2(x, 4), Vector2(x, h - 4), Color(1.0, 0.82, 0.3, 0.6), 1.0)
+		if first >= 0.0:
+			draw_line(Vector2(x0, 0), Vector2(x0, h), Color(1.0, 0.82, 0.3), 3.0)
+		if t_half >= 0.0:
+			var x := w * clampf(t_half / span, 0.0, 1.0)
+			draw_line(Vector2(x, 0), Vector2(x, h), Color(1, 1, 1, 0.8), 1.0)
+		if t_full >= 0.0:
+			var x := w * clampf(t_full / span, 0.0, 1.0)
+			draw_line(Vector2(x, 0), Vector2(x, h), Color.WHITE, 2.0)
+
+
+## Segments side by side on one scale: parts = [[value, colour, hatched?]...], top = the full width.
+class StackBar extends Control:
+	var parts: Array = []
+	var top := 1.0
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(60, 18)
+
+	func _draw() -> void:
+		var h := size.y - 4
+		draw_rect(Rect2(0, 2, size.x, h), Color(1, 1, 1, 0.05))
+		var x := 0.0
+		for p in parts:
+			var w := size.x * float(p[0]) / maxf(top, 1e-6)
+			var c: Color = p[1]
+			if p.size() > 2 and p[2]:             # hatched: owed, not paid
+				draw_rect(Rect2(x, 2, w, h), Color(c, 0.25))
+				var k := -h
+				while k < w:
+					var x0 := maxf(k, 0.0)
+					var x1 := minf(k + h, w)
+					if x1 > x0:
+						draw_line(Vector2(x + x0, 2 + h - (x0 - k)), Vector2(x + x1, 2 + h - (x1 - k)), c, 1.5)
+					k += 6.0
+				draw_rect(Rect2(x, 2, w, h), c, false, 1.0)
+			else:
+				draw_rect(Rect2(x, 2, w, h), c)
+			x += w
+			if x < size.x - 0.5:
+				draw_line(Vector2(x, 2), Vector2(x, 2 + h), Color(0, 0, 0, 0.5), 1.0)
+
+
+## Its energy store over its lifespan (0 at the bottom, cap at the top): red where empty.
+class StoreLine extends Control:
+	var span := 1.0
+	var t := PackedFloat32Array()
+	var e := PackedFloat32Array()
+	var cap := 1.0
+	var died := -1.0
+	var debt := 0.0
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(60, 34)
+
+	func _draw() -> void:
+		var h := size.y - 4
+		draw_rect(Rect2(0, 2, size.x, h), Color(1, 1, 1, 0.05))
+		var top := 0.0                            # (top: its highest store)
+		for v in e:
+			top = maxf(top, v)
+		if top <= 1e-6:
+			top = cap
+		var pt := func(k: int) -> Vector2:
+			return Vector2(size.x * clampf(t[k] / maxf(span, 1e-6), 0.0, 1.0), 2 + h - h * clampf(e[k] / maxf(top, 1e-6), 0.0, 1.0))
+		# red: its last fall to empty before it starved (a young plant at 0 that spends all on
+		# growth is fine: blue)
+		var fall := t.size()
+		if died >= 0.0:
+			fall = 0
+			var hi := 0.0
+			for k in t.size():
+				hi = maxf(hi, e[k])
+			for k in range(t.size() - 1, -1, -1):
+				if e[k] >= hi * 0.5 or e[k] > top * 0.05:
+					fall = k
+					break
+		for k in t.size() - 1:
+			var a: Vector2 = pt.call(k)
+			var b: Vector2 = pt.call(k + 1)
+			var red := k >= fall
+			draw_line(a, b, EvoTheme.BAD if red else Color(0.5, 0.8, 1.0), 2.0 if red else 1.5, true)
+		if died >= 0.0:                           # starved: a red cross, then nothing
+			var x := size.x * clampf(died / maxf(span, 1e-6), 0.0, 1.0)
+			draw_rect(Rect2(x, 2, size.x - x, h), Color(EvoTheme.BAD, 0.12))
+			var y := 2 + h - 4.0
+			draw_line(Vector2(x - 4, y - 4), Vector2(x + 4, y + 4), EvoTheme.BAD, 2.0)
+			draw_line(Vector2(x - 4, y + 4), Vector2(x + 4, y - 4), EvoTheme.BAD, 2.0)
+
+
+class Bar extends Control:
+	var frac := 0.0
+	var color := Color.WHITE
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(60, 14)
+
+	func _draw() -> void:
+		draw_rect(Rect2(0, 3, size.x, size.y - 6), Color(1, 1, 1, 0.06))
+		draw_rect(Rect2(0, 3, size.x * frac, size.y - 6), color)
+
+
+## The body's make-up as one bar of the element colours.
+class CompBar extends Control:
+	var studio: EvoDesignStudio
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0, 26)
+
+	func _draw() -> void:
+		var comp := EvoGenome.composition(studio.genome)
+		var x := 0.0
+		for e in EvoRegistry.ELEMENTS:
+			var w := comp[e] * size.x
+			draw_rect(Rect2(x, 0, w, size.y), EvoRegistry.ELEMENT_COLORS[e])
+			if w > 40:
+				draw_string(get_theme_default_font(), Vector2(x + 6, size.y * 0.7),
+						"%s %d%%" % [EvoRegistry.ELEMENT_NAMES[e], roundi(comp[e] * 100.0)],
+						HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0, 0, 0, 0.8))
+			x += w
+
+
+## A consideration's curve (input 0..1 -> score 0..1).
+class CurvePreview extends Control:
+	var studio: EvoDesignStudio
+	var base := 0
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(90, 80)
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.35))
+		var g := studio.genome
+		if int(g[base]) <= 0:
+			draw_string(get_theme_default_font(), Vector2(6, size.y * 0.5), "unused",
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.5))
+			return
+		var pts := PackedVector2Array()
+		for k in 33:
+			var x := k / 32.0
+			var y := EvoBrainDefs.curve(int(g[base + 1]), x, g[base + 2], g[base + 3], g[base + 4] > 0.5)
+			pts.append(Vector2(x * size.x, size.y - y * size.y))
+		draw_polyline(pts, Color(0.5, 0.9, 1.0), 2.0, true)
+
+
+## Light response: gross energy vs light (yellow), what it burns (red line), the
+## compensation point (tick) and the light set above (white dashes).
+class ResponseChart extends Control:
+	var data := {}
+	var light := 1.0
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0, 80)
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.3))
+		if data.is_empty():
+			return
+		var cv: PackedFloat32Array = data["curve"]
+		var rd: float = data["rd"]
+		var top := maxf(maxf(data["pmax"], rd) * 1.1, 1e-4)
+		var h := size.y - 16
+		var y_of := func(v: float) -> float: return 4 + h - v / top * h
+		var pts := PackedVector2Array()
+		for k in cv.size():
+			pts.append(Vector2(k / float(cv.size() - 1) * size.x, y_of.call(cv[k])))
+		draw_polyline(pts, Color(1.0, 0.9, 0.35), 2.0, true)
+		draw_line(Vector2(0, y_of.call(rd)), Vector2(size.x, y_of.call(rd)), Color(0.95, 0.4, 0.35, 0.8), 1.0)
+		var comp: float = data["comp"]
+		if comp >= 0.0:
+			draw_line(Vector2(comp * size.x, y_of.call(rd) - 6), Vector2(comp * size.x, y_of.call(rd) + 6), Color.WHITE, 2.0)
+		draw_dashed_line(Vector2(light * size.x, 4), Vector2(light * size.x, 4 + h), Color(1, 1, 1, 0.5), 1.0, 4.0)
+		var font := get_theme_default_font()
+		draw_string(font, Vector2(4, size.y - 2), "dark", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
+		draw_string(font, Vector2(size.x - 50, size.y - 2), "full sun", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
+		draw_string(font, Vector2(size.x - 80, y_of.call(rd) - 3), "burns", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.95, 0.5, 0.45))
+
+
+## One life (EvoCosts.life): mass and energy over time, a tick per birth.
+class LifeChart extends Control:
+	var data := {}
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0, 120)
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.3))
+		if data.is_empty():
+			return
+		var ts: PackedFloat32Array = data["t"]
+		var n := ts.size()
+		if n < 2:
+			return
+		var t_end := maxf(ts[n - 1], 1e-3)
+		var curves := [[data["mass"], Color(0.55, 0.9, 0.5)], [data["energy"], Color(1.0, 0.85, 0.35)]]
+		for cv in curves:
+			var v: PackedFloat32Array = cv[0]
+			var top := 1e-6
+			for x in v:
+				top = maxf(top, x)
+			var pts := PackedVector2Array()
+			for k in n:
+				pts.append(Vector2(ts[k] / t_end * size.x, size.y - 4 - v[k] / top * (size.y - 18)))
+			draw_polyline(pts, cv[1], 1.5, true)
+		var b: PackedFloat32Array = data["births"]
+		for k in range(1, n):
+			if b[k] > b[k - 1]:
+				var x := ts[k] / t_end * size.x
+				draw_line(Vector2(x, size.y - 10), Vector2(x, size.y), Color(1, 1, 1, 0.7), 1.0)
+		var font := get_theme_default_font()
+		draw_string(font, Vector2(4, 12), "0 s", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
+		draw_string(font, Vector2(size.x - 50, 12), "%.0f s" % t_end, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
+
+
+## The test bench's counts over time: the design (green), its food (grey).
+class BenchChart extends Control:
+	var t := PackedFloat32Array()
+	var mine := PackedFloat32Array()
+	var food := PackedFloat32Array()
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0, 70)
+
+	func clear() -> void:
+		t.clear()
+		mine.clear()
+		food.clear()
+		queue_redraw()
+
+	func add(time: float, a: int, b: int) -> void:
+		t.append(time)
+		mine.append(a)
+		food.append(b)
+		if t.size() > 400:                       # keep it short: drop every other one
+			var t2 := PackedFloat32Array()
+			var m2 := PackedFloat32Array()
+			var f2 := PackedFloat32Array()
+			for k in range(0, t.size(), 2):
+				t2.append(t[k])
+				m2.append(mine[k])
+				f2.append(food[k])
+			t = t2
+			mine = m2
+			food = f2
+		queue_redraw()
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.3))
+		var n := t.size()
+		if n < 2:
+			draw_string(get_theme_default_font(), Vector2(6, size.y * 0.55), "Run it to see how many live",
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.5))
+			return
+		# Each on its own scale (a few animals next to thousands of plants)
+		var font := get_theme_default_font()
+		var x_label := 4.0
+		for cv in [[mine, Color(0.55, 0.9, 0.5), "design"], [food, Color(0.65, 0.65, 0.65), "food"]]:
+			var v: PackedFloat32Array = cv[0]
+			var top := 1.0
+			for x in v:
+				top = maxf(top, x)
+			var pts := PackedVector2Array()
+			for k in n:
+				pts.append(Vector2(float(k) / (n - 1) * size.x, size.y - 3 - v[k] / top * (size.y - 18)))
+			draw_polyline(pts, cv[1], 1.5, true)
+			var txt := "%s: %d now, max %d" % [cv[2], int(v[n - 1]), int(top)]
+			draw_string(font, Vector2(x_label, 12), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, cv[1])
+			x_label += font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 14

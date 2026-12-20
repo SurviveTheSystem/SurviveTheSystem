@@ -1,0 +1,137 @@
+class_name EvoWorldSave
+extends RefCounted
+## A whole world saved (user://worlds/<name>.save), to look at again or to go on from:
+## its set-up (EvoWorld.get_config), every agent, the soil and the scent, the time, the
+## strategies sown and the genes locked, the history behind the graphs and the Analysis
+## (EvoStats), the death record and the per-strategy counts. Binary (store_var): plain
+## files, copy or rename them as you like. The canopy and the grids are rebuilt on load.
+## A GPU world: read back first; loaded on the GPU again if it was on it.
+
+const DIR := "user://worlds"
+const VERSION := 1
+
+
+static func names() -> PackedStringArray:
+	var out := PackedStringArray()
+	var da := DirAccess.open(DIR)
+	if da == null:
+		return out
+	for f in da.get_files():
+		if f.ends_with(".save"):
+			out.append(f.get_basename())
+	out.sort()
+	return out
+
+
+static func path_of(save_name: String) -> String:
+	var s := save_name.strip_edges().validate_filename()
+	return "%s/%s.save" % [DIR, s if s != "" else "world"]
+
+
+static func remove(save_name: String) -> void:
+	DirAccess.remove_absolute(path_of(save_name))
+
+
+## Saves world w. Returns the file's full path ("" if it failed).
+static func save(w: EvoWorld, save_name: String) -> String:
+	if w.engine != null:
+		w.engine.pull_all(w)
+	var p := w.pop
+	var pd := {"count": p.count, "capacity": p.capacity, "genome": p.genome, "free": p._free,
+			"movers": p.movers}
+	for d in EvoPopulation.PER_AGENT:
+		pd[d[0]] = p.get(d[0])
+	var st := {}
+	for prop in w.stats.get_property_list():
+		if prop.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
+			st[prop.name] = w.stats.get(prop.name)
+	var d := {"version": VERSION, "saved": Time.get_datetime_string_from_system(), "name": w.name,
+			"config": w.get_config(), "gpu": w.engine != null, "world_seed": w.world_seed,
+			"tick": w.tick, "time": w.time, "rng_seed": w.rng.seed, "rng_state": w.rng.state,
+			"locked": w.locked, "strategies": w.strategies, "death_log": w.death_log, "death_n": w.death_n,
+			"sow_time": w.sow_time, "lin_base": w.lin_base, "lin_stats": w.lin_stats,
+			"deaths": w.deaths, "births": w.births, "pop": pd,
+			"clades": [w.clade_parent, w.clade_born, w.clade_line, w.clade_found], "soil": w.soil.amount,
+			"scent": w.scent.field, "stats": st}
+	DirAccess.make_dir_recursive_absolute(DIR)
+	var f := FileAccess.open(path_of(save_name), FileAccess.WRITE)
+	if f == null:
+		return ""
+	f.store_var(d)
+	f.close()
+	return ProjectSettings.globalize_path(path_of(save_name))
+
+
+## Loads a save into world w (it becomes that world). Returns "" or what went wrong.
+static func load_into(w: EvoWorld, save_name: String) -> String:
+	var f := FileAccess.open(path_of(save_name), FileAccess.READ)
+	if f == null:
+		return "can't open " + path_of(save_name)
+	var d = f.get_var()
+	f.close()
+	if not d is Dictionary or int(d.get("version", 0)) != VERSION:
+		return "not a world save (or another version)"
+	var pd: Dictionary = d["pop"]
+	if int(pd["genome"].size()) != int(pd["capacity"]) * EvoRegistry.gene_count():
+		return "saved with another set of genes: can't load it"
+	if w.engine != null:
+		w.use_gpu(false)
+	w.controlled = -1
+	w.immortal = -1
+	w.apply_config(d["config"])                   # (rules, timing, size and cells, limits)
+	var p := EvoPopulation.new(int(pd["capacity"]))
+	p.count = int(pd["count"])
+	p.genome = pd["genome"]
+	p._free = pd["free"]
+	p.movers = pd["movers"]
+	for a in EvoPopulation.PER_AGENT:
+		var v = p.get(a[0])
+		if v is Array:
+			v.assign(pd[a[0]])                    # (typed arrays: element by element)
+		else:
+			p.set(a[0], pd[a[0]])
+	w.pop = p
+	if d["soil"].size() == w.soil.amount.size():
+		w.soil.amount = d["soil"]
+	if d["scent"].size() == w.scent.field.size():
+		w.scent.field = d["scent"]
+	w.name = d["name"]
+	w.world_seed = int(d["world_seed"])
+	w.tick = int(d["tick"])
+	w.time = float(d["time"])
+	w.rng.seed = int(d["rng_seed"])
+	w.rng.state = int(d["rng_state"])
+	w.strategies = d["strategies"]
+	w.death_log = d["death_log"]
+	w.death_n = int(d["death_n"])
+	w.sow_time = float(d["sow_time"])
+	w.lin_base = int(d["lin_base"])
+	w.lin_stats = d["lin_stats"]
+	w.deaths = d["deaths"]
+	w.births = int(d["births"])
+	w.clades_clear()
+	if d.has("clades"):
+		var cl: Array = d["clades"]
+		w.clade_parent = cl[0]
+		w.clade_born = cl[1]
+		w.clade_line = cl[2]
+		w.clade_found = cl[3]
+	var st := EvoStats.new()
+	var sd: Dictionary = d["stats"]
+	for k in sd:
+		var v = st.get(k)
+		if v is Array:
+			v.assign(sd[k])
+		else:
+			st.set(k, sd[k])
+	if not sd.has("_geno_next"):                  # (saved before groups merged: their next number)
+		for gp in st.geno:
+			st._geno_next = maxi(st._geno_next, int(gp["id"]) + 1)
+	w.stats = st
+	w.rebuild_caches()
+	w.set_locked(d["locked"])
+	if bool(d.get("gpu", false)):
+		var e := w.use_gpu(true)
+		if e != "":
+			return "loaded on the CPU (GPU not available: %s)" % e
+	return ""

@@ -1,0 +1,145 @@
+class_name EvoRegistry
+## Everything that can vary between agents is declared HERE (and in EvoBrainDefs for the
+## behaviour). The genome layout, mutation, the designer UI and the graphs are built from
+## these lists: adding a gene = adding one entry to BASE_GENES.
+##
+## Gene entry:
+##   id        name used in code: EvoRegistry.index_of("photo")
+##   group     designer tab: body, composition, metabolism, senses, lifecycle,
+##             reproduction, aging, behaviour
+##   min, max  range (mutation stays inside)
+##   default   value of a new design
+##   mut       mutation size, as a fraction of (max - min)
+##   int       true = whole numbers (stages, litter, choices...)
+##   mutable   false = never mutates (a design choice, e.g. aging on / off)
+##   log       true = mutates by a factor (x e^N(0, mut)) instead of by a step
+##   label     shown in the UI
+##   choices   (optional) labels of an int gene's values: shown as a drop-down
+
+## Number of abstract elements: bodies, soil and food are made of them.
+const ELEMENTS := 4
+const ELEMENT_NAMES := ["α", "β", "γ", "δ"]
+const ELEMENT_COLORS := [Color(0.3, 0.85, 0.35), Color(0.9, 0.35, 0.3), Color(0.35, 0.5, 0.95), Color(0.95, 0.85, 0.3)]
+
+const GROUPS := ["body", "composition", "metabolism", "senses", "lifecycle", "reproduction",
+		"aging", "behaviour"]
+
+const BASE_GENES := [
+	# BODY
+	# The adult's body (an upright cylinder: an animal's body, a plant's crown), height and
+	# width (m), and under it a stem (height 0: none; a plant's trunk). Adult mass =
+	# height x width² + stem width² x stem height (EvoLight.adult_mass).
+	# "log": mutation by a factor (small and big alike).
+	{"id": "max_size", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Adult height (m; plants: crown)"},
+	{"id": "width", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Adult width (m; plants: crown)"},
+	{"id": "stem_height", "group": "body", "min": 0.0, "max": 40.0, "default": 0.0, "mut": 0.02, "label": "Stem height (m; 0: none)"},
+	{"id": "mobility", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Mobility (speed)"},
+	{"id": "flight", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.03, "label": "Flight"},
+	{"id": "defence", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Defence"},
+	# COMPOSITION: proportions of the elements in the body (normalised when used)
+	{"id": "comp_0", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.6, "mut": 0.05, "label": "Body α"},
+	{"id": "comp_1", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.1, "mut": 0.05, "label": "Body β"},
+	{"id": "comp_2", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.2, "mut": 0.05, "label": "Body γ"},
+	{"id": "comp_3", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.1, "mut": 0.05, "label": "Body δ"},
+	# METABOLISM
+	{"id": "photo", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.8, "mut": 0.04, "label": "Photosynthesis"},
+	# Its leaves' light curve (EvoLight.response): their capacity, and the light at which they
+	# make half of it (low: shade leaves, cheap, scorched in full sun; high: sun leaves)
+	{"id": "light_opt", "group": "metabolism", "min": 0.05, "max": 3.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Best light for its leaves (1 = full sun)"},
+	{"id": "uptake", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Root uptake (soil)"},
+	{"id": "bite", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Bite (eating others)"},
+	{"id": "digest", "group": "metabolism", "min": 0.05, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Digestion efficiency"},
+	# Diet: how much energy each element gives when eaten (what it can digest)
+	{"id": "diet_0", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.05, "label": "Digests α"},
+	{"id": "diet_1", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.05, "label": "Digests β"},
+	{"id": "diet_2", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.05, "label": "Digests γ"},
+	{"id": "diet_3", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.05, "label": "Digests δ"},
+	{"id": "scavenge", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Eats corpses (rot tolerance)"},
+	# SENSES
+	{"id": "sense_range", "group": "senses", "min": 2.0, "max": 40.0, "default": 10.0, "mut": 0.05, "label": "Sense range"},
+	{"id": "smell", "group": "senses", "min": 0.0, "max": 1.0, "default": 0.5, "mut": 0.04, "label": "Smell (food scent from afar)"},
+	# LIFE CYCLE
+	{"id": "stages", "group": "lifecycle", "min": 1, "max": 5, "default": 2, "mut": 0.1, "int": true, "label": "Life stages"},
+	{"id": "growth", "group": "lifecycle", "min": 0.01, "max": 1.0, "default": 0.2, "mut": 0.05, "label": "Growth speed"},
+	# REPRODUCTION
+	{"id": "offspring_mass", "group": "reproduction", "min": 0.02, "max": 3.0, "default": 0.15, "mut": 0.05, "label": "Offspring mass"},
+	{"id": "litter", "group": "reproduction", "min": 1, "max": 1000, "default": 2, "mut": 0.1, "int": true, "log": true, "label": "Offspring per birth"},
+	{"id": "mutation", "group": "reproduction", "min": 0.0, "max": 0.3, "default": 0.05, "mut": 0.02, "label": "Mutation rate"},
+	# AGING
+	# aging: how fast it wears out (0 .. 1; 0: never, immortal). Wear = age x this x rule
+	# aging_speed; at 1 it dies: lifespan = 1 / (this x aging_speed) (life_of). Mutates by a
+	# factor (as a log gene); below `floor` it becomes 0 (immortal), and from 0 a mutation
+	# starts again from `floor` (EvoGenome.mutate)
+	{"id": "aging", "group": "aging", "min": 0.0, "max": 1.0, "default": 0.17, "mut": 0.05, "log": true, "floor": 0.001, "label": "Aging rate (0 = never dies of age)"},
+	# BEHAVIOUR (the action genes are added after these, from EvoBrainDefs)
+	{"id": "commitment", "group": "behaviour", "min": 1.0, "max": 2.0, "default": 1.25, "mut": 0.04, "label": "Commitment (keeps doing what it does)"},
+	{"id": "think_every", "group": "behaviour", "min": 2, "max": 30, "default": 6, "mut": 0.05, "int": true, "label": "Thinks every N steps (cheaper when slow)"},
+]
+
+## Every gene: BASE_GENES + the behaviour genes of every action (built once).
+static var GENES: Array[Dictionary] = _build()
+static var _index := {}
+
+
+static func _build() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for g in BASE_GENES:
+		out.append(g)
+	var n_in := EvoBrainDefs.INPUTS.size()
+	var n_cu := EvoBrainDefs.CURVES.size()
+	for a in EvoBrainDefs.ACTIONS:
+		var aid: String = a["id"]
+		out.append({"id": "act_%s_w" % aid, "group": "behaviour", "min": 0.0, "max": 3.0,
+				"default": a["w"], "mut": 0.05, "label": "%s: weight" % a["label"], "action": aid})
+		for c in EvoBrainDefs.CONSIDERATIONS:
+			var d: Array = a["c"][c] if c < a["c"].size() else ["none", "linear", 0.5, 1.0, false]
+			var pre := "act_%s_%d_" % [aid, c]
+			var lab := "%s: consideration %d " % [a["label"], c + 1]
+			out.append({"id": pre + "in", "group": "behaviour", "min": 0, "max": n_in - 1,
+					"default": EvoBrainDefs.input_index(d[0]), "mut": 0.02, "int": true,
+					"label": lab + "input", "action": aid, "choices": "inputs"})
+			out.append({"id": pre + "curve", "group": "behaviour", "min": 0, "max": n_cu - 1,
+					"default": EvoBrainDefs.curve_index(d[1]), "mut": 0.03, "int": true,
+					"label": lab + "curve", "action": aid, "choices": "curves"})
+			out.append({"id": pre + "mid", "group": "behaviour", "min": 0.0, "max": 1.0,
+					"default": d[2], "mut": 0.05, "label": lab + "mid", "action": aid})
+			out.append({"id": pre + "steep", "group": "behaviour", "min": 0.2, "max": 20.0,
+					"default": d[3], "mut": 0.04, "label": lab + "steepness", "action": aid})
+			out.append({"id": pre + "inv", "group": "behaviour", "min": 0, "max": 1,
+					"default": 1 if d[4] else 0, "mut": 0.02, "int": true,
+					"label": lab + "invert", "action": aid})
+	return out
+
+
+static func gene_count() -> int:
+	return GENES.size()
+
+
+static func index_of(id: String) -> int:
+	if _index.is_empty():
+		for k in GENES.size():
+			_index[GENES[k]["id"]] = k
+	return _index.get(id, -1)
+
+
+static func genes_in(group: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for g in GENES:
+		if g["group"] == group and not g.has("action"):
+			out.append(g)
+	return out
+
+
+## Gene index of action a's weight, and of consideration c's first gene (input; then curve,
+## mid, steep, inv follow).
+static func action_weight_index(a: int) -> int:
+	return index_of("act_%s_w" % EvoBrainDefs.ACTIONS[a]["id"])
+
+
+static func consideration_index(a: int, c: int) -> int:
+	return index_of("act_%s_%d_in" % [EvoBrainDefs.ACTIONS[a]["id"], c])
+
+
+## Lifespan (s) of aging rate r: 1 / (r x speed, the rule aging_speed); r 0: INF (immortal).
+static func life_of(r: float, speed: float) -> float:
+	return 1.0 / (r * speed) if r > 0.0 and speed > 0.0 else INF
