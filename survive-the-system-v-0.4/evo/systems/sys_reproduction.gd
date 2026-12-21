@@ -50,7 +50,7 @@ func tick(w: EvoWorld, _dt: float) -> void:
 			continue                              # its litter store holds a litter yet? (paid as it filled)
 		# every whole litter it holds (a plant's store can hold more than one: seeds from spare energy)
 		var litters := maxi(int(floor((p.seed_store[i] + 1e-4) / mass_cost)), 1) if p.tier[i] == 0 else 1
-		var g := gen.slice(o, o + G)
+		var g := p.life_of(i)                     # (its whole genome: every life stage)
 		var share := child_mass / biomass[i]
 		# how far, from its centre: 0 .. its crown's radius + seed_reach / seed size (heavy seeds
 		# fall close; at most `reach` beyond its crown's edge)
@@ -70,6 +70,7 @@ func tick(w: EvoWorld, _dt: float) -> void:
 			var at := pos[i] + Vector3(cos(a) * d, 0.0, sin(a) * d)
 			at.y = 0.0
 			w.queue_birth(EvoGenome.mutate(g, w.rng, w.rules.mutation_scale, w.locked,
-					float(w.rules.get("immortal_below", 0.01))), w.wrap_pos(at), body,
+					float(w.rules.get("immortal_below", 0.01)), float(w.rules.get("stage_mutation", 0.02))),
+					w.wrap_pos(at), body,
 					energy_cost / litter, lineage[i], i)
 		# (its body stays: it paid its litter's energy as it filled)

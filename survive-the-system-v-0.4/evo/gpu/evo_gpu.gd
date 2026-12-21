@@ -735,6 +735,7 @@ func pull_all(w: EvoWorld) -> void:
 	var g2 := gen.slice(0, count * G)
 	g2.resize(p.capacity * G)
 	p.genome = g2
+	p.life_from_genome()                          # (life stages: not on the GPU yet, one stage each)
 	w.pop = p
 	clades_sync(w)
 	w.death_log = dlog_read(w)                    # (the death record, back)

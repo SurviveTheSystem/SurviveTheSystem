@@ -37,7 +37,7 @@ static func save(w: EvoWorld, save_name: String) -> String:
 	if w.engine != null:
 		w.engine.pull_all(w)
 	var p := w.pop
-	var pd := {"count": p.count, "capacity": p.capacity, "genome": p.genome, "free": p._free,
+	var pd := {"count": p.count, "capacity": p.capacity, "genome": p.genome, "life": p.life, "free": p._free,
 			"movers": p.movers}
 	for d in EvoPopulation.PER_AGENT:
 		pd[d[0]] = p.get(d[0])
@@ -85,11 +85,17 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 	p._free = pd["free"]
 	p.movers = pd["movers"]
 	for a in EvoPopulation.PER_AGENT:
+		if not pd.has(a[0]):
+			continue                              # (a value added since: a new agent's)
 		var v = p.get(a[0])
 		if v is Array:
 			v.assign(pd[a[0]])                    # (typed arrays: element by element)
 		else:
 			p.set(a[0], pd[a[0]])
+	if pd.has("life") and int(pd["life"].size()) == p.capacity * p.genes * EvoRegistry.MAX_STAGES:
+		p.life = pd["life"]
+	else:
+		p.life_from_genome()                      # (saved before life stages: one stage each)
 	w.pop = p
 	if d["soil"].size() == w.soil.amount.size():
 		w.soil.amount = d["soil"]

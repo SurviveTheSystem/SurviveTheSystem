@@ -314,6 +314,7 @@ var rules := {
 	"aging_speed": 0.05,      # wear per second = aging gene x this; worn out (1): dies. Lifespan 1 / (aging x this): aging 1 lives 20 s, 0.1 200 s, 0 forever
 	"germ_light": 0.5,        # light a plant's seed needs to sprout (x its light_opt, at most 1)
 	"mutation_scale": 1.0,    # x every agent's mutation gene (0 = no mutation)
+	"stage_mutation": 0.02,   # chance per child (x mutation_scale) that its genome gains a life stage (a copy of one) or loses one (EvoGenome.mutate)
 }
 
 var deaths := {}             # cause -> count (since the start)

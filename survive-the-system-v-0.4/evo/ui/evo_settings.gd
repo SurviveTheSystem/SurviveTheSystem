@@ -61,6 +61,7 @@ const RULE_INFO := {
 	"aging_speed": "How fast the fastest aging is. Each second a body's wear grows by its aging gene x this; at wear 1 it dies of old age. Lifespan = 1 / (aging x this): at 0.05, aging 1 lives 20 s, 0.1 200 s, 0.01 2000 s; aging 0 never dies of age. Scales every lifespan at once",
 	"germ_light": "Light (0..1) a plant's seed needs to sprout where it lands, x its best light (light_opt, at most 1): shade leaves sprout in less light",
 	"mutation_scale": "x every agent's own mutation gene (0 = children are exact copies)",
+	"stage_mutation": "Chance per child (x mutation_scale) that its genome gains a life stage (a copy of one of its stages, placed after it) or loses one, half and half. At most 5 stages, at least 1. 0: the number of stages never changes",
 }
 
 ## What the World section edits until Apply (size, cells, seed)
@@ -519,7 +520,7 @@ const RULE_GROUPS := [
 	["Growth and soil", "Building a body from the soil, and dead bodies going back to it.",
 			["grow_rate", "grow_cost", "uptake_rate", "decay_rate"]],
 	["Energy and offspring", "What a body holds, what each offspring gets, where it lands and sprouts, how it varies.",
-			["energy_cap", "seed_keep", "child_energy", "seed_reach", "germ_mass", "germ_light", "mutation_scale"]],
+			["energy_cap", "seed_keep", "child_energy", "seed_reach", "germ_mass", "germ_light", "mutation_scale", "stage_mutation"]],
 	["Animals", "Moving, flying, eating, smelling.",
 			["move_cost", "flight_cost", "max_speed", "fly_height", "bite_rate", "food_energy", "scent_scale"]],
 ]

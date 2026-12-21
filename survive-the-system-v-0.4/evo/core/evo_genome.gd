@@ -1,9 +1,79 @@
 class_name EvoGenome
-## Genome helpers. A genome is a PackedFloat32Array of EvoRegistry.gene_count() floats,
-## one per gene, in registry order. Designs are genomes too (saved as files later).
+## Genome helpers. A genome is a list of 1..EvoRegistry.MAX_STAGES life stages, one after
+## the other in a PackedFloat32Array: each stage is EvoRegistry.gene_count() floats (G), one
+## per gene, in registry order. Stage 0 comes first, so a 1-stage genome is G floats and
+## g[k] (k < G) is always the first stage's gene k. Designs are genomes too.
+## An agent's current stage's genes are in EvoPopulation.genome (what the systems read);
+## its whole list is in EvoPopulation.life.
+
+
+## How many life stages genome g has.
+static func stage_count(g: PackedFloat32Array) -> int:
+	return maxi(g.size() / EvoRegistry.gene_count(), 1)
+
+
+## Stage s's genes (G floats). Past its last stage: its last.
+static func stage(g: PackedFloat32Array, s: int) -> PackedFloat32Array:
+	var G := EvoRegistry.gene_count()
+	s = clampi(s, 0, stage_count(g) - 1)
+	return g.slice(s * G, (s + 1) * G)
+
+
+## g with a copy of stage s inserted after it (at most MAX_STAGES: else g).
+static func add_stage(g: PackedFloat32Array, s: int) -> PackedFloat32Array:
+	var n := stage_count(g)
+	if n >= EvoRegistry.MAX_STAGES:
+		return g
+	var G := EvoRegistry.gene_count()
+	s = clampi(s, 0, n - 1)
+	var out := g.slice(0, (s + 1) * G)
+	out.append_array(g.slice(s * G, (s + 1) * G))
+	out.append_array(g.slice((s + 1) * G))
+	return out
+
+
+## g without stage s (a 1-stage genome: unchanged).
+static func remove_stage(g: PackedFloat32Array, s: int) -> PackedFloat32Array:
+	var n := stage_count(g)
+	if n <= 1:
+		return g
+	var G := EvoRegistry.gene_count()
+	s = clampi(s, 0, n - 1)
+	var out := g.slice(0, s * G)
+	out.append_array(g.slice((s + 1) * G))
+	return out
+
+
+## g with stage s replaced by st (G floats).
+static func set_stage(g: PackedFloat32Array, s: int, st: PackedFloat32Array) -> PackedFloat32Array:
+	var G := EvoRegistry.gene_count()
+	var out := g.duplicate()
+	for k in G:
+		out[s * G + k] = st[k]
+	return out
+
+
+## Genome g as saved in a design file: {gene id: value} for a 1-stage genome (the old
+## format), else {"life_stages": [{gene id: value}, ...]}.
+static func to_dict(g: PackedFloat32Array) -> Dictionary:
+	var list := []
+	for s in stage_count(g):
+		var st := stage(g, s)
+		var d := {}
+		for k in EvoRegistry.GENES.size():
+			d[EvoRegistry.GENES[k]["id"]] = st[k]
+		list.append(d)
+	return list[0] if list.size() == 1 else {"life_stages": list}
 
 ## A design's genome from the registry defaults (+ overrides: {"photo": 0.0, ...}).
+## {"life_stages": [overrides, ...]}: one stage per entry (to_dict).
 static func make(overrides := {}) -> PackedFloat32Array:
+	if overrides.has("life_stages") and overrides["life_stages"] is Array and not overrides["life_stages"].is_empty():
+		var all := PackedFloat32Array()
+		var list: Array = overrides["life_stages"]
+		for s in mini(list.size(), EvoRegistry.MAX_STAGES):
+			all.append_array(make(list[s] if list[s] is Dictionary else {}))
+		return all
 	if overrides.has("lifespan"):                 # (designs from before the aging rate: aging on/off + lifespan s)
 		overrides = overrides.duplicate()
 		var on := float(overrides.get("aging", 1.0)) > 0.5
@@ -19,13 +89,31 @@ static func make(overrides := {}) -> PackedFloat32Array:
 	return g
 
 
-## A child's genome: every gene may move a little (rate = the parent's own mutation gene).
+## A child's genome: every gene of every stage may move a little (rate = that stage's own
+## mutation gene). Then, with chance stage_mut x scale (rule stage_mutation), it gains a
+## stage (a copy of a random one, after it) or loses one (half and half; never above
+## MAX_STAGES nor below 1).
 ## rng: the world's own random generator (each world is reproducible from its seed).
 ## scale: x the rate (the world's mutation_scale rule).
 ## locked: per gene, 1 = never mutates in this world (EvoWorld.locked; empty: none).
 ## floor: the floor of the genes that have one (aging: rule immortal_below; < 0: the gene's own).
 static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, scale := 1.0,
-		locked := PackedByteArray(), floor := -1.0) -> PackedFloat32Array:
+		locked := PackedByteArray(), floor := -1.0, stage_mut := 0.0) -> PackedFloat32Array:
+	var n := stage_count(g)
+	var out := PackedFloat32Array()
+	for s in n:
+		out.append_array(_mutate_stage(stage(g, s), rng, scale, locked, floor))
+	if stage_mut > 0.0 and scale > 0.0 and rng.randf() < stage_mut * scale:
+		if rng.randf() < 0.5:
+			out = add_stage(out, rng.randi_range(0, n - 1))
+		else:
+			out = remove_stage(out, rng.randi_range(0, n - 1))
+	return out
+
+
+## One stage's genes (G floats), mutated (mutate).
+static func _mutate_stage(g: PackedFloat32Array, rng: RandomNumberGenerator, scale: float,
+		locked: PackedByteArray, floor: float) -> PackedFloat32Array:
 	var out := g.duplicate()
 	var rate: float = g[EvoRegistry.index_of("mutation")] * scale
 	if rate <= 0.0:
@@ -59,18 +147,19 @@ static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, scale := 1
 	return out
 
 
-## Its width and height (genes width, max_size) in steps of `step` m, at least one step
-## (rule size_step; 0: off). With rng: random rounding (2.3 steps -> 3 one time in 3), so
-## small mutations still move a size on average; without: to the nearest step.
+## Its width and height (genes width, max_size), in every stage, in steps of `step` m, at
+## least one step (rule size_step; 0: off). With rng: random rounding (2.3 steps -> 3 one
+## time in 3), so small mutations still move a size on average; without: to the nearest step.
 static func snap_size(g: PackedFloat32Array, step: float, rng: RandomNumberGenerator = null) -> PackedFloat32Array:
 	if step <= 0.0:
 		return g
 	var out := g
-	for id in ["max_size", "width"]:
-		var k := EvoRegistry.index_of(id)
+	var G := EvoRegistry.gene_count()
+	for i in stage_count(g) * 2:
+		var k := i / 2 * G + EvoRegistry.index_of("max_size" if i % 2 == 0 else "width")
 		var v := g[k] / step
 		var n := (floorf(v) + (1.0 if rng.randf() < v - floorf(v) else 0.0)) if rng != null else roundf(v)
-		var w := minf(maxf(n, 1.0) * step, float(EvoRegistry.GENES[k]["max"]))
+		var w := minf(maxf(n, 1.0) * step, float(EvoRegistry.GENES[k % G]["max"]))
 		if w != g[k]:
 			if out == g:
 				out = g.duplicate()
@@ -91,12 +180,21 @@ static func composition(g: PackedFloat32Array) -> PackedFloat32Array:
 	return c
 
 
-## Genetic distance (0 = identical), every gene scaled to its range. For graphs / clusters.
+## Genetic distance (0 = identical), every gene scaled to its range, over every stage (the
+## one with fewer stages: its last stage compared with the other's extra ones). For graphs
+## / clusters.
 static func distance(a: PackedFloat32Array, b: PackedFloat32Array) -> float:
+	var G := EvoRegistry.gene_count()
+	var na := stage_count(a)
+	var nb := stage_count(b)
+	var n := maxi(na, nb)
 	var s := 0.0
-	for k in EvoRegistry.GENES.size():
-		var d: Dictionary = EvoRegistry.GENES[k]
-		var span: float = maxf(d["max"] - d["min"], 1e-6)
-		var x: float = (a[k] - b[k]) / span
-		s += x * x
-	return sqrt(s / EvoRegistry.GENES.size())
+	for st in n:
+		var oa := mini(st, na - 1) * G
+		var ob := mini(st, nb - 1) * G
+		for k in G:
+			var d: Dictionary = EvoRegistry.GENES[k]
+			var span: float = maxf(d["max"] - d["min"], 1e-6)
+			var x: float = (a[oa + k] - b[ob + k]) / span
+			s += x * x
+	return sqrt(s / (G * n))

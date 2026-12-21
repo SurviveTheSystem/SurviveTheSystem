@@ -29,9 +29,7 @@ static func all() -> Dictionary:
 
 static func save_design(design_name: String, g: PackedFloat32Array) -> bool:
 	DirAccess.make_dir_recursive_absolute(DIR)
-	var d := {}
-	for k in EvoRegistry.GENES.size():
-		d[EvoRegistry.GENES[k]["id"]] = g[k]
+	var d := EvoGenome.to_dict(g)                 # (1 stage: the old format; more: "life_stages")
 	var f := FileAccess.open("%s/%s.json" % [DIR, _safe(design_name)], FileAccess.WRITE)
 	if f == null:
 		return false

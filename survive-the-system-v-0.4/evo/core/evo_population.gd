@@ -33,7 +33,9 @@ var biomass: Array[float] = []            # sum of its elements (cached)
 var size: Array[float] = []               # body size, from biomass
 var stage: Array[int] = []
 var age: Array[float] = []
-var genome := PackedFloat32Array()             # genes floats per agent
+var genome := PackedFloat32Array()             # genes floats per agent: its current life stage's genes (what the systems read)
+var life := PackedFloat32Array()               # MAX_STAGES x genes floats per agent: every life stage's genes (EvoGenome), the unused ones 0
+var nstages := PackedByteArray()               # how many life stages its genome has (1..MAX_STAGES)
 var lineage := PackedInt32Array()              # id of the design it descends from
 var parent := PackedInt32Array()               # slot of its parent at birth (-1 = placed)
 var born := PackedInt32Array()                 # tick of birth
@@ -62,7 +64,7 @@ var _mover_at := PackedInt32Array()            # per slot: its index in movers (
 const PER_AGENT := [
 	["kids", 1, 0], ["state", 1, FREE], ["tier", 1, 0], ["pos", 1, Vector3.ZERO], ["vel", 1, Vector3.ZERO],
 	["energy", 1, 0.0], ["elem", N, 0.0], ["biomass", 1, 0.0], ["size", 1, 0.0],
-	["stage", 1, 0], ["age", 1, 0.0], ["lineage", 1, 0], ["parent", 1, -1], ["born", 1, 0], ["clade", 1, -1],
+	["stage", 1, 0], ["nstages", 1, 1], ["age", 1, 0.0], ["lineage", 1, 0], ["parent", 1, -1], ["born", 1, 0], ["clade", 1, -1],
 	["mode", 1, 0], ["food", 1, -1], ["threat", 1, -1], ["wander", 1, 0.0],
 	["kin_off", 1, Vector3.ZERO], ["scent_dir", 1, Vector3.ZERO], ["inputs", NI, 0.0],
 	["light", 1, 1.0], ["share", 1, 1.0], ["reserve", 1, 0.0], ["seed_store", 1, 0.0], ["_mover_at", 1, -1],
@@ -86,9 +88,11 @@ func _grow(n: int) -> void:
 			a[k] = d[2]
 		set(d[0], a)
 	genome.resize(n * genes)
+	life.resize(n * genes * EvoRegistry.MAX_STAGES)
 
 
-## A new agent: its genome, where, its starting body (elements) and energy.
+## A new agent: its genome (every life stage: EvoGenome; it starts in the first), where,
+## its starting body (elements) and energy.
 ## Returns its slot, or -1 if max_agents is reached (0 = no limit).
 func spawn(g: PackedFloat32Array, p: Vector3, body: PackedFloat32Array, e: float,
 		line: int, from: int, tick: int, max_agents: int) -> int:
@@ -115,6 +119,13 @@ func spawn(g: PackedFloat32Array, p: Vector3, body: PackedFloat32Array, e: float
 	size[i] = size_of(b)
 	for k in genes:
 		genome[i * genes + k] = g[k]
+	var n := EvoGenome.stage_count(g)
+	nstages[i] = n
+	var L := genes * EvoRegistry.MAX_STAGES
+	for k in n * genes:
+		life[i * L + k] = g[k]
+	for k in range(n * genes, L):
+		life[i * L + k] = 0.0
 	tier[i] = 1 if gene(i, "mobility") > 0.05 or gene(i, "flight") > 0.05 else 0
 	lineage[i] = line
 	parent[i] = from
@@ -173,8 +184,36 @@ func gene(i: int, id: String) -> float:
 	return genome[i * genes + EvoRegistry.index_of(id)]
 
 
+## Its current life stage's genes.
 func genome_of(i: int) -> PackedFloat32Array:
 	return genome.slice(i * genes, (i + 1) * genes)
+
+
+## Its whole genome: every life stage (EvoGenome).
+func life_of(i: int) -> PackedFloat32Array:
+	var L := genes * EvoRegistry.MAX_STAGES
+	return life.slice(i * L, i * L + nstages[i] * genes)
+
+
+## Agent i's genome becomes life stage s's genes (it is now in stage s).
+func set_stage(i: int, s: int) -> void:
+	s = clampi(s, 0, nstages[i] - 1)
+	stage[i] = s
+	var L := genes * EvoRegistry.MAX_STAGES
+	for k in genes:
+		genome[i * genes + k] = life[i * L + s * genes + k]
+
+
+## A whole population's life arrays from its genomes alone (a world saved, or run on the
+## GPU, before life stages: every agent has one stage, its genome).
+func life_from_genome() -> void:
+	var L := genes * EvoRegistry.MAX_STAGES
+	life.resize(capacity * L)
+	life.fill(0.0)
+	for i in capacity:
+		nstages[i] = 1
+		for k in genes:
+			life[i * L + k] = genome[i * genes + k]
 
 
 func body_of(i: int) -> PackedFloat32Array:
