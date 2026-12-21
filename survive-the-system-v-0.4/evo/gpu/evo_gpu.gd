@@ -11,7 +11,7 @@ extends RefCounted
 ## only after EvoRunner.sync() (never both at once).
 
 const AFS := 52
-const AIS := 13
+const AIS := 14
 const F_POS := 0
 const F_VEL := 4
 const F_ELEM := 8
@@ -26,6 +26,9 @@ const F_SHARE := 33
 const F_RESERVE := 34                           # seed reserve
 const F_STORE := 35                             # seed store: a plant's seed mass for its next litter (its elements are in F_ELEM)
 const F_SREQ := 48                              # seed mass it asks the soil for this step
+const F_BUILD := 49                             # building store: matter for its next life stage (EvoPopulation.build)
+const F_STAGET := 50                            # time in its life stage (EvoPopulation.stage_t)
+const F_BREQ := 51                              # building matter it asks the soil for this step
 const F_WANDER := 29
 const F_INPUTS := 36
 const I_STATE := 0
@@ -39,6 +42,7 @@ const I_FOOD := 7
 const I_THREAT := 8
 const I_KIDS := 11
 const I_CLADE := 12
+const I_NST := 13                               # how many life stages its genome has (EvoPopulation.nstages)
 const H_CLADES := 26                           # clades in "clade" (may pass CLADE_MAX: full)
 const CLH := 40                                # "clade": header floats, then CLS per clade
 const CLS := 23
@@ -84,7 +88,8 @@ enum { K_GRID_CLEAR, K_GRID_COUNT, K_GRID_SCAN, K_GRID_SCATTER, K_LIGHT_CLEAR, K
 ## Buffers, in binding order (EvoGpuShader: binding = index here)
 const BINDINGS := ["af", "ai", "gen", "hdr", "free", "qf", "qi", "qgen", "soil", "sdem",
 		"sscale", "lai", "ltab", "labove", "ltotal", "scf", "sct", "scd", "mgs", "mgf", "mgi",
-		"sgs", "sgf", "sgi", "drawm", "draws", "part", "samp", "p", "pi", "ginfo", "lin", "dlog", "gath", "clade", "cladn"]
+		"sgs", "sgf", "sgi", "drawm", "draws", "part", "samp", "p", "pi", "ginfo", "lin", "dlog", "gath", "clade", "cladn",
+		"life"]
 
 var rd: RenderingDevice
 var error := ""
@@ -453,6 +458,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[36] = float(r.get("size_step", 0.25))
 	p[32] = float(r.get("side_light", 1.0))
 	p[62] = float(r.get("seed_keep", 0.5))
+	p[52] = float(r.get("stage_mutation", 0.02))
 	for k in _pert.size():                        # the perturbation being run (perturb())
 		p[40 + k] = _pert[k]
 	p[50] = w.control.x                           # (EvoPlay)
@@ -504,14 +510,16 @@ static func _every(w: EvoWorld, sys_name: String) -> int:
 static func _defines() -> String:
 	var d := PackedStringArray()
 	d.append("#define G %d" % EvoRegistry.gene_count())
+	d.append("#define MS %d" % EvoRegistry.MAX_STAGES)
+	d.append("#define LG %d" % (EvoRegistry.gene_count() * EvoRegistry.MAX_STAGES))
 	d.append("#define NE %d" % EvoRegistry.ELEMENTS)
 	d.append("#define NI %d" % EvoPopulation.NI)
 	d.append("#define NA %d" % EvoBrainDefs.ACTIONS.size())
 	d.append("#define NCONS %d" % EvoBrainDefs.CONSIDERATIONS)
 	var genes := {"G_PHOTO": "photo", "G_LOPT": "light_opt", "G_UPTAKE": "uptake", "G_BITE": "bite",
 			"G_DIGEST": "digest", "G_DIET": "diet_0", "G_SCAV": "scavenge", "G_RANGE": "sense_range",
-			"G_SMELL": "smell", "G_STAGES": "stages", "G_GROWTH": "growth",
-			"G_OMASS": "offspring_mass", "G_LITTER": "litter",
+			"G_SMELL": "smell", "G_GROWTH": "growth",
+			"G_SEEDS": "seeds", "G_STIME": "stage_time", "G_SRES": "stage_reserve", "G_LITTER": "litter",
 			"G_MUTATION": "mutation", "G_AGING": "aging",
 			"G_COMMIT": "commitment", "G_THINK": "think_every", "G_MAXS": "max_size",
 			"G_MOB": "mobility", "G_FLY": "flight", "G_DEF": "defence", "G_COMP": "comp_0", "G_WIDTH": "width"}
@@ -572,6 +580,8 @@ func push_all(w: EvoWorld) -> void:
 		af[b + F_ENERGY] = p.energy[i]
 		af[b + F_RESERVE] = p.reserve[i]
 		af[b + F_STORE] = p.seed_store[i]
+		af[b + F_BUILD] = p.build[i]
+		af[b + F_STAGET] = p.stage_t[i]
 		af[b + F_BIOMASS] = p.biomass[i]
 		af[b + F_SIZE] = p.size[i]
 		af[b + F_AGE] = p.age[i]
@@ -583,6 +593,7 @@ func push_all(w: EvoWorld) -> void:
 		var bi := i * AIS
 		ai[bi + I_TIER] = p.tier[i]
 		ai[bi + I_STAGE] = p.stage[i]
+		ai[bi + I_NST] = p.nstages[i]
 		ai[bi + I_LINEAGE] = p.lineage[i]
 		ai[bi + I_PARENT] = p.parent[i]
 		ai[bi + I_BORN] = p.born[i]
@@ -593,6 +604,8 @@ func push_all(w: EvoWorld) -> void:
 		ai[bi + I_CLADE] = p.clade[i]
 	var gen := p.genome.slice(0, count * G)
 	gen.resize(cap * G)
+	var life := p.life.slice(0, count * G * EvoRegistry.MAX_STAGES)
+	life.resize(cap * G * EvoRegistry.MAX_STAGES)
 	var free := PackedInt32Array()
 	free.resize(cap)
 	var nf := 0
@@ -632,11 +645,12 @@ func push_all(w: EvoWorld) -> void:
 	_make("af", af.to_byte_array())
 	_make("ai", ai.to_byte_array())
 	_make("gen", gen.to_byte_array())
+	_make("life", life.to_byte_array())
 	_make("hdr", hdr.to_byte_array())
 	_make("free", free.to_byte_array())
 	_make_empty("qf", QCAP * QFS * 4)
 	_make_empty("qi", QCAP * QIS * 4)
-	_make_empty("qgen", QCAP * G * 4)
+	_make_empty("qgen", QCAP * G * EvoRegistry.MAX_STAGES * 4)   # (every life stage)
 	_make("soil", soil.to_byte_array())
 	_make_empty("sdem", soil.size() * 4)
 	_make_empty("sscale", soil.size() * 4)
@@ -688,6 +702,7 @@ func pull_all(w: EvoWorld) -> void:
 	var af := _read("af").to_float32_array()
 	var ai := _read("ai").to_int32_array()
 	var gen := _read("gen").to_float32_array()
+	var life := _read("life").to_float32_array()
 	var N := EvoRegistry.ELEMENTS
 	var NI := EvoPopulation.NI
 	var p := EvoPopulation.new(maxi(1024, nearest_po2(count + 1)))
@@ -709,6 +724,8 @@ func pull_all(w: EvoWorld) -> void:
 		p.energy[i] = af[b + F_ENERGY]
 		p.reserve[i] = af[b + F_RESERVE]
 		p.seed_store[i] = af[b + F_STORE]
+		p.build[i] = af[b + F_BUILD]
+		p.stage_t[i] = af[b + F_STAGET]
 		p.biomass[i] = af[b + F_BIOMASS]
 		p.size[i] = af[b + F_SIZE]
 		p.age[i] = af[b + F_AGE]
@@ -720,6 +737,7 @@ func pull_all(w: EvoWorld) -> void:
 		var t := ai[bi + I_TIER]
 		p.tier[i] = t
 		p.stage[i] = ai[bi + I_STAGE]
+		p.nstages[i] = clampi(ai[bi + I_NST], 1, EvoRegistry.MAX_STAGES)
 		p.lineage[i] = ai[bi + I_LINEAGE]
 		p.parent[i] = ai[bi + I_PARENT]
 		p.born[i] = ai[bi + I_BORN]
@@ -735,7 +753,9 @@ func pull_all(w: EvoWorld) -> void:
 	var g2 := gen.slice(0, count * G)
 	g2.resize(p.capacity * G)
 	p.genome = g2
-	p.life_from_genome()                          # (life stages: not on the GPU yet, one stage each)
+	var l2 := life.slice(0, count * G * EvoRegistry.MAX_STAGES)
+	l2.resize(p.capacity * G * EvoRegistry.MAX_STAGES)
+	p.life = l2
 	w.pop = p
 	clades_sync(w)
 	w.death_log = dlog_read(w)                    # (the death record, back)
@@ -844,10 +864,15 @@ func pull_agent(w: EvoWorld, i: int) -> void:
 	var af := _read("af", i * AFS * 4, AFS * 4).to_float32_array()
 	var ai := _read("ai", i * AIS * 4, AIS * 4).to_int32_array()
 	var gen := _read("gen", i * G * 4, G * 4).to_float32_array()
+	var LG := G * EvoRegistry.MAX_STAGES
+	var life := _read("life", i * LG * 4, LG * 4).to_float32_array()
 	var N := EvoRegistry.ELEMENTS
 	p.state[i] = ai[I_STATE]
 	p.tier[i] = ai[I_TIER]
 	p.stage[i] = ai[I_STAGE]
+	p.nstages[i] = clampi(ai[I_NST], 1, EvoRegistry.MAX_STAGES)
+	for k in mini(life.size(), LG):
+		p.life[i * LG + k] = life[k]
 	p.lineage[i] = ai[I_LINEAGE]
 	p.clade[i] = ai[I_CLADE]
 	p.mode[i] = ai[I_MODE]
@@ -860,6 +885,8 @@ func pull_agent(w: EvoWorld, i: int) -> void:
 	p.energy[i] = af[F_ENERGY]
 	p.reserve[i] = af[F_RESERVE]
 	p.seed_store[i] = af[F_STORE]
+	p.build[i] = af[F_BUILD]
+	p.stage_t[i] = af[F_STAGET]
 	p.biomass[i] = af[F_BIOMASS]
 	p.size[i] = af[F_SIZE]
 	p.age[i] = af[F_AGE]
@@ -878,7 +905,9 @@ func place(w: EvoWorld, design: PackedFloat32Array, pts: PackedVector3Array, lin
 	if lost:
 		return 0
 	var comp := EvoGenome.composition(design)
-	var m: float = design[EvoRegistry.index_of("offspring_mass")]
+	var m := EvoLight.adult_mass(design, 0, w.light.lme)   # (born with its first life stage's body)
+	var nst := EvoGenome.stage_count(design)
+	var LG := G * EvoRegistry.MAX_STAGES
 	var made := 0
 	var left := pts.size()
 	var first := 0
@@ -896,7 +925,7 @@ func place(w: EvoWorld, design: PackedFloat32Array, pts: PackedVector3Array, lin
 		var qi := PackedInt32Array()
 		qi.resize(batch * QIS)
 		var qg := PackedFloat32Array()
-		qg.resize(batch * G)
+		qg.resize(batch * LG)
 		for k in batch:
 			var p := pts[first + k]
 			qf[k * QFS] = p.x
@@ -908,8 +937,9 @@ func place(w: EvoWorld, design: PackedFloat32Array, pts: PackedVector3Array, lin
 			qi[k * QIS] = line
 			qi[k * QIS + 1] = -1
 			qi[k * QIS + 2] = clade
-			for g in G:
-				qg[k * G + g] = design[g]
+			qi[k * QIS + 3] = nst
+			for g in nst * G:
+				qg[k * LG + g] = design[g]
 		var b1 := qf.to_byte_array()
 		var b2 := qi.to_byte_array()
 		var b3 := qg.to_byte_array()
@@ -1338,7 +1368,8 @@ func _room(n: int) -> void:
 func _grow(new_cap: int) -> void:
 	var old := cap
 	cap = new_cap
-	for spec in [["af", AFS * 4], ["ai", AIS * 4], ["gen", G * 4], ["free", 4]]:
+	for spec in [["af", AFS * 4], ["ai", AIS * 4], ["gen", G * 4], ["free", 4],
+			["life", G * EvoRegistry.MAX_STAGES * 4]]:
 		var name: String = spec[0]
 		var per: int = spec[1]
 		var data := PackedByteArray()

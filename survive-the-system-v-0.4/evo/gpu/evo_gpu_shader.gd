@@ -38,7 +38,10 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define F_STORE 35         // a plant's seed store: seed mass for its next litter, its elements in F_ELEM (EvoPopulation.seed_store)
 #define F_INPUTS 36
 #define F_SREQ 48          // seed mass it asks the soil for this step (K_METAB_APPLY builds it)
-#define AIS 13
+#define F_BUILD 49         // its building store: matter for its next life stage, its elements in F_ELEM (EvoPopulation.build)
+#define F_STAGET 50        // time in its life stage (EvoPopulation.stage_t)
+#define F_BREQ 51          // building matter it asks the soil for this step (K_METAB_APPLY gathers it)
+#define AIS 14
 #define I_STATE 0
 #define I_TIER 1
 #define I_STAGE 2
@@ -52,6 +55,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define I_DEMAND 10
 #define I_CLADE 12         // its clade (EvoWorld clades: descent)
 #define I_KIDS 11          // offspring it had that established
+#define I_NST 13           // how many life stages its genome has (EvoPopulation.nstages)
 #define LIN_MAX 4096
 #define LINS 4
 #define DLOG_MAX 32768
@@ -147,6 +151,7 @@ layout(set = 0, binding = 32, std430) restrict buffer BDLOG { float DLOG[]; };  
 layout(set = 0, binding = 33, std430) restrict buffer BGATH { float GATH[]; };  // a sample of living plants (EvoWorld.sample_living)
 layout(set = 0, binding = 34, std430) restrict buffer BCL { float CL[]; };      // clades: CLH scale floats, then CLS per clade
 layout(set = 0, binding = 35, std430) restrict buffer BCLN { int CLN[]; };      // agents alive per clade (K_CLADE_COUNT)
+layout(set = 0, binding = 36, std430) restrict buffer BLIFE { float LIFE[]; };  // every life stage's genes, LG per agent (EvoPopulation.life); GEN: its current stage's
 // Clades (EvoWorld): the table's header, per sown gene: log (1/0), 1 / span; per clade:
 // parent (-1: root), founded (s), lineage, its founder's scaled genes
 #define CLADE_MAX 8192
@@ -210,6 +215,7 @@ layout(push_constant, std430) uniform PC {
 #define P_BSUP 60                                // rule branch_support: a crown costs this x its width³ / top^P_BEXP per s
 #define P_HCOST 61                               // rule crown_height_cost: a crown costs this x its height² per s
 #define P_KEEP 62                                // rule seed_keep: an adult plant keeps this share of its energy store; the rest goes into seeds
+#define P_SMUT 52                                // rule stage_mutation: chance per child that it gains or loses a life stage
 #define P_IMMB 59                                // rule immortal_below: the floor of the genes that have one (aging)
 #define P_AGESP 57                               // rule aging_speed: wear per s = aging gene x this; dies at 1
 #define P_LME 37                                 // rule leaf_mass_exp: crown mass x min(best light, 1)^this (EvoLight.leaf_density)
@@ -330,6 +336,7 @@ float rndn() {
 
 // Dies (a corpse), counted in header slot h
 vec4 body_of(int o, float s);   // (below)
+vec4 comp_of(int o);            // (below)
 int lin_idx(int i) {
 	int b = PI[PI_LBASE];
 	if (b < 0) return -1;
@@ -456,6 +463,22 @@ float height_of(int o, float s) { return body_of(o, s).w; }
 float crown_of(int o, float s) { return 2.0 * body_of(o, s).z; }     // crown width
 float adult_mass(int o) { float W = GEN[o + G_WIDTH]; return max(GEN[o + G_MAXS] * W * W * leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO]), 1e-6); }
 // Mass that costs upkeep (EvoLight.upkeep_mass): a plant none (its leaves cost by their volume)
+// Life stages (EvoPopulation.stage_mass): the adult mass of agent i's stage s
+float stage_mass(int i, int s) {
+	int b = i * LG + clamp(s, 0, max(ai(i, I_NST), 1) - 1) * G;
+	float W = LIFE[b + G_WIDTH];
+	return max(LIFE[b + G_MAXS] * W * W * leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]), 1e-6);
+}
+// its body is its life stage's (within the soil's whole units: a jump's building store may
+// stop a unit short per element, and healing can't take less than a unit)
+bool is_whole(float mass, float adult) { return mass >= adult * 0.999 - float(NE) / P[P_SS]; }
+// the energy its next jump needs (its cost + stage_reserve x the next body's store); 0: none
+float jump_energy(int i) {
+	int s = ai(i, I_STAGE);
+	if (s >= ai(i, I_NST) - 1) return 0.0;
+	float m2 = stage_mass(i, s + 1);
+	return max(m2 - af(i, F_BIOMASS), 0.0) * P[P_GROW_COST] + GEN[i * G + G_SRES] * P[P_ECAP] * m2;
+}
 float upkeep_mass(float m, float photo) {
 	return m - min(photo * 2.0, 1.0) * m;
 }
@@ -1023,8 +1046,7 @@ void k_bite_resolve(int j) {
 		} else if (ai(j, I_TIER) == 1) {
 			int jo = j * G;
 			float adult = adult_mass(jo);
-			float start = max(GEN[jo + G_OMASS], adult * float(ai(j, I_STAGE)) / float(max(int(GEN[jo + G_STAGES]), 1)));
-			if (left < start * 0.6) kill(j, D_EATEN);
+			if (left < adult * 0.6) kill(j, D_EATEN);   // (below 60 % of its life stage's body)
 		}
 	}
 }
@@ -1049,9 +1071,8 @@ void k_eat(int i) {
 	float cap = mass * P[P_ECAP];
 	float e = af(i, F_ENERGY);
 	e = min(e + gained * GEN[o + G_DIGEST] * P[P_FOOD_E], max(cap, e));
-	// growth from food (its own proportions)
-	int stages = max(int(GEN[o + G_STAGES]), 1);
-	float target = adult_mass(o) * float(ai(i, I_STAGE) + 1) / float(stages);
+	// healing from food (its own proportions): back to its life stage's body
+	float target = adult_mass(o);
 	vec4 el = elem_of(i);
 	if (mass < target && e > 0.0) {
 		vec4 comp = vec4(GEN[o + G_COMP], GEN[o + G_COMP + 1], GEN[o + G_COMP + 2], GEN[o + G_COMP + 3]);
@@ -1065,12 +1086,26 @@ void k_eat(int i) {
 			e -= g * P[P_GROW_COST];
 		}
 	}
-	// Full size (its last stage): what it eats beyond its body fills its litter, in its
-	// proportions, at its growth rate at most (grow_cost + child_energy per unit). (sys_act)
-	if (ai(i, I_STAGE) >= stages - 1 && mass >= adult_mass(o) * 0.999) {
-		vec4 comp = vec4(GEN[o + G_COMP], GEN[o + G_COMP + 1], GEN[o + G_COMP + 2], GEN[o + G_COMP + 3]);
-		comp /= max(comp.x + comp.y + comp.z + comp.w, 1e-6);
-		float lit = GEN[o + G_OMASS] * float(max(int(GEN[o + G_LITTER]), 1));
+	// Its building store (its next life stage's extra matter, paid at the jump: k_life):
+	// what it eats beyond its body fills it, in its proportions, at its growth rate at most
+	bool whole = is_whole(mass, target);
+	if (whole && ai(i, I_STAGE) < ai(i, I_NST) - 1) {
+		vec4 comp = comp_of(o);
+		float bs = af(i, F_BUILD);
+		float put = min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * mass * P[P_DT], stage_mass(i, ai(i, I_STAGE) + 1) - mass - bs);
+		for (int k = 0; k < NE; k++) if (comp[k] > 1e-6) put = min(put, got[k] / comp[k]);
+		if (put > 1e-6) {
+			el += comp * put;
+			got -= comp * put;
+			saf(i, F_BUILD, bs + put);
+		}
+	}
+	// In a stage that makes seeds: what it eats beyond that fills its litter, in its
+	// proportions, at its growth rate at most (grow_cost + child_energy per unit). A child: a
+	// newborn with its first stage's body. (sys_act)
+	if (whole && GEN[o + G_SEEDS] >= 0.5) {
+		vec4 comp = comp_of(o);
+		float lit = stage_mass(i, 0) * float(max(int(GEN[o + G_LITTER]), 1));
 		float store = af(i, F_STORE);
 		float put = min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * lit * P[P_DT], 2.0 * lit - store);
 		for (int k = 0; k < NE; k++) if (comp[k] > 1e-6) put = min(put, got[k] / comp[k]);
@@ -1113,7 +1148,7 @@ void finish_energy(int i, float e) {
 		e += take;
 		saf(i, F_RESERVE, rs - take);
 	}
-	e = min(e, af(i, F_BIOMASS) * P[P_ECAP]);
+	e = min(e, max(af(i, F_BIOMASS) * P[P_ECAP], jump_energy(i)));   // (or what its next jump needs)
 	saf(i, F_ENERGY, e);
 	if (e < 0.0) {
 		if (i == PI[PI_IMMORTAL]) saf(i, F_ENERGY, 0.0);
@@ -1123,6 +1158,7 @@ void finish_energy(int i, float e) {
 void k_metab_request(int i) {
 	saf(i, F_GREQ, 0.0);
 	saf(i, F_SREQ, 0.0);
+	saf(i, F_BREQ, 0.0);
 	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
 	float step;
 	if (!metab_turn(i, step)) return;
@@ -1162,13 +1198,12 @@ void k_metab_request(int i) {
 				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
 					+ (P[P_MOVE_C] * GEN[o + G_MOB] + P[P_FLY_C] * GEN[o + G_FLY]) * (0.3 + moving)) * step;
 	}
-	float sreq = 0.0, g = 0.0;
-	// growth wanted (it takes the soil's answer in K_METAB_APPLY)
+	float sreq = 0.0, g = 0.0, breq = 0.0;
+	// healing wanted (bitten: back to its life stage's body; it takes the soil's answer in
+	// K_METAB_APPLY)
 	if (e > 0.0 && GEN[o + G_UPTAKE] > 0.0) {
-		// a plant towards its adult mass (its stages come with age), a mover this stage's
-		int stages = max(int(GEN[o + G_STAGES]), 1);
 		bool plant = ai(i, I_TIER) == 0;
-		float target = plant ? adult : adult * float(ai(i, I_STAGE) + 1) / float(stages);
+		float target = adult;
 		if (mass < target) {
 			g = min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * mass * step, target - mass);
 			g = min(g, GEN[o + G_UPTAKE] * P[P_UPTAKE_RATE] * s * s * step);   // roots: size²
@@ -1179,16 +1214,26 @@ void k_metab_request(int i) {
 			if (g <= 1e-6) g = 0.0;
 		}
 	}
-	// Growth until full size; then a plant's seeds, from its spare energy: what it has above
-	// seed_keep x its store's size (energy_cap x its mass), at most growth x grow_rate x its mass
-	// per s (grow_cost + child_energy per unit of seed mass, elements from the soil): never in debt.
-	// A litter's worth: it breeds (k_repro). (sys_metabolism)
-	// (a mover, in its last stage, if it has roots: at its growth rate x its litter's mass, a fixed
-	// draw; what it eats fills it too: k_eat)
-	bool full = mass >= adult * 0.999 && (ai(i, I_TIER) == 0
-			|| (GEN[o + G_UPTAKE] > 0.0 && ai(i, I_STAGE) >= max(int(GEN[o + G_STAGES]), 1) - 1));
-	if (full) {                                   // seeds only once full size
-		float lit = GEN[o + G_OMASS] * float(max(int(GEN[o + G_LITTER]), 1));
+	// Its building store, once its body is whole: the next stage's extra matter from the soil,
+	// through its roots (uptake x uptake_rate x size²), at most growth x grow_rate x its mass
+	// per s (no energy now: grow_cost per unit at the jump, k_life). (sys_metabolism._fill_build)
+	bool whole = is_whole(mass, adult);
+	if (whole && GEN[o + G_UPTAKE] > 0.0 && ai(i, I_STAGE) < ai(i, I_NST) - 1) {
+		breq = stage_mass(i, ai(i, I_STAGE) + 1) - mass - af(i, F_BUILD);
+		breq = min(min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * mass * step, breq),
+				GEN[o + G_UPTAKE] * P[P_UPTAKE_RATE] * s * s * step);
+		if (breq <= 1e-6) breq = 0.0;
+	}
+	// In a stage that makes seeds (gene seeds), once whole: a plant's seeds, from its spare
+	// energy: what it has above seed_keep x its store's size (energy_cap x its mass), at most
+	// growth x grow_rate x its mass per s (grow_cost + child_energy per unit of seed mass,
+	// elements from the soil): never in debt. A litter's worth: it breeds (k_repro). A child:
+	// a newborn with its first stage's body. (sys_metabolism)
+	// (a mover, if it has roots: at its growth rate x its litter's mass, a fixed draw; what it
+	// eats fills it too: k_eat)
+	bool full = whole && GEN[o + G_SEEDS] >= 0.5 && (ai(i, I_TIER) == 0 || GEN[o + G_UPTAKE] > 0.0);
+	if (full) {
+		float lit = stage_mass(i, 0) * float(max(int(GEN[o + G_LITTER]), 1));
 		if (ai(i, I_TIER) == 0) {
 			float per = P[P_GROW_COST] + P[P_CHILD_E];
 			float spare = e - g * P[P_GROW_COST] - P[P_KEEP] * mass * P[P_ECAP];
@@ -1197,14 +1242,15 @@ void k_metab_request(int i) {
 			sreq = min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * lit * step, 2.0 * lit - af(i, F_STORE));   // (no pause between litters)
 		if (sreq <= 1e-6) sreq = 0.0;
 	}
-	if (g + sreq > 0.0) {                         // body and seeds: from the soil under it
+	if (g + sreq + breq > 0.0) {                  // body, building store and seeds: from the soil under it
 		vec4 comp = comp_of(o);
 		int c = soil_cell(pos_of(i));
 		for (int k = 0; k < NE; k++)
-			if (comp[k] > 1e-6) atomicAdd(SDEM[c * NE + k], int(ceil((g + sreq) * comp[k] * P[P_SS])));
+			if (comp[k] > 1e-6) atomicAdd(SDEM[c * NE + k], int(ceil((g + sreq + breq) * comp[k] * P[P_SS])));
 		saf(i, F_ENERGY, e);
 		saf(i, F_GREQ, g);
 		saf(i, F_SREQ, sreq);
+		saf(i, F_BREQ, breq);
 		return;
 	}
 	finish_energy(i, e);
@@ -1217,16 +1263,17 @@ void k_soil_scale(int o) {
 }
 void k_metab_apply(int i) {
 	if (i >= count()) return;
-	float gb = af(i, F_GREQ), sr = af(i, F_SREQ);
-	if (gb + sr <= 0.0) return;
+	float gb = af(i, F_GREQ), sr = af(i, F_SREQ), br = af(i, F_BREQ);
+	if (gb + sr + br <= 0.0) return;
 	saf(i, F_GREQ, 0.0);
 	saf(i, F_SREQ, 0.0);
+	saf(i, F_BREQ, 0.0);
 	int o = i * G;
 	vec4 comp = comp_of(o);
 	int c = soil_cell(pos_of(i));
 	float s = 1.0;
 	for (int k = 0; k < NE; k++) if (comp[k] > 1e-6) s = min(s, SSCALE[c * NE + k]);
-	float g = (gb + sr) * s;
+	float g = (gb + sr + br) * s;
 	vec4 el = elem_of(i);
 	float added = 0.0;
 	for (int k = 0; k < NE; k++) {
@@ -1241,9 +1288,11 @@ void k_metab_apply(int i) {
 	float e = af(i, F_ENERGY);
 	if (added > 0.0) {
 		set_elem(i, el);
-		float seed = added * sr / (gb + sr);         // (its seed store's part: same elements)
-		float body = added - seed;
+		float seed = added * sr / (gb + sr + br);    // (its seed store's part: same elements)
+		float bld = added * br / (gb + sr + br);     // (its building store's part: paid at the jump)
+		float body = added - seed - bld;
 		saf(i, F_STORE, af(i, F_STORE) + seed);
+		saf(i, F_BUILD, af(i, F_BUILD) + bld);
 		// (its body: never more than the energy it had; float rounding of the element units
 		// could leave a tiny debt and starve a plant that spent all on growth)
 		e -= min(body * P[P_GROW_COST], max(e, 0.0)) + seed * (P[P_GROW_COST] + P[P_CHILD_E]);
@@ -1264,15 +1313,54 @@ void k_life(int i) {
 	int S = max(PI[PI_LIFE_EVERY], 1);
 	if (i % S != PI[PI_TICK] % S) return;
 	int o = i * G;
-	float age = af(i, F_AGE) + P[P_DT] * float(S);
+	float step = P[P_DT] * float(S);
+	float age = af(i, F_AGE) + step;
 	saf(i, F_AGE, age);
-	int stages = max(int(GEN[o + G_STAGES]), 1);
+	float st = af(i, F_STAGET) + step;
+	saf(i, F_STAGET, st);
+	if (age * GEN[o + G_AGING] * P[P_AGESP] >= 1.0 && i != PI[PI_IMMORTAL]) { kill(i, D_OLD); return; }   // worn out
+	// Its next life stage (sys_lifecycle): after stage_time in this one; a bigger body once its
+	// building store holds the extra matter and it can pay it (grow_cost per unit) and keep
+	// stage_reserve x the next body's store; a plant only if the new body has room.
 	int stage = ai(i, I_STAGE);
-	if (stage < stages - 1) {
-		float target = adult_mass(o) * float(stage + 1) / float(stages);   // (plants too: by mass)
-		if (af(i, F_BIOMASS) >= target * 0.95) sai(i, I_STAGE, stage + 1);
+	if (stage >= ai(i, I_NST) - 1 || st < GEN[o + G_STIME]) return;
+	int s = stage + 1;
+	int b = i * LG + s * G;
+	float m = af(i, F_BIOMASS);
+	float m2 = stage_mass(i, s);
+	float d = m2 - m;
+	float e = af(i, F_ENERGY);
+	if (d > 0.0) {
+		// (the soil gives whole units: its store may stop a unit short per element; healing
+		// makes up for that after the jump)
+		if (af(i, F_BUILD) < d - float(NE) / P[P_SS] - 1e-4) return;
+		if (e + 1e-4 < d * P[P_GROW_COST] + GEN[o + G_SRES] * P[P_ECAP] * m2) return;   // (its store holds exactly that: float rounding)
+		if (P[P_EXCL] > 0.5 && ai(i, I_TIER) == 0) {
+			vec4 bd = body_v(LIFE[b + G_MAXS], LIFE[b + G_WIDTH], size_of(m2), leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]));
+			if (!fits(i, pos_of(i), bd, 1e-6)) return;   // (step > 0: crowns may overlap, as it grows: sys_lifecycle)
+		}
+		float take = min(d, af(i, F_BUILD));
+		saf(i, F_BUILD, af(i, F_BUILD) - take);
+		m += take;
+		saf(i, F_ENERGY, e - take * P[P_GROW_COST]);
+	} else if (d < 0.0) {                         // smaller: what it loses to the soil (litter, no energy back)
+		vec4 el = elem_of(i);
+		float f = -d / max(el.x + el.y + el.z + el.w, 1e-6);
+		int c = soil_cell(pos_of(i));
+		for (int k = 0; k < NE; k++) {
+			float given = give_soil(c, k, el[k] * f);
+			el[k] -= given;
+			m -= given;
+		}
+		set_elem(i, el);
 	}
-	if (age * GEN[o + G_AGING] * P[P_AGESP] >= 1.0 && i != PI[PI_IMMORTAL]) kill(i, D_OLD);   // worn out
+	saf(i, F_BIOMASS, m);
+	saf(i, F_SIZE, size_of(m));
+	for (int k = 0; k < G; k++) GEN[o + k] = LIFE[b + k];   // its genes: the new stage's
+	sai(i, I_STAGE, s);
+	saf(i, F_STAGET, 0.0);
+	sai(i, I_TIER, (GEN[o + G_MOB] > 0.05 || GEN[o + G_FLY] > 0.05) ? 1 : 0);
+	if (ai(i, I_TIER) == 0) outer_seen(body_of(o, size_of(m)));
 }
 
 // ---- reproduction (sys_reproduction.gd): children are queued, born in K_SPAWN
@@ -1281,10 +1369,9 @@ void k_repro(int i) {
 	int S = max(PI[PI_REPRO_EVERY], 1);
 	if (i % S != PI[PI_TICK] % S) return;
 	int o = i * G;
-	if (ai(i, I_TIER) != 0 && ai(i, I_STAGE) < max(int(GEN[o + G_STAGES]), 1) - 1)
-		return;                                   // a mover: not adult (a plant breeds once big enough for a litter)
+	if (GEN[o + G_SEEDS] < 0.5) return;           // this life stage makes no seeds (its store waits)
 	int litter = max(int(GEN[o + G_LITTER]), 1);
-	float child_mass = GEN[o + G_OMASS];
+	float child_mass = stage_mass(i, 0);          // (a child: born with its first stage's body)
 	float mass_cost = child_mass * float(litter);
 	float energy_cost = mass_cost * P[P_CHILD_E];
 	float biomass = af(i, F_BIOMASS);
@@ -1302,7 +1389,7 @@ void k_repro(int i) {
 	for (int c = 0; c < litter * litters; c++) {
 		int q = atomicAdd(HDR[H_QUEUE_N], 1);
 		if (q >= PI[PI_QCAP]) break;              // queue full: no birth, nothing moved
-		share = child_mass / max(biomass + store, 1e-6);   // (from its store; its body stays)
+		share = child_mass / max(biomass + store + af(i, F_BUILD), 1e-6);   // (from its store; its body stays)
 		vec4 body = el * share;
 		el -= body;
 		store = max(store - child_mass, 0.0);
@@ -1317,37 +1404,61 @@ void k_repro(int i) {
 		QI[q * QIS] = ai(i, I_LINEAGE);
 		QI[q * QIS + 1] = i;
 		QI[q * QIS + 2] = ai(i, I_CLADE);
-		// mutated copy of the genome
-		float rate = GEN[o + G_MUTATION] * P[P_MUT_SCALE];
-		for (int k = 0; k < G; k++) {
-			float v = GEN[o + k];
-			int gb = k * 4;
-			int flags = int(GINFO[gb + 3]);
-			if (rate > 0.0 && (flags & 2) != 0 && rnd() <= rate) {
-				float lo = GINFO[gb];
-				float hi = GINFO[gb + 1];
-				if ((flags & 8) != 0) {
-					lo = P[P_IMMB];                          // by a factor; below its floor (lo): 0
-					if (v <= 0.0) v = lo * exp(abs(rndn()) * GINFO[gb + 2]);   // (from 0: always out, at the floor or just above)
-					else {
-						v = v * exp(rndn() * GINFO[gb + 2]);
-						v = v < lo ? 0.0 : min(v, hi);
+		// mutated copy of the genome: every life stage, each at its own mutation gene
+		// (EvoGenome.mutate); then, with chance stage_mutation, a stage more (a copy of one,
+		// after it) or one less (MAX_STAGES at most, 1 at least)
+		int n = ai(i, I_NST);
+		int qg = q * LG;
+		for (int t = 0; t < n; t++) {
+			int lb = i * LG + t * G;
+			float rate = LIFE[lb + G_MUTATION] * P[P_MUT_SCALE];
+			for (int k = 0; k < G; k++) {
+				float v = LIFE[lb + k];
+				int gb = k * 4;
+				int flags = int(GINFO[gb + 3]);
+				if (rate > 0.0 && (flags & 2) != 0 && rnd() <= rate) {
+					float lo = GINFO[gb];
+					float hi = GINFO[gb + 1];
+					if ((flags & 8) != 0) {
+						lo = P[P_IMMB];                          // by a factor; below its floor (lo): 0
+						if (v <= 0.0) v = lo * exp(abs(rndn()) * GINFO[gb + 2]);   // (from 0: always out, at the floor or just above)
+						else {
+							v = v * exp(rndn() * GINFO[gb + 2]);
+							v = v < lo ? 0.0 : min(v, hi);
+						}
 					}
+					else if ((flags & 4) != 0) v = clamp(v * exp(rndn() * GINFO[gb + 2]), lo, hi);   // by a factor
+					else v = clamp(v + rndn() * GINFO[gb + 2] * (hi - lo), lo, hi);
+					if ((flags & 1) != 0) v = (flags & 4) != 0 ? clamp(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), lo, hi) : round(v);   // (by a factor: random rounding, EvoGenome.mutate)
 				}
-				else if ((flags & 4) != 0) v = clamp(v * exp(rndn() * GINFO[gb + 2]), lo, hi);   // by a factor
-				else v = clamp(v + rndn() * GINFO[gb + 2] * (hi - lo), lo, hi);
-				if ((flags & 1) != 0) v = (flags & 4) != 0 ? clamp(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), lo, hi) : round(v);   // (by a factor: random rounding, EvoGenome.mutate)
+				QGEN[qg + t * G + k] = v;
 			}
-			QGEN[q * G + k] = v;
 		}
-		// its width and height in steps of size_step, at least one step (EvoGenome.snap_size:
-		// random rounding, so small changes still move it on average)
+		if (P[P_SMUT] > 0.0 && P[P_MUT_SCALE] > 0.0 && rnd() < P[P_SMUT] * P[P_MUT_SCALE]) {
+			int sa = min(int(rnd() * float(n)), n - 1);
+			if (rnd() < 0.5) {
+				if (n < MS) {                         // a copy of stage sa, after it
+					for (int t = n - 1; t > sa; t--)
+						for (int k = 0; k < G; k++) QGEN[qg + (t + 1) * G + k] = QGEN[qg + t * G + k];
+					for (int k = 0; k < G; k++) QGEN[qg + (sa + 1) * G + k] = QGEN[qg + sa * G + k];
+					n++;
+				}
+			} else if (n > 1) {                       // stage sa gone
+				for (int t = sa; t < n - 1; t++)
+					for (int k = 0; k < G; k++) QGEN[qg + t * G + k] = QGEN[qg + (t + 1) * G + k];
+				n--;
+			}
+		}
+		QI[q * QIS + 3] = n;
+		// its width and height in steps of size_step, every stage, at least one step
+		// (EvoGenome.snap_size: random rounding, so small changes still move it on average)
 		if (P[P_SSTEP] > 0.0) {
-			for (int t = 0; t < 2; t++) {
-				int k = t == 0 ? G_MAXS : G_WIDTH;
-				float v = QGEN[q * G + k] / P[P_SSTEP];
+			for (int t = 0; t < n * 2; t++) {
+				int k = (t & 1) == 0 ? G_MAXS : G_WIDTH;
+				int x = qg + (t >> 1) * G + k;
+				float v = QGEN[x] / P[P_SSTEP];
 				v = max(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), 1.0) * P[P_SSTEP];
-				QGEN[q * G + k] = min(v, GINFO[k * 4 + 1]);
+				QGEN[x] = min(v, GINFO[k * 4 + 1]);
 			}
 		}
 		made++;
@@ -1473,7 +1584,7 @@ void k_spawn(int q) {
 	vec4 body = vec4(QF[qb + 4], QF[qb + 5], QF[qb + 6], QF[qb + 7]);
 	// A seed that lives on light sprouts only with light enough (not under, or in, another
 	// crown); a plant (doesn't move) doesn't sprout inside another plant (rule exclusion)
-	int qg = q * G;
+	int qg = q * LG;                              // (its genome: every life stage, the first first)
 	bool born = QI[q * QIS + 1] >= 0;
 	bool plant = QGEN[qg + G_MOB] <= 0.05 && QGEN[qg + G_FLY] <= 0.05;
 	bool sunny = QGEN[qg + G_PHOTO] > 0.05;
@@ -1539,11 +1650,14 @@ void k_spawn(int q) {
 	saf(i, F_LIGHT, 1.0);
 	saf(i, F_SHARE, 1.0);
 	saf(i, F_WANDER, float(i % 628) * 0.01);
-	for (int g = 0; g < G; g++) GEN[i * G + g] = QGEN[q * G + g];
+	int nst = clamp(QI[q * QIS + 3], 1, MS);
+	for (int g = 0; g < G; g++) GEN[i * G + g] = QGEN[qg + g];   // its first life stage's genes
+	for (int g = 0; g < LG; g++) LIFE[i * LG + g] = g < nst * G ? QGEN[qg + g] : 0.0;
 	int o = i * G;
 	sai(i, I_TIER, (GEN[o + G_MOB] > 0.05 || GEN[o + G_FLY] > 0.05) ? 1 : 0);
 	if (ai(i, I_TIER) == 1) atomicAdd(HDR[H_MOVERS_NOW], 1);
 	sai(i, I_STAGE, 0);
+	sai(i, I_NST, nst);
 	sai(i, I_LINEAGE, QI[q * QIS]);
 	sai(i, I_PARENT, QI[q * QIS + 1]);
 	sai(i, I_CLADE, born ? clade_for_birth(i * G, QI[q * QIS + 2], QI[q * QIS]) : QI[q * QIS + 2]);

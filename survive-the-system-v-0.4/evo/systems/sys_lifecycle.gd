@@ -50,7 +50,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 			if d > 0.0:
 				if p.build[i] < d - 1e-4:
 					continue                      # its building store isn't full yet
-				if p.energy[i] < d * gc + gen[o + _sres] * cap * m2:
+				if p.energy[i] + 1e-4 < d * gc + gen[o + _sres] * cap * m2:   # (its store holds exactly that: float rounding)
 					continue                      # can't pay it and keep its reserve yet
 				if w.light.excl and p.tier[i] == 0:
 					var L := G * EvoRegistry.MAX_STAGES
