@@ -59,6 +59,25 @@ static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, scale := 1
 	return out
 
 
+## Its width and height (genes width, max_size) in steps of `step` m, at least one step
+## (rule size_step; 0: off). With rng: random rounding (2.3 steps -> 3 one time in 3), so
+## small mutations still move a size on average; without: to the nearest step.
+static func snap_size(g: PackedFloat32Array, step: float, rng: RandomNumberGenerator = null) -> PackedFloat32Array:
+	if step <= 0.0:
+		return g
+	var out := g
+	for id in ["max_size", "width"]:
+		var k := EvoRegistry.index_of(id)
+		var v := g[k] / step
+		var n := (floorf(v) + (1.0 if rng.randf() < v - floorf(v) else 0.0)) if rng != null else roundf(v)
+		var w := minf(maxf(n, 1.0) * step, float(EvoRegistry.GENES[k]["max"]))
+		if w != g[k]:
+			if out == g:
+				out = g.duplicate()
+			out[k] = w
+	return out
+
+
 ## Body proportions of the elements (sum = 1), from the composition genes.
 static func composition(g: PackedFloat32Array) -> PackedFloat32Array:
 	var c := PackedFloat32Array()

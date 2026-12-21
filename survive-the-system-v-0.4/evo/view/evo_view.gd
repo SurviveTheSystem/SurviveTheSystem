@@ -6,16 +6,11 @@ extends Node3D
 ## thousands stay cheap. Options (Settings > Rendering): billboard upright (turns around Y
 ## only), round or square, lit or flat colours, size, which layers show.
 ##
-## Plants as "stem + crown" (plant_shape 1): two shapes per plant, from the same instances:
-## its stem (an upright square, as wide as its stem, stem_width at least, as tall as its
-## stem; none if it has none) and its crown, its body, drawn as bodies are (the billboard,
-## round or square of the settings), as wide as its crown x crown_scale, from its stem's top
-## to its own top. Animals stay one shape.
-## Plants as "stem + crown, panels" (plant_shape 2): the crown as a cylinder seen from two
-## sides, two panels: an upright rectangle (as wide as the crown, as tall; it turns around Y
-## to face the camera) and a flat disc lying at the crown's top (its width).
-## The instance's basis carries the stem: its width in column 0's y, its height in column
-## 2's y (the GPU's k_draw writes the same).
+## Shapes (Settings > Rendering): a sphere (a disc shaded like a ball), a square, or for plants
+## "top + body" (plant_shape 1): two shapes from the same instances, its body (an upright
+## square, as wide and as tall as the plant, turning around Y to face the camera; its width x
+## body_scale) and its top (a flat disc lying on it, its crown's width x top_scale). Animals
+## stay spheres then.
 ##
 ## Two layers, for speed with many plants:
 ##   movers            redrawn every frame (few)
@@ -48,18 +43,18 @@ var outline := 1.5:                            # dark border, in pixels (0: none
 	set(v):
 		outline = v
 		_param("outline", v)
-var plant_shape := 0:                          # plants: 0 one shape (as animals), 1 stem + crown, 2 stem + crown as two panels
+var plant_shape := 0:                          # plants: 0 one shape (sphere or square, as animals), 1 top + body
 	set(v):
-		plant_shape = v
+		plant_shape = clampi(v, 0, 1)
 		_apply_plant_shape()
-var stem_width := 0.05:                        # stem + crown: the least width a core is drawn (m)
+var body_scale := 1.0:                         # top + body: the body square's width x this (its height stays)
 	set(v):
-		stem_width = v
-		_param("stem_width", v)
-var crown_scale := 1.0:                        # stem + crown: the crown disc's width x this
+		body_scale = v
+		_param("body_scale", v)
+var top_scale := 1.0:                          # top + body: the top disc's width x this
 	set(v):
-		crown_scale = v
-		_param("crown_scale", v)
+		top_scale = v
+		_param("top_scale", v)
 ## Colour by a gene instead of the body's elements: its index (-1: elements), its range,
 ## log scale or not. Gold = low, blue = high (as the strategy map). set_color_gene().
 var color_gene := -1
@@ -96,16 +91,13 @@ uniform bool round_shape = true;
 uniform bool lit = true;
 uniform float size_scale = 1.0;
 uniform float outline = 1.5;
-uniform int shape_mode = 0;                    // 0 one shape, 1 stem, 2 crown, 3 crown's flat top (EvoView.plant_shape)
-uniform bool panels = false;                   // crown (2): an upright rectangle (plant_shape 2)
-uniform float stem_width = 0.05;
-uniform float crown_scale = 1.0;
+uniform int shape_mode = 0;                    // 0 one shape, 2 body (an upright square), 3 its top (a flat disc) (EvoView.plant_shape)
+uniform float body_scale = 1.0;
+uniform float top_scale = 1.0;
 
 void vertex() {
 	// The instance's size (its scale) and place; the quad turned to the camera
 	vec3 sc = vec3(MODEL_MATRIX[0].x, MODEL_MATRIX[1].y, MODEL_MATRIX[2].z) * size_scale;
-	float core_w = MODEL_MATRIX[0].y;
-	float core_h = MODEL_MATRIX[2].y;
 	float top = MODEL_MATRIX[1].y;
 	vec4 origin = MODEL_MATRIX[3];
 	float ground = origin.y - 0.5 * top;
@@ -113,22 +105,16 @@ void vertex() {
 	mat4 upright = mat4(vec4(normalize(cross(vec3(0.0, 1.0, 0.0), INV_VIEW_MATRIX[2].xyz)), 0.0),
 			vec4(0.0, 1.0, 0.0, 0.0),
 			vec4(normalize(cross(INV_VIEW_MATRIX[0].xyz, vec3(0.0, 1.0, 0.0))), 0.0), origin);
-	if (shape_mode == 1) {                        // core: upright, from the ground to its top
+	float bh = max(top, 0.05) * size_scale;        // top + body: the body's drawn height (its real height)
+	if (shape_mode == 2) {                        // body: an upright square from the ground, as wide and tall as it
+		float bw = sc.x * body_scale;
+		origin.y = ground + 0.5 * bh;
 		basis = upright;
-		origin.y = ground + 0.5 * core_h;
 		basis[3] = origin;
-		float cw = max(core_w, stem_width);
-		sc = vec3(cw, max(core_h, 0.01), cw);
-	} else if (shape_mode == 2) {                 // crown (its body): on its stem, drawn as bodies are
-		float dc = sc.x * crown_scale;
-		float chh = max(top - core_h, 0.05);
-		origin.y = ground + core_h + 0.5 * chh;
-		basis = (y_billboard || panels) ? upright : mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], origin);
-		basis[3] = origin;
-		sc = vec3(dc, chh * size_scale * crown_scale, dc);
-	} else if (shape_mode == 3) {                 // the crown's flat top: a disc lying at its top
-		float dc = sc.x * crown_scale;
-		origin.y = ground + core_h + max(top - core_h, 0.05) * size_scale * crown_scale;
+		sc = vec3(bw, bh, bw);
+	} else if (shape_mode == 3) {                 // its top: a flat disc lying on the body's top
+		float dc = sc.x * top_scale;
+		origin.y = ground + bh + 0.01;
 		basis = mat4(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0, 0.0, -1.0, 0.0), vec4(0.0, 1.0, 0.0, 0.0), origin);
 		sc = vec3(dc, dc, 1.0);
 	} else if (y_billboard) {
@@ -144,7 +130,7 @@ void vertex() {
 void fragment() {
 	vec2 d = UV * 2.0 - 1.0;
 	float r2 = dot(d, d);
-	bool rnd = shape_mode == 3 || (shape_mode != 1 && !(shape_mode == 2 && panels) && round_shape);   // (stems, panels: square; tops: round)
+	bool rnd = shape_mode == 3 || (shape_mode == 0 && round_shape);   // (bodies: square; tops: round)
 	if (rnd && r2 > 1.0) {
 		discard;
 	}
@@ -177,13 +163,11 @@ void fragment() {
 """
 
 var _mat := ShaderMaterial.new()
-var _stem_mat := ShaderMaterial.new()          # stem + crown: the plants' stems
-var _crown_mat := ShaderMaterial.new()         # ... and their crowns
+var _body_mat := ShaderMaterial.new()          # top + body: the plants' bodies
 var _movers := MultiMeshInstance3D.new()
 var _still: Array[MultiMeshInstance3D] = []
-var _crowns: Array[MultiMeshInstance3D] = []   # stem + crown: the same plants again, as crowns
-var _lid_mat := ShaderMaterial.new()           # stem + crown as panels: the crowns' flat tops
-var _lids: Array[MultiMeshInstance3D] = []     # ... the same plants a third time
+var _lid_mat := ShaderMaterial.new()           # top + body: their tops
+var _lids: Array[MultiMeshInstance3D] = []     # ... the same plants again, as tops
 var _buf := PackedFloat32Array()
 var _still_timer := 0.0
 var _chunk := 0                                # plants: the next part to redraw
@@ -199,29 +183,25 @@ func _init() -> void:
 	var sh := Shader.new()
 	sh.code = SHADER
 	_mat.shader = sh
-	_stem_mat.shader = sh
-	_stem_mat.set_shader_parameter("shape_mode", 1)
-	_crown_mat.shader = sh
-	_crown_mat.set_shader_parameter("shape_mode", 2)
+	_body_mat.shader = sh
+	_body_mat.set_shader_parameter("shape_mode", 2)
 	_lid_mat.shader = sh
 	_lid_mat.set_shader_parameter("shape_mode", 3)
 
 
 ## A shader setting for every shape.
 func _param(name: String, v: Variant) -> void:
-	for m in [_mat, _stem_mat, _crown_mat, _lid_mat]:
+	for m in [_mat, _body_mat, _lid_mat]:
 		m.set_shader_parameter(name, v)
 
 
-## Plants as one shape, or as stem + crown: the plants' layer drawn as stems, and again
-## (the same instances) as crowns.
+## Plants as one shape, or as top + body: the plants' layer drawn as bodies, and again
+## (the same instances) as tops. (Corpses in that layer too: drawn the same way.)
 func _apply_plant_shape() -> void:
-	var two := plant_shape >= 1
-	_crown_mat.set_shader_parameter("panels", plant_shape == 2)
+	var two := plant_shape == 1
 	for k in _still.size():
-		_still[k].material_override = _stem_mat if two else null
-		_crowns[k].visible = two and show_still
-		_lids[k].visible = plant_shape == 2 and show_still
+		_still[k].material_override = _body_mat if two else null
+		_lids[k].visible = two and show_still
 
 
 func _ready() -> void:
@@ -242,12 +222,6 @@ func _ready() -> void:
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mmi)
 	for k in CHUNKS:                              # (sharing the plants' instances)
-		var c := MultiMeshInstance3D.new()
-		c.multimesh = _still[k].multimesh
-		c.material_override = _crown_mat
-		c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_crowns.append(c)
-		add_child(c)
 		var l := MultiMeshInstance3D.new()
 		l.multimesh = _still[k].multimesh
 		l.material_override = _lid_mat

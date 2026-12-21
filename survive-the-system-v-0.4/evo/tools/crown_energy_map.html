@@ -37,10 +37,10 @@ select option{color:#1a1a1a}
 <script>
 const S={lo:[0.05,3,0.01,0.62,'best light'],ph:[0,1,0.01,1,'photo'],gr:[0.01,1,0.01,0.1,'growth'],ag:[0,0.5,0.001,0.023,'aging'],
 sky:[0,1.5,0.01,1,'sky light'],ch:[0,40,0.5,4,'canopy top m'],lu:[0,1,0.01,0.22,'light below'],
-pr:[0,3,0.05,1.2,'photo_rate'],pc:[0,1,0.01,0.2,'photo_cost'],dm:[0,0.3,0.005,0.05,'light_damage'],lme:[0,1,0.05,0.5,'leaf_mass_exp'],gu:[0,1,0.05,0.3,'growth_upkeep'],lup:[0,1,0.05,0.4,'life_upkeep'],lh:[100,10000,100,2000,'life_half'],sp:[0.005,0.2,0.005,0.05,'aging_speed'],ub:[0,1,0.01,0.25,'upkeep_base'],bs:[0,0.2,0.002,0.02,'branch support s'],be:[2,10,0.5,3,'branch exponent'],hc:[0,2,0.01,0.05,'crown height h'],he:[1,10,0.5,2,'crown height exp.']};
-const groups={genes:['lo','ph','gr','ag'],envs:['sky','ch','lu'],rules:['pr','pc','dm','lme','gu','lup','lh','sp','ub','bs','be','hc','he']};
+pr:[0,3,0.05,1.2,'photo_rate'],lf:[0.1,4,0.05,1,'light_falloff'],lce:[0,1.5,0.05,0.5,'leaf_cost_exp'],sl:[0,2,0.05,1,'side_light'],pc:[0,1,0.01,0.2,'photo_cost'],lme:[0,1,0.05,0.5,'leaf_mass_exp'],gu:[0,1,0.05,0.3,'growth_upkeep'],lup:[0,1,0.05,0.4,'life_upkeep'],lh:[100,10000,100,2000,'life_half'],sp:[0.005,0.2,0.005,0.05,'aging_speed'],ub:[0,1,0.01,0.25,'upkeep_base'],bs:[0,0.2,0.001,0.08,'branch_support'],be:[0,3,0.05,1,'branch_height_exp'],hc:[0,2,0.01,0.2,'crown_height_cost']};
+const groups={genes:['lo','ph','gr','ag'],envs:['sky','ch','lu'],rules:['pr','lf','lce','sl','pc','lme','gu','lup','lh','sp','ub','bs','be','hc']};
 const v={};
-const W0=0.2,W1=40,H0=0.2,H1=30,N=64,L=52,T=12,PW=640-L-12,PH=440-T-40;
+const W0=0.25,W1=40,H0=0.25,H1=30,N=64,L=52,T=12,PW=640-L-12,PH=440-T-40;
 const cv=document.getElementById('cv'),cx=cv.getContext('2d');
 const dark=matchMedia('(prefers-color-scheme: dark)').matches;
 const MID=dark?[56,56,56]:[239,239,239],POS=dark?[51,140,237]:[37,125,224],NEG=dark?[235,98,99]:[236,70,71];
@@ -57,13 +57,13 @@ document.getElementById('pYou').onclick=()=>setAll(YOU);
 const RS=Object.assign({},DEF,{pc:0.15,lme:0.2,k:0.1,lup:0.2,lo:0.85,gr:0.1,ag:0.02,hs:20,ch:0});
 document.getElementById('pRs').onclick=()=>setAll(RS);
 document.getElementById('mode').onchange=draw;
-function calc(W,H){const p=v,A=Math.PI*W*W/4,V=A*H,Vw=A;   // only its top works; its volume costs
+function calc(W,H){const p=v,A=Math.PI*W*W/4,V=A*H,Vw=A+p.sl*Math.PI*W*H;   // top + side_light x side area works; its volume costs
 const b=Math.min(2*p.ph,1),dens=p.lme>0?1-b*(1-Math.pow(Math.min(Math.max(p.lo,1e-4),1),p.lme)):1;
 const Ws=0,M=Math.max(H*W*W*dens,1e-6);
 const top=H,f=Math.min(Math.max((top-(p.ch-4))/4,0),1),Lt=p.lu+(p.sky-p.lu)*f;
-const gain=p.ph*Vw*p.lo*p.pr*(Lt>0?Lt/(Lt+Math.max(p.lo,1e-3)):0),burn=p.ph*Vw*p.dm*Lt*Lt/Math.max(p.lo,1e-3),leaf=p.ph*V*p.lo*p.pc;
-const gup=p.gu*p.gr*V*p.lo,ls=p.lh>0?1/(1+p.lh*p.ag*p.sp):1,lup=p.lup*ls*V*p.lo,body=(M-b*M)*p.ub;
-const br=p.bs*1000*Math.pow(W/10,p.be),hh=p.hc*100*Math.pow(H/10,p.he),net=gain-burn-leaf-gup-lup-body-br-hh;return{net,gain,burn,leaf,gup,lup,body,br,hh,M,V,Ws,Lt,top}}
+const xl=Lt/Math.max(p.lo,1e-3),gain=p.ph*Vw*p.lo*p.pr*(Lt>0?0.5*xl*Math.exp((1-Math.pow(xl,Math.max(p.lf,0.05)))/Math.max(p.lf,0.05)):0),lc=Math.pow(Math.max(p.lo,1e-3),p.lce),burn=0,leaf=p.ph*V*lc*p.pc;
+const gup=p.gu*p.gr*V*lc,ls=p.lh>0?1/(1+p.lh*p.ag*p.sp):1,lup=p.lup*ls*V*lc,body=(M-b*M)*p.ub;
+const br=p.bs*W*W*W/Math.pow(Math.max(H,0.01),p.be)*p.lo,hh=p.hc*H*H*p.lo,net=gain-burn-leaf-gup-lup-body-br-hh;return{net,gain,burn,leaf,gup,lup,body,br,hh,M,V,Ws,Lt,top}}
 function val(c){const m=document.getElementById('mode').value;return m==='kg'?c.net/c.M:m==='leaf'?c.net/Math.max(c.V,1e-9):c.net}
 const wx=i=>W0*Math.pow(W1/W0,i/(N-1)),hy=j=>H0*Math.pow(H1/H0,j/(N-1));
 function col(t){const c=t>=0?POS:NEG,a=Math.min(Math.abs(t),1);return'rgb('+MID.map((m,i)=>Math.round(m+(c[i]-m)*Math.sqrt(a))).join(',')+')'}

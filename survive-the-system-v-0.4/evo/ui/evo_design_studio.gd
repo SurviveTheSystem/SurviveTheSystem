@@ -742,7 +742,7 @@ func _update_costs() -> void:
 		row.tooltip_text = ("Everything its leaves cost: by its volume (top area x height). Their upkeep (rule photo_cost), " +
 				"its growth capacity (rule growth_upkeep x growth gene) and its long life (rule life_upkeep x lifespan / (lifespan + life_half)), per m³ of plant, always. " +
 				"All x its best light: shade leaves are thin and cheap. And light damage on the leaves that work " +
-				"(rule light_damage x L² / best light; only its top area works). " +
+				"(none apart: its light curve falls by itself above its best light). " +
 				"And its shape: its crown's side branches (rule branch_support x width³ / total height^branch_height_exp) and its height (rule crown_height_cost x height²)")
 		var l := _text("Leaf costs")
 		l.custom_minimum_size.x = 150
@@ -822,7 +822,7 @@ func _update_costs() -> void:
 		_resp_chart.light = _env_light.value
 		_resp_chart.tooltip_text = ("An adult's leaves: energy they make (less their light damage) by light. Best light %.2f: their capacity, " +
 				"they make at most photo_rate x it, half of it at light %.2f; sun leaves make more but cost more to keep, shade leaves are " +
-				"cheap. Too much light for them burns (rule light_damage): the curve falls again in strong light") % [lr["opt"], lr["opt"]]
+				"cheap. Its curve peaks at its best light and falls again in stronger light") % [lr["opt"], lr["opt"]]
 		_resp_chart.queue_redraw()
 		var comp: float = lr["comp"]
 		var g2 := GridContainer.new()
@@ -1035,7 +1035,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 		grid.add_child(cell)
 	_glance_box.add_child(grid)
 	if _upkeep_open:                              # its upkeep, part by part (after it starved: added in)
-		for r in [["leaves", "up_leaves", "Its leaves' upkeep and light damage (rules photo_cost, light_damage)"],
+		for r in [["leaves", "up_leaves", "Its leaves' upkeep (rule photo_cost)"],
 				["body", "up_body", "Its body's upkeep (rule upkeep_base; a plant pays none)"],
 				["growth upkeep", "up_growth", "Its growth capacity, always (rule growth_upkeep x growth gene x leaf area x best light)"],
 				["life upkeep", "up_life", "A long life, always (rule life_upkeep x lifespan / (lifespan + life_half) x leaf volume x best light)"],

@@ -122,11 +122,13 @@ static func disc_overlap(r1: float, r2: float, d: float) -> float:
 	return a1 + a2 - a3
 
 
-## Its leaves (bd: body()): x = its volume (top area x height: what they cost), y = its top
-## area (what works: only its top layer gets light; its thickness doesn't help).
-static func leaf_volume(bd: Vector4) -> Vector2:
+## Its leaves (bd: body()): x = its volume (top area x height: what they cost), y = the area
+## that works: its top area + side x its side area (π width x height; rule side_light), in the
+## light that reaches its top.
+static func leaf_volume(bd: Vector4, side: float) -> Vector2:
 	var A := PI * bd.z * bd.z
-	return Vector2(A * maxf(bd.w - bd.y, 0.0), A)
+	var h := maxf(bd.w - bd.y, 0.0)
+	return Vector2(A * h, A + side * 2.0 * PI * bd.z * h)
 
 
 ## Its crown's top area (π r², its footprint: what it shades, where it gets light).
@@ -318,21 +320,18 @@ func _fill_exp() -> void:
 		_exp[i] = exp(-EXP_MAX * (i + 0.5) / EXP_N)
 
 
-## Its leaves' light curve, one gene (lo: light_opt, their capacity). Per unit of leaf and
-## of photo, at light L (sky x the leaves above):
-##     energy in  = photo_rate x lo x L / (L + lo)     (response: L / (L + lo))
-##     costs      = photo_cost x lo                    (and the other upkeep x lo)
-##     damage     = light_damage x L² / lo             (damage: L² / lo)
-## It saturates at photo_rate x lo, half of it at L = lo. Each light has its best leaf: with
-## c = the costs x lo / (photo x photo_rate) per unit of lo, the best lo in light L is about
-## L x (1/√c - 1) (= L at c 0.25); too much light for its leaves scorches them (damage:
-## shade leaves in full sun), too little doesn't pay their costs (sun leaves in shade).
-static func response(L: float, lo: float) -> float:
-	return L / (L + maxf(lo, 1e-3)) if L > 0.0 else 0.0
-
-
-static func damage(L: float, lo: float) -> float:
-	return L * L / maxf(lo, 1e-3)
+## Its leaves' light curve, one gene (lo: light_opt, their best light). Per unit of leaf and
+## of photo, at light L (sky x the leaves above), x = L / lo, k = rule light_falloff:
+##     energy in  = photo_rate x lo x 0.5 x x x exp((1 - x^k) / k)   (response)
+##     costs      = photo_cost x lo^leaf_cost_exp      (and the other leaf upkeep)
+## It peaks exactly at L = lo (photo_rate x lo / 2), and falls on both sides: too little light
+## for its leaves, or too much (shade leaves in full sun), the faster the higher k.
+static func response(L: float, lo: float, k: float) -> float:
+	if L <= 0.0:
+		return 0.0
+	var x := L / maxf(lo, 1e-3)
+	k = maxf(k, 0.05)
+	return 0.5 * x * exp((1.0 - pow(x, k)) / k)
 
 
 ## Shade (0..1) at p for a body this tall (movers: they get the leaves above them).

@@ -75,14 +75,15 @@ static func food_value(g: PackedFloat32Array, food: PackedFloat32Array, rules: D
 
 ## A plant's shape costs per second (bd: its body now, EvoLight.body), the same on the CPU and
 ## GPU (sys_metabolism, evo_gpu_shader): its crown's side branches, rule branch_support x
-## width³ / top^branch_height_exp (top: its total height, stem + crown, 1 m or more: a tall
-## plant holds wide branches more cheaply); its crown's height, rule crown_height_cost x
-## height² (its height: from the ground, no stem).
+## width³ / height^branch_height_exp (any height, 1 cm or more: a plant wide for its height pays,
+## at every size; exp 1: per kg about branch_support x width / height²); its height, rule crown_height_cost x
+## height² (its height: from the ground, no stem). (energy_at: x its best light, like its leaves'
+## other costs.)
 static func shape_cost(bd: Vector4, rules: Dictionary) -> float:
 	var cw := 2.0 * bd.z
 	var ch := maxf(bd.w - bd.y, 0.0)
 	var c := float(rules.get("branch_support", 0.08)) * cw * cw * cw \
-			/ pow(maxf(bd.w, 1.0), float(rules.get("branch_height_exp", 0.35))) \
+			/ pow(maxf(bd.w, 0.01), float(rules.get("branch_height_exp", 1.0))) \
 			+ float(rules.get("crown_height_cost", 0.2)) * ch * ch
 	return c
 
@@ -91,30 +92,29 @@ static func shape_cost(bd: Vector4, rules: Dictionary) -> float:
 static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env := {}) -> Dictionary:
 	var s := pow(maxf(m, 0.0), 1.0 / 3.0)
 	var bd := EvoLight.body(g, 0, s, leaf_exp(rules))
-	var lv := EvoLight.leaf_volume(bd)
+	var lv := EvoLight.leaf_volume(bd, float(rules.get("side_light", 1.0)))
 	var leaf := lv.x                              # its volume: what its leaves cost
-	var work := lv.y                              # its top area: what works
+	var work := lv.y                              # its top + side area: what works
 	var light: float = env.get("light", float(rules.light))
 	var moving: float = env.get("moving", 0.0 if is_plant(g) else 0.5)
 	var eating: float = env.get("eating", 0.0 if gene(g, "bite") <= 0.05 else 0.5)
 	var food: PackedFloat32Array = env.get("food", PackedFloat32Array())
 	var photo := gene(g, "photo")
-	var lo := gene(g, "light_opt")                # its leaves' capacity: they make and cost x lo
+	var lo := gene(g, "light_opt")                # its leaves' capacity: they make x lo
+	var lc := pow(maxf(lo, 1e-3), float(rules.get("leaf_cost_exp", 0.5)))   # ... and cost x lo^leaf_cost_exp
 	var photo_in := photo * work * lo * float(rules.photo_rate) * float(env.get("share", 1.0)) \
-			* EvoLight.response(light, lo)
-	var leaf_cost := photo * leaf * lo * float(rules.photo_cost)
-	# too much light for its leaves: damage (rule light_damage x L² / best light)
-	var burn := photo * work * float(rules.get("light_damage", 0.05)) * float(env.get("share", 1.0)) \
-			* EvoLight.damage(light, lo)
+			* EvoLight.response(light, lo, float(rules.get("light_falloff", 1.0)))
+	var leaf_cost := photo * leaf * lc * float(rules.photo_cost)
+	var burn := 0.0                               # (too much light: in the curve itself, EvoLight.response)
 	var bite := gene(g, "bite") * float(rules.bite_rate) * maxf(s, 0.2) * eating   # mass / s
 	var food_in := bite * food_value(g, food, rules) if bite > 0.0 else 0.0
 	var base := EvoLight.upkeep_mass(m, photo) * float(rules.upkeep_base)
 	# (growth and life upkeep: x its leaves' capacity, best light, like their upkeep)
 	# its shape: its crown's branches and height (shape_cost)
-	var side := shape_cost(bd, rules) if is_plant(g) else 0.0
-	var gup := float(rules.get("growth_upkeep", 0.3)) * gene(g, "growth") * leaf * lo if is_plant(g) else 0.0
+	var side := shape_cost(bd, rules) * lo if is_plant(g) else 0.0   # (x best light: shade plants are thin, cheap to build)
+	var gup := float(rules.get("growth_upkeep", 0.3)) * gene(g, "growth") * leaf * lc if is_plant(g) else 0.0
 	var life := life_share(gene(g, "aging"), float(rules.get("aging_speed", 0.05)), float(rules.get("life_half", 2000.0)))
-	var lup := float(rules.get("life_upkeep", 0.4)) * life * leaf * lo if is_plant(g) else 0.0
+	var lup := float(rules.get("life_upkeep", 0.4)) * life * leaf * lc if is_plant(g) else 0.0
 	var defence := m * float(rules.defence_cost) * gene(g, "defence")
 	var motion := m * (float(rules.move_cost) * gene(g, "mobility") + float(rules.flight_cost)
 			* gene(g, "flight")) * (0.3 + moving)
@@ -126,6 +126,7 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 
 ## The adult's energy per second, and the light it needs to break even (-1: never).
 static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dictionary:
+	g = EvoGenome.snap_size(g, float(rules.get("size_step", 0.25)))   # (its sizes as it will be born)
 	var m := adult_mass(g, rules)
 	var d := energy_at(g, m, rules, env)
 	d["mass"] = m

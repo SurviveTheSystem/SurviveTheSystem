@@ -19,8 +19,8 @@ const MID := Color(0.2, 0.2, 0.22)
 
 ## [key, label, lo, hi, log, group, tip]; group: gene / light / rule. Any of them can be an axis.
 const PARAMS := [
-	["width", "Width W (m)", 0.2, 40.0, true, "gene", "Gene width: the adult's width"],
-	["max_size", "Height H (m)", 0.2, 40.0, true, "gene", "Gene max_size: the adult's height (from the ground, no stem)"],
+	["width", "Width W (m)", 0.25, 40.0, true, "gene", "Gene width: the adult's width"],
+	["max_size", "Height H (m)", 0.25, 40.0, true, "gene", "Gene max_size: the adult's height (from the ground, no stem)"],
 	["light_opt", "Best light", 0.05, 3.0, true, "gene", "Its leaves' capacity (gene light_opt)"],
 	["photo", "Photosynthesis", 0.0, 1.0, false, "gene", "Gene photo"],
 	["growth", "Growth", 0.01, 1.0, true, "gene", "Gene growth (growth_upkeep is paid on it)"],
@@ -29,8 +29,9 @@ const PARAMS := [
 	["canopy", "Canopy top (m)", 0.0, 50.0, false, "light", "Height of the canopy around it (0: none, it is in the open)"],
 	["below", "Light below", 0.0, 1.0, false, "light", "Light 4 m or more under the canopy top"],
 	["photo_rate", "photo_rate", 0.0, 3.0, false, "rule", ""],
+	["light_falloff", "light_falloff", 0.1, 4.0, true, "rule", ""],
+	["leaf_cost_exp", "leaf_cost_exp", 0.0, 1.5, false, "rule", ""],
 	["photo_cost", "photo_cost", 0.0, 1.0, false, "rule", ""],
-	["light_damage", "light_damage", 0.0, 0.3, false, "rule", ""],
 	["leaf_mass_exp", "leaf_mass_exp", 0.0, 1.0, false, "rule", ""],
 	["growth_upkeep", "growth_upkeep", 0.0, 1.0, false, "rule", ""],
 	["life_upkeep", "life_upkeep", 0.0, 1.0, false, "rule", ""],
@@ -38,7 +39,7 @@ const PARAMS := [
 	["aging_speed", "aging_speed", 0.005, 0.2, true, "rule", ""],
 	["upkeep_base", "upkeep_base", 0.0, 1.0, false, "rule", ""],
 	["branch_support", "branch_support", 0.0, 1.0, false, "rule", ""],
-	["branch_height_exp", "branch_height_exp", 0.0, 1.0, false, "rule", ""],
+	["branch_height_exp", "branch_height_exp", 0.0, 3.0, false, "rule", ""],
 	["crown_height_cost", "crown_height_cost", 0.0, 1.0, false, "rule", ""],
 ]
 const GENE_START := {"width": 5.0, "max_size": 4.0, "light_opt": 0.8, "photo": 1.0,
@@ -379,7 +380,7 @@ func budget(over: Dictionary, base_rules := {}) -> Dictionary:
 	d["mass"] = m
 	d["light"] = light
 	d["top"] = top
-	d["leaf_m3"] = EvoLight.leaf_volume(bd).x
+	d["leaf_m3"] = EvoLight.leaf_volume(bd, 0.0).x
 	return d
 
 

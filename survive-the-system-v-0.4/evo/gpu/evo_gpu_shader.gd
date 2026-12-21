@@ -195,9 +195,12 @@ layout(push_constant, std430) uniform PC {
 #define P_MG_CELL 30
 #define P_SG_CELL 31
 #define P_GERM 33
+#define P_SIDE 32                                // rule side_light: working area = top + this x side area
+#define P_FALL 34                                // rule light_falloff: how fast the light curve falls past its best light
+#define P_LCEXP 35                               // rule leaf_cost_exp: leaf costs x best light^this
+#define P_SSTEP 36                               // rule size_step: width and height in steps of this (and at least this)
 #define P_LAYERH 38                              // rule light_layer: height layers this thick (m)
 #define P_EXCL 39                                // rule exclusion: plants take room (stems hard, crowns overlap: the lower gets no light)
-#define P_DMG 35
 #define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
 #define P_GMASS 54                               // rule germ_mass: a seed germinates with chance m² / (m² + this²)
 #define P_GUP 55                                 // rule growth_upkeep: x growth gene x leaf area, per s
@@ -658,10 +661,12 @@ float sprout_light(vec3 p, float h) {
 	return exp(-(LABOVE[o] + float(LDARK[o]) / LS));
 }
 float shade_at(vec3 p, float h) { return exp(-LABOVE[light_slot(p, h)]); }
-// Its leaves' light curve (EvoLight.response, damage): energy in per unit of leaf x lo:
-// L / (L + lo); light damage per unit of leaf: L² / lo (x rule light_damage)
-float response(float L, float lo) { return L > 0.0 ? L / (L + max(lo, 1e-3)) : 0.0; }
-float damage(float L, float lo) { return L * L / max(lo, 1e-3); }
+// Its leaves' light curve (EvoLight.response): energy in per unit of leaf x lo: x / (1 + x²),
+// x = L / lo (peaks at L = lo)
+float response(float L, float lo) {
+	float x = L / max(lo, 1e-3), k = max(P[P_FALL], 0.05);
+	return L > 0.0 ? 0.5 * x * exp((1.0 - pow(x, k)) / k) : 0.0;
+}
 
 // ---- scent (EvoScent)
 int scent_cell(vec3 p) { return cell_in(p, P[P_SC_CELL], PI[PI_SC_W], PI[PI_SC_H]); }
@@ -1128,7 +1133,7 @@ void k_metab_request(int i) {
 	// its leaves (EvoLight.leaf_volume): leaf = its volume (what they cost), work = its top area
 	float hc = max(bd.w - bd.y, 0.0), A = 3.14159265 * bd.z * bd.z;
 	float leaf = A * hc;
-	float work = A;
+	float work = A + P[P_SIDE] * 6.2831853 * bd.z * hc;   // top + side x side area
 	float photo = GEN[o + G_PHOTO];
 	float adult = adult_mass(o);
 	float um = upkeep_mass(mass, photo);
@@ -1137,24 +1142,23 @@ void k_metab_request(int i) {
 	if (ai(i, I_TIER) == 0) {
 		float Lt = P[P_SKY] * af(i, F_LIGHT);
 		float pr = response(Lt, lo) * af(i, F_SHARE);
-		float dm = P[P_DMG] * damage(Lt, lo) * af(i, F_SHARE);
+		float lc = pow(max(lo, 1e-3), P[P_LCEXP]);           // its leaves cost x best light^leaf_cost_exp
 		float side = (P[P_GUP] * GEN[o + G_GROWTH]          // its growth capacity (rule growth_upkeep)
 					+ P[P_LUP] * life_share(GEN[o + G_AGING])) * leaf   // its life's length (rule life_upkeep)
-				* lo                                         // x its leaves' capacity (best light)
-				+ P[P_BSUP] * 8.0 * bd.z * bd.z * bd.z / pow(max(bd.w, 1.0), P[P_BEXP]) + P[P_HCOST] * hc * hc;  // its shape (EvoCosts.shape_cost)
-		e += photo * (work * (lo * pr * P[P_PHOTO_RATE] - dm) - leaf * lo * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step - side * step
+				* lc                                         // x best light^leaf_cost_exp
+				+ (P[P_BSUP] * 8.0 * bd.z * bd.z * bd.z / pow(max(bd.w, 0.01), P[P_BEXP]) + P[P_HCOST] * hc * hc) * lo;  // its shape (EvoCosts.shape_cost), x best light
+		e += photo * (work * lo * pr * P[P_PHOTO_RATE] - leaf * lc * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step - side * step
 				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
 					+ P[P_MOVE_C] * 0.3 * GEN[o + G_MOB] + P[P_FLY_C] * 0.3 * GEN[o + G_FLY]) * step;
 	} else {
 		float moving = clamp(length(vec_of(i, F_VEL)) / max(P[P_MAX_SPEED], 0.01), 0.0, 1.0);
-		float pr = 0.0, dm = 0.0;
+		float pr = 0.0;
 		if (photo > 0.0) {                        // in the canopy (photo > 0.05): its shade from there
 			float sh = af(i, F_LIGHT);
 			if (photo <= 0.05) { sh = shade_at(pos_of(i), bd.w); saf(i, F_LIGHT, sh); saf(i, F_SHARE, 1.0); }
 			pr = response(P[P_SKY] * sh, lo) * af(i, F_SHARE);
-			dm = P[P_DMG] * damage(P[P_SKY] * sh, lo) * af(i, F_SHARE);
 		}
-		e += photo * (work * (lo * pr * P[P_PHOTO_RATE] - dm) - leaf * lo * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step
+		e += photo * (work * lo * pr * P[P_PHOTO_RATE] - leaf * pow(max(lo, 1e-3), P[P_LCEXP]) * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step
 				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
 					+ (P[P_MOVE_C] * GEN[o + G_MOB] + P[P_FLY_C] * GEN[o + G_FLY]) * (0.3 + moving)) * step;
 	}
@@ -1335,6 +1339,16 @@ void k_repro(int i) {
 				if ((flags & 1) != 0) v = (flags & 4) != 0 ? clamp(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), lo, hi) : round(v);   // (by a factor: random rounding, EvoGenome.mutate)
 			}
 			QGEN[q * G + k] = v;
+		}
+		// its width and height in steps of size_step, at least one step (EvoGenome.snap_size:
+		// random rounding, so small changes still move it on average)
+		if (P[P_SSTEP] > 0.0) {
+			for (int t = 0; t < 2; t++) {
+				int k = t == 0 ? G_MAXS : G_WIDTH;
+				float v = QGEN[q * G + k] / P[P_SSTEP];
+				v = max(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), 1.0) * P[P_SSTEP];
+				QGEN[q * G + k] = min(v, GINFO[k * 4 + 1]);
+			}
 		}
 		made++;
 	}
@@ -1705,7 +1719,7 @@ void k_lin_light(int i) {
 	if (lk < 0) return;
 	int o = i * G;
 	vec4 bd = body_of(o, af(i, F_SIZE));
-	float leaf = 3.14159265 * bd.z * bd.z;       // its working leaves: its top area (EvoLight.leaf_volume)
+	float leaf = 3.14159265 * bd.z * bd.z + P[P_SIDE] * 6.2831853 * bd.z * max(bd.w - bd.y, 0.0);   // its working leaves (EvoLight.leaf_volume)
 	atomicAdd(LIN[lk * LINS + 3], int(af(i, F_LIGHT) * af(i, F_SHARE) * leaf * 100.0));
 }
 // a sample of the living plants (EvoWorld.sample_living): each taken with chance P_GATHER

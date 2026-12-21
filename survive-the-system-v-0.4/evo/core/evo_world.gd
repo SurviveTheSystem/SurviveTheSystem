@@ -272,13 +272,12 @@ var systems: Array[EvoSystem] = []
 
 ## The physics of this world: change them per world to compare runs (EvoRunner sweeps).
 var rules := {
-	"photo_rate": 1.2,        # energy per second per unit of leaf: x light_opt x L / (L + light_opt) (EvoLight.response)
+	"photo_rate": 1.2,        # energy per second per unit of leaf: x light_opt x 0.5 x x exp((1 - x^light_falloff) / light_falloff), x = L / light_opt (EvoLight.response: peaks at its best light)
 	"upkeep_base": 0.25,      # energy per second per unit of mass
 	"move_cost": 0.6,         # extra upkeep per unit of mass at mobility 1 (x how fast it goes)
 	"flight_cost": 1.2,       # extra upkeep per unit of mass at flight 1
 	"defence_cost": 0.8,
 	"photo_cost": 0.2,        # leaves cost too, x light_opt (sun leaves: more machinery to keep)
-	"light_damage": 0.05,     # too much light for its leaves: this x photo x L² / light_opt per unit of leaf per second (shade leaves scorch in full sun)
 	"grow_rate": 1.0,         # growth per second, x growth gene x mass
 	"uptake_rate": 0.5,       # max element uptake per second per unit of leaf
 	"grow_cost": 2.0,         # energy per unit of mass built
@@ -295,11 +294,15 @@ var rules := {
 	"light": 1.0,             # sunlight at noon (0..1)
 	"day_length": 0.0,        # seconds of a day / night cycle (0 = always noon)
 	"night_light": 0.1,       # sunlight at midnight (0..1), with a day / night cycle
-	"branch_support": 0.08,   # a plant's crown costs this x its width³ / (its total height, 1 m or more)^branch_height_exp per second (side branches: longer ones need more wood; a tall plant holds them more cheaply)
-	"branch_height_exp": 0.35, # how much a plant's height eases its branches' cost (0: not at all, 1: their cost / its height)
+	"branch_support": 0.08,   # a plant costs this x its width³ / its height^branch_height_exp per second (side branches: longer ones need more wood; a tall plant holds them more cheaply)
+	"branch_height_exp": 1.0, # how much height eases its branches' cost (1: cost / its height; per kg about branch_support x width / height²: wide for its height loses, at any size)
 	"crown_height_cost": 0.2, # a plant's crown costs this x its height² per second (holding a tall crown up)
 	"exclusion": 1.0,         # 1: nothing grows into a stem; overlapping crowns: the lower gets no light there; no seed sprouts in a crown or stem (0: off)
 	"crown_darkness": 1.5,    # how dark one crown is, whatever its size: light under n crowns = exp(-this x n) (1.5: 22%)
+	"light_falloff": 1.0,     # how fast photosynthesis falls in light stronger than a leaf's best light (EvoLight.response; higher: shade leaves do worse in sun)
+	"leaf_cost_exp": 0.5,     # leaf costs (photo_cost, growth_upkeep, life_upkeep) x best light^this; income x best light (below 1: shade plants stay small)
+	"size_step": 0.25,        # widths and heights in steps of this many m, at least one step (0: off)
+	"side_light": 1.0,        # its sides make energy too: working area = top area + this x side area (π width x height), in the light at its top (0: top only)
 	"light_layer": 1.0,       # height layers this thick (m): tops in the same layer share its light, lower ones get the shade of those above
 	"leaf_mass_exp": 0.5,     # thin shade leaves weigh less: a plant crown's mass = H x W² x min(best light, 1)^this (0: all alike; EvoLight.leaf_density)
 	"seed_reach": 5.0,        # offspring land up to this / their size (mass^1/3) beyond the parent's crown (from its centre: random 0 .. crown radius + that): heavy seeds fall close
@@ -548,7 +551,7 @@ func lineage_stats() -> Dictionary:
 		var line := p.lineage[i]
 		if line - lin_base < 0 or line - lin_base >= LIN_MAX:
 			continue
-		var leaf := EvoLight.leaf_volume(body_of(i)).y
+		var leaf := EvoLight.leaf_volume(body_of(i), float(rules.get("side_light", 1.0))).y
 		var o: PackedFloat64Array = out.get(line, PackedFloat64Array([0.0, 0.0, 0.0, 0.0]))
 		o[3] += p.light[i] * p.share[i] * leaf
 		out[line] = o
@@ -1147,6 +1150,7 @@ var _gi_fly := EvoRegistry.index_of("flight")
 
 func spawn(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, e: float,
 		line := 0, from := -1) -> int:
+	g = EvoGenome.snap_size(g, float(rules.get("size_step", 0.25)), rng if from >= 0 else null)
 	var i := pop.spawn(g, at, body, e, line, from, tick, max_agents)
 	if i >= 0:
 		births += 1
@@ -1184,6 +1188,7 @@ func place(design: PackedFloat32Array, at: Vector3, count := 1, radius := 0.0, l
 		pts.append(q)
 	if replace:
 		_clear_tiles(pts)
+	design = EvoGenome.snap_size(design, float(rules.get("size_step", 0.25)))
 	var cl := clade_for_place(design, line)
 	if engine != null:
 		return engine.place(self, design, pts, line, cl)

@@ -8,6 +8,9 @@ extends EvoSystem
 var _photo := EvoRegistry.index_of("photo")
 var _lo := EvoRegistry.index_of("light_opt")
 var _wid := EvoRegistry.index_of("width")
+var _side := 1.0                                  # rule side_light
+var _fall := 1.0                                  # rule light_falloff
+var _lcexp := 0.5                                 # rule leaf_cost_exp
 var _uptake := EvoRegistry.index_of("uptake")
 var _mob := EvoRegistry.index_of("mobility")
 var _fly := EvoRegistry.index_of("flight")
@@ -54,12 +57,11 @@ var _gup := 0.3                                   # growth_upkeep
 var _lup := 0.4                                   # life_upkeep
 var _lhalf := 2000.0                              # life_half
 var _bsup := 0.08                                 # branch_support
-var _bexp := 0.35                                 # branch_height_exp
+var _bexp := 1.0                                  # branch_height_exp
 var _hcost := 0.2                                 # crown_height_cost
 var _agesp := 0.05                                # aging_speed
 var _child_e := 6.0                               # child_energy
 var _store: Array[float] = []
-var _dmg := 0.05                                  # light_damage
 var _lme := 0.5                                   # leaf_mass_exp
 var _excl := true                                 # exclusion
 var _move_c := 0.0
@@ -98,10 +100,13 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_lightgrid = w.light
 	_upkeep = r.upkeep_base
 	_gup = float(r.get("growth_upkeep", 0.3))
+	_side = float(r.get("side_light", 1.0))
+	_fall = maxf(float(r.get("light_falloff", 1.0)), 0.05)
+	_lcexp = float(r.get("leaf_cost_exp", 0.5))
 	_lup = float(r.get("life_upkeep", 0.4))
 	_lhalf = float(r.get("life_half", 2000.0))
 	_bsup = float(r.get("branch_support", 0.08))
-	_bexp = float(r.get("branch_height_exp", 0.35))
+	_bexp = float(r.get("branch_height_exp", 1.0))
 	_hcost = float(r.get("crown_height_cost", 0.2))
 	_agesp = float(r.get("aging_speed", 0.05))
 	_child_e = float(r.child_energy)
@@ -110,7 +115,6 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_fly_c = r.flight_cost
 	_def_c = r.defence_cost
 	_photo_c = r.photo_cost
-	_dmg = float(r.get("light_damage", 0.05))
 	_lme = w.light.lme
 	_excl = w.light.excl
 	_grow_rate = r.grow_rate
@@ -166,28 +170,30 @@ func tick(w: EvoWorld, dt: float) -> void:
 		var d := W * f                                # its crown's width now
 		var hc := gen[o + _maxs] * f                  # its height now
 		# its leaves (EvoLight.leaf_volume): leaf = its volume (what they cost), work = its
-		# top area (what works)
-		var work := 0.7853982 * d * d
-		var leaf := work * hc
+		# top area + side_light x its side area (what works)
+		var top_a := 0.7853982 * d * d
+		var work := top_a + _side * PI * d * hc        # (top + side x side area)
+		var leaf := top_a * hc
+		var lc := pow(maxf(gen[o + _lo], 1e-3), _lcexp)   # its leaves cost x best light^leaf_cost_exp
 		var side := (_gup * gen[o + _growth] + _lup / (1.0 + _lhalf * gen[o + _aging] * _agesp)) * leaf \
-				* gen[o + _lo]
+				* lc
 				# its growth capacity (rule growth_upkeep); its life's length (rule life_upkeep x
 				# lifespan / (lifespan + life_half): EvoCosts.life_share);
-				# x its leaves' capacity (best light: shade leaves are thin, cheap to build and keep)
-		# its shape (EvoCosts.shape_cost): branches / its height now (1 m or more), its height
-		side += _bsup * d * d * d / pow(maxf(hc, 1.0), _bexp) + _hcost * hc * hc
+				# x best light^leaf_cost_exp (shade leaves are thin, cheaper to build and keep)
+		# its shape (EvoCosts.shape_cost): branches / its height now (1 cm or more), its height;
+		# x its best light (shade plants are thin, cheap to build)
+		side += (_bsup * d * d * d / pow(maxf(hc, 0.01), _bexp) + _hcost * hc * hc) * gen[o + _lo]
 		var um := mass - clampf(photo * 2.0, 0.0, 1.0) * mass   # (EvoLight.upkeep_mass: a plant pays none)
-		# Light it gets (sky x canopy shade) -> its leaves' light curve (EvoLight.response and
-		# damage, written out), x its share of its layer (crowns as tall on the same ground)
+		# Light it gets (sky x canopy shade) -> its leaves' light curve (EvoLight.response,
+		# written out: 0.5 x x exp((1 - x^k) / k), x = L / best light), x its share of its layer
 		# Its leaves' capacity is their best light: they make and cost x light_opt
 		var lo := maxf(gen[o + _lo], 1e-3)
 		var L := sun * shade[i]
 		var pr := 0.0
-		var dm := 0.0
 		if L > 0.0:
-			pr = L / (L + lo) * share[i]
-			dm = _dmg * L * L / lo * share[i]
-		var e := energy[i] + photo * (work * (lo * pr * rate_step - dm * step) - leaf * lo * photo_c_step) - um * upkeep_step - side * step \
+			var x := L / lo
+			pr = 0.5 * x * exp((1.0 - pow(x, _fall)) / _fall) * share[i]
+		var e := energy[i] + photo * (work * lo * pr * rate_step - leaf * lc * photo_c_step) - um * upkeep_step - side * step \
 				- mass * (def_step * gen[o + _def]
 					+ mob_step * gen[o + _mob] + fly_step * gen[o + _fly])
 		# Growth until full size; then its seeds, paid from its spare energy: what it has above
@@ -230,22 +236,20 @@ func _mover(i: int, o: int, step: float) -> void:
 	var mass := _biomass[i]
 	var s := _size[i]
 	var bd := EvoLight.body(_gen, o, s, _lme)
-	var lv := EvoLight.leaf_volume(bd)
+	var lv := EvoLight.leaf_volume(bd, _side)
 	var leaf := lv.x
 	var work := lv.y
 	var photo := _gen[o + _photo]
 	var um := EvoLight.upkeep_mass(mass, photo)
 	var moving := clampf(_vel[i].length() * _inv_speed, 0.0, 1.0)
 	var pr := 0.0
-	var dm := 0.0
 	if photo > 0.0:                               # its shade (EvoLight: in the canopy if photo > 0.05)
 		if photo <= 0.05:
 			_shade[i] = _lightgrid.shade_at(_pos[i], bd.w)
 			_share[i] = 1.0
 		var L := _sun * _shade[i]
-		pr = EvoLight.response(L, _gen[o + _lo]) * _share[i]
-		dm = _dmg * EvoLight.damage(L, _gen[o + _lo]) * _share[i]
-	var e := _energy[i] + photo * (work * (_gen[o + _lo] * pr * _rate - dm) - leaf * _gen[o + _lo] * _photo_c) * step \
+		pr = EvoLight.response(L, _gen[o + _lo], _fall) * _share[i]
+	var e := _energy[i] + photo * (work * _gen[o + _lo] * pr * _rate - leaf * pow(maxf(_gen[o + _lo], 1e-3), _lcexp) * _photo_c) * step \
 			- um * _upkeep * step - mass * (_def_c * _gen[o + _def]
 				+ (_move_c * _gen[o + _mob] + _fly_c * _gen[o + _fly]) * (0.3 + moving)) * step
 	var adult := EvoLight.adult_mass(_gen, o, _lme)

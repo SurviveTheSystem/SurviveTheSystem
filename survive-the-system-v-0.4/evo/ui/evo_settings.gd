@@ -24,7 +24,6 @@ const RULE_INFO := {
 	"move_cost": "Extra upkeep per unit of mass at mobility 1 (x how fast it goes)",
 	"flight_cost": "Extra upkeep per unit of mass at flight 1",
 	"defence_cost": "Extra upkeep per unit of mass at defence 1",
-	"light_damage": "Too much light for its leaves: each unit of leaf loses this x photo x L² / best light per second (L: the light it gets). In its own light (L = best light) it costs this x best light, like the other leaf costs; far above it, it grows with the square: shade leaves (best light 0.1) in full sun pay 100x more and scorch. 0: light never harms",
 	"photo_cost": "What leaves cost per second per unit of leaf, x their best light (light_opt): sun leaves hold more machinery and cost more; shade leaves are cheap. With c = all the leaf costs (this x photo, growth and life upkeep) / (photo x photo_rate), the best leaves in light L have best light about L x (1/√c − 1): c 0.25 (0.2 with photo 0.8, growth 0.2, lifespan 200) gives best light = L. Higher: best light below the light around them, and a plant needs more light to break even",
 	"grow_rate": "Growth per second, x growth gene x mass",
 	"uptake_rate": "Most elements its roots take from the soil per second: this x its roots gene x its size² (size: mass^(1/3))",
@@ -42,11 +41,15 @@ const RULE_INFO := {
 	"light": "Sunlight at noon, 0..1 (photosynthesis, and the brains' daylight input)",
 	"day_length": "Seconds of a whole day / night cycle (0 = always noon)",
 	"night_light": "Sunlight at midnight, 0..1 (with a day / night cycle)",
-	"branch_support": "A plant's crown costs this x its width³ / (its height, 1 m or more)^branch_height_exp energy per second: side branches need more wood the further they reach, and a tall plant holds them more cheaply. Light grows with width², this with width³: it sets how wide a crown can be for its height. 0.08 (exp 0.35): a 4 m wide crown on a 6 m tall plant 2.7 per s. 0: off",
-	"branch_height_exp": "How much a plant's height eases its branches' cost (branch_support x width³ / height^this). 0: not at all (the widest crown is the same on any stem); 1: the cost / its height (a tall tree can be very wide). Higher: crowns widen faster on taller stems",
+	"branch_support": "A plant's crown costs this x its width³ / its height^branch_height_exp (1 cm or more) energy per second: side branches need more wood the further they reach, and a tall plant holds them more cheaply. Light grows with width², this with width³: it sets how wide a crown can be for its height. 0.08 (exp 0.35): a 4 m wide crown on a 6 m tall plant 2.7 per s. 0: off",
+	"branch_height_exp": "How much a plant's height eases its branches' cost (branch_support x width³ / height^this). 1 (default): per kg about branch_support x width / height², so a plant too wide for its height loses, at every size (a seedling as its adult: same proportions, same balance). 0: height doesn't help; above 1: tall plants can be much wider",
 	"crown_height_cost": "A plant's crown costs this x its height² energy per second: holding a tall crown up. Per kg of plant it is this x height / width²: tall narrow crowns pay. With branch_support it sets which crown shapes pay: too wide for its height pays branches, too tall for its width pays this. 0.2: a 2 m tall crown 0.8 per s, 8 m 12.8. 0: off",
 	"exclusion": "1: plants take room. A plant's crown (its body: height x width) and its stem under it are two upright cylinders. Crowns may grow into each other, but the part of a crown inside another crown (their heights overlapping) gets no light for the lower crown (the taller one, its top higher, keeps its light there; two as tall both lose it), while its leaves still cost: a small crown under a taller one may starve. Nothing grows into a stem, a stem doesn't grow into a crown, and a seed doesn't sprout inside a crown or stem. Under a crown is free: a small plant can live in its shade. 0: off, crowns overlap and share the light of their layer",
 	"crown_darkness": "How dark one crown is, whatever its size or height: the light under n crowns = exp(-this x n) (1.5: one crown lets through 22%, two 5%)",
+	"light_falloff": "How fast a leaf's photosynthesis falls in light stronger than its best light: per unit of leaf photo_rate x best light x 0.5 x x x exp((1 - x^this) / this), x = light / best light. It always peaks at its best light. 1: a leaf of best light 0.3 in full sun makes 32% of its best; 2: 2%; 0.5: about 45%",
+	"leaf_cost_exp": "Leaf costs (photo_cost, growth_upkeep, life_upkeep) x best light^this, while what leaves make is x best light. 1: shade plants in shade work like sun plants in sun (same shapes). Below 1 (0.5 default): shade leaves are cheaper, but less than they make less, so shade plants reach their size limit sooner: they stay small",
+	"size_step": "Widths and heights (genes width and max_size) come in steps of this many m, and are at least one step: set at birth and when placed (at birth randomly rounded, so small mutations still change sizes on average). 0.25: 0.25, 0.5, 0.75 ... m. 0: off",
+	"side_light": "A plant's sides make energy too: its working area = its top area + this x its side area (π width x height), in the light that reaches its top. 1: every m² of side as a m² of top; 0: its top only. Per kg the side adds about 4 x this / width: narrow plants gain the most",
 	"light_layer": "Height layers this thick (m). Plants whose tops are in the same layer share the light where their crowns overlap; plants in a lower layer get the shade of every crown above (crown_darkness each). 1: tops 0 to 1 m share, 1 to 2 m share, ... (64 layers: above 64 x this, all in the top one)",
 	"leaf_mass_exp": "Thin shade leaves weigh less: a plant crown's mass = height x width² x min(best light, 1)^this. Less mass: cheaper to build (grow_cost per unit of mass) and fewer elements from the soil, so a shade plant grows and seeds faster. 0.5: best light 0.22 weighs 0.47, 0.05 weighs 0.22. Best light 1 or more: unchanged. Stems and animals: unchanged. 0: every crown alike; 1: shade plants are scaled copies of sun plants",
 	"seed_reach": "How far offspring land: from the parent's centre, at random between 0 and its crown's radius + this / their size (size: mass^(1/3)): at most this / size beyond its crown's edge, so a wide crown spreads them further and some land beyond it. Light seeds travel, heavy ones fall close (no dispersal gene: seed mass sets it). 5: a 0.02 seed up to 18 m, 0.15 up to 9.4 m, 3 up to 3.5 m",
@@ -302,7 +305,7 @@ func _capture_extra() -> Dictionary:
 		d["run"] = {"budget_ms": runner.budget_ms}
 	if view != null:
 		d["rendering"] = {"billboard_y": view.billboard_y, "round_shape": view.round_shape,
-				"plant_shape": view.plant_shape, "stem_width": view.stem_width, "crown_scale": view.crown_scale,
+				"plant_shape": view.plant_shape, "top_scale": view.top_scale, "body_scale": view.body_scale,
 				"lit": view.lit, "size_scale": view.size_scale, "outline": view.outline,
 				"show_still": view.show_still, "show_movers": view.show_movers, "still_every": view.still_every,
 				"scale_3d": get_viewport().scaling_3d_scale, "max_fps": Engine.max_fps,
@@ -328,11 +331,11 @@ func _apply_extra(d: Dictionary) -> String:
 		for k in ["billboard_y", "round_shape", "lit", "show_still", "show_movers"]:
 			if r.has(k):
 				view.set(k, bool(r[k]))
-		for k in ["stem_width", "crown_scale", "size_scale", "outline", "still_every"]:
+		for k in ["top_scale", "body_scale", "size_scale", "outline", "still_every"]:
 			if r.has(k):
 				view.set(k, float(r[k]))
 		if r.has("plant_shape"):
-			view.plant_shape = int(r.plant_shape)
+			view.plant_shape = 1 if int(r.plant_shape) == 2 else 0   # (older: 1 stem + crown, 2 panels)
 		if r.has("scale_3d"):
 			get_viewport().scaling_3d_scale = clampf(float(r.scale_3d), 0.25, 1.0)
 		if r.has("max_fps"):
@@ -436,23 +439,21 @@ func _rendering_section() -> void:
 			"Upright: they stand on the ground and only turn around the vertical axis (they " +
 			"look thin from straight above)",
 			func(k: int): view.billboard_y = k == 1)
-	_pick_row("Shape", ["Round (shaded like a ball)", "Square (a little cheaper)"],
-			0 if view.round_shape else 1,
-			"Round: a disc with ball-like shading. Each body is drawn as wide as it is wide and " +
-			"as high as it is high (a plant's body: its crown)",
-			func(k: int): view.round_shape = k == 0)
-	_pick_row("Plants", ["One shape (the whole plant)", "Stem + crown", "Stem + crown as panels"],
-			clampi(view.plant_shape, 0, 2),
-			"Stem + crown: each plant drawn twice, its stem (an upright square, as tall and " +
-			"wide as its stem) and its crown on top, drawn with the shape above. As panels: its crown " +
-			"as a cylinder seen two ways, an upright rectangle (turning around the vertical to face " +
-			"the camera) and a flat disc lying at its top",
-			func(k: int): view.plant_shape = k)
-	_float_row("Stem width at least (m)", view.stem_width, "Stem + crown: stems are drawn as wide as they are, at least this (thin stems stay visible)",
-			func(v: float): view.stem_width = clampf(v, 0.01, 5.0))
-	_float_row("Crown size x", view.crown_scale, "Stem + crown: the crowns drawn this " +
-			"many times their real width (smaller shows the stems under them)",
-			func(v: float): view.crown_scale = clampf(v, 0.05, 5.0))
+	_pick_row("Shape", ["Sphere", "Square", "Top + body (plants)"],
+			2 if view.plant_shape == 1 else (0 if view.round_shape else 1),
+			"Sphere: a disc shaded like a ball. Square: a flat square (a little cheaper). Each is as " +
+			"wide and as high as the body. Top + body: each plant drawn twice, its body (an upright " +
+			"square from the ground, as wide and tall as the plant, turning to face the camera) and " +
+			"its top (a flat disc lying on it, as wide as its crown); animals stay spheres",
+			func(k: int):
+				view.round_shape = k != 1
+				view.plant_shape = 1 if k == 2 else 0)
+	_float_row("Top size x", view.top_scale, "Top + body: the top disc drawn this many times " +
+			"its real width (smaller shows the plants under it)",
+			func(v: float): view.top_scale = clampf(v, 0.05, 5.0))
+	_float_row("Body size x", view.body_scale, "Top + body: the body square drawn this many " +
+			"times its real width (its height stays the plant's height; the top sits on it)",
+			func(v: float): view.body_scale = clampf(v, 0.05, 5.0))
 	_pick_row("Light", ["Lit by the sun (day / night)", "Flat colours"], 0 if view.lit else 1,
 			"Flat: the colours of their elements as they are, whatever the light",
 			func(k: int): view.lit = k == 0)
@@ -510,9 +511,9 @@ const LIGHT_SOIL_RULES := ["light", "day_length", "night_light", "soil_per_cell"
 ## 'every world' and change one.
 const RULE_GROUPS := [
 	["Leaves and light", "The rules (by theme): the physics of the world. Compare worlds with different rules: untick 'every world' and change one. Here: what leaves make and cost, and how crowns shade.",
-			["photo_rate", "photo_cost", "light_damage", "crown_darkness", "light_layer"]],
+			["photo_rate", "photo_cost", "light_falloff", "leaf_cost_exp", "side_light", "crown_darkness", "light_layer"]],
 	["Plant shape and its costs", "What a plant pays for its leaves (its volume: height x width²) and its height, and the room it takes.",
-			["leaf_mass_exp", "growth_upkeep", "life_upkeep", "life_half", "aging_speed", "immortal_below", "branch_support", "branch_height_exp", "crown_height_cost", "exclusion"]],
+			["leaf_mass_exp", "growth_upkeep", "life_upkeep", "life_half", "aging_speed", "immortal_below", "size_step", "branch_support", "branch_height_exp", "crown_height_cost", "exclusion"]],
 	["Body upkeep", "What a body costs to keep, every second.",
 			["upkeep_base", "defence_cost"]],
 	["Growth and soil", "Building a body from the soil, and dead bodies going back to it.",
