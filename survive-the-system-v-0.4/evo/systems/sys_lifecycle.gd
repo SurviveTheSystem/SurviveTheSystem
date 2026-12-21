@@ -52,7 +52,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 					continue                      # its building store isn't full yet
 				if p.energy[i] + 1e-4 < d * gc + gen[o + _sres] * cap * m2:   # (its store holds exactly that: float rounding)
 					continue                      # can't pay it and keep its reserve yet
-				if w.light.excl and p.tier[i] == 0:
+				if w.solid and p.tier[i] == 0:
 					var L := G * EvoRegistry.MAX_STAGES
 					var bd := EvoLight.body(p.life, i * L + s * G, EvoPopulation.size_of(m2), lme)
 					if not w.fits(i, p.pos[i], bd, false):

@@ -65,7 +65,7 @@ var _agesp := 0.05                                # aging_speed
 var _child_e := 6.0                               # child_energy
 var _store: Array[float] = []
 var _lme := 0.5                                   # leaf_mass_exp
-var _excl := true                                 # exclusion
+var _excl := false                                # plants take room (EvoWorld.solid)
 var _move_c := 0.0
 var _fly_c := 0.0
 var _def_c := 0.0
@@ -120,7 +120,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_def_c = r.defence_cost
 	_photo_c = r.photo_cost
 	_lme = w.light.lme
-	_excl = w.light.excl
+	_excl = w.solid
 	_grow_rate = r.grow_rate
 	_uptake_rate = r.uptake_rate
 	_grow_cost = maxf(r.grow_cost, 1e-6)

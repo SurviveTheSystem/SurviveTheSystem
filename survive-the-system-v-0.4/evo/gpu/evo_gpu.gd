@@ -83,7 +83,8 @@ enum { K_GRID_CLEAR, K_GRID_COUNT, K_GRID_SCAN, K_GRID_SCATTER, K_LIGHT_CLEAR, K
 		K_LIGHT_CELLS, K_LIGHT_PLANTS, K_SCENT_DEPOSIT, K_SCENT_SPREAD, K_SCENT_COPY, K_BRAIN,
 		K_ACT, K_BITE_RESOLVE, K_EAT, K_METAB_REQUEST, K_SOIL_SCALE, K_METAB_APPLY, K_LIFE,
 		K_REPRO, K_DECAY, K_SPAWN, K_FIXUP, K_DRAW, K_STATS, K_SAMPLE, K_ERASE, K_PERTURB,
-		K_LIN_CLEAR, K_LIN_LIGHT, K_GATHER, K_EXCL_CULL, K_CLADE_CLEAR, K_CLADE_COUNT }
+		K_LIN_CLEAR, K_LIN_LIGHT, K_GATHER, K_EXCL_CULL, K_CLADE_CLEAR, K_CLADE_COUNT,
+		K_JUMP_CHECK, K_JUMP_UNDO }
 
 ## Buffers, in binding order (EvoGpuShader: binding = index here)
 const BINDINGS := ["af", "ai", "gen", "hdr", "free", "qf", "qi", "qgen", "soil", "sdem",
@@ -260,11 +261,11 @@ func step(w: EvoWorld, dt: float) -> void:
 	if movers_now or not _mgrid_empty:
 		_grid(cl, 0, n)
 		_mgrid_empty = not movers_now
-	# (exclusion: every step, so plants check the ones born in the last step too)
-	if _redo_still or w._excl or (w.tick - 1) % maxi(w.plant_grid_every, 1) == 0:
+	# (plants take room: every step, so plants check the ones born in the last step too)
+	if _redo_still or w.solid or (w.tick - 1) % maxi(w.plant_grid_every, 1) == 0:
 		_grid(cl, 1, n)                           # plants and corpses: now and then
 		_redo_still = false
-	if w._excl:
+	if w.solid:
 		_k(cl, K_EXCL_CULL, n)                    # seeds born side by side in the last step
 	if _redo_light or (w.tick - 1) % maxi(w.light.every, 1) == 0:
 		_k(cl, K_LIGHT_CLEAR, _lg.x * _lg.y * LAYERS)
@@ -284,6 +285,9 @@ func step(w: EvoWorld, dt: float) -> void:
 	_k(cl, K_SOIL_SCALE, _soil.x * _soil.y * EvoRegistry.ELEMENTS)
 	_k(cl, K_METAB_APPLY, n)
 	_k(cl, K_LIFE, n)
+	if w.solid:                                   # plants that jumped side by side (k_jump_check)
+		_k(cl, K_JUMP_CHECK, n)
+		_k(cl, K_JUMP_UNDO, n)
 	_k(cl, K_REPRO, n)
 	_k(cl, K_DECAY, n)
 	_k(cl, K_SPAWN, QCAP)
@@ -419,7 +423,7 @@ func _set_hdr(k: int, v: int) -> void:
 func _write_params(w: EvoWorld, dt: float) -> void:
 	var r := w.rules
 	var p := PackedFloat32Array()
-	p.resize(64)
+	p.resize(80)
 	p[0] = dt
 	p[1] = w.time
 	p[2] = w.soil.light
@@ -441,7 +445,10 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[31] = w.grid_still.cell
 	p[33] = float(r.get("germ_light", 0.5))
 	p[38] = float(r.get("light_layer", 1.0))
-	p[39] = float(r.get("exclusion", 1.0))
+	p[39] = float(r.get("exclusion", 0.0))
+	p[64] = float(r.get("core_share", 0.2))
+	p[65] = float(r.get("size_step", 0.25))     # (a core is at least one size step wide)
+	p[66] = float(r.get("top_thickness", 0.5))
 	p[49] = float(r.get("branch_height_exp", 1.0))
 	p[37] = float(r.get("leaf_mass_exp", 0.5))
 	p[57] = float(r.get("aging_speed", 0.05))
@@ -671,7 +678,7 @@ func push_all(w: EvoWorld) -> void:
 	_make_empty("draws", cap * 64)
 	_make_empty("part", (cap / 64 + 1) * 64)
 	_make_empty("samp", SAMPLE_MAX * (G + 1) * 4)   # genes, then biomass
-	_make_empty("p", 64 * 4)
+	_make_empty("p", 80 * 4)
 	_make_empty("pi", 64 * 4)
 	_make("ginfo", ginfo.to_byte_array())
 	_make("lin", _lin_bytes(w))

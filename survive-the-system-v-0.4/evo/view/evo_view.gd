@@ -7,10 +7,13 @@ extends Node3D
 ## only), round or square, lit or flat colours, size, which layers show.
 ##
 ## Shapes (Settings > Rendering): a sphere (a disc shaded like a ball), a square, or for plants
-## "top + body" (plant_shape 1): two shapes from the same instances, its body (an upright
-## square, as wide and as tall as the plant, turning around Y to face the camera; its width x
-## body_scale) and its top (a flat disc lying on it, its crown's width x top_scale). Animals
-## stay spheres then.
+## "top + body" (plant_shape 1): shapes from the same instances, drawn as the world's rules
+## make plants solid (EvoLight.solid_hit): its body, its core (an upright square from the
+## ground to its top, turning around Y to face the camera, core_share x its crown's width, at
+## least size_step; x body_scale; with core_share 0: its crown's width x body_scale), its top
+## (a flat disc lying on it, its crown's width x top_scale) and, with top_thickness > 0, the
+## solid top of its crown under that disc (an upright square, as wide as the disc,
+## top_thickness high). Animals stay spheres then.
 ##
 ## Two layers, for speed with many plants:
 ##   movers            redrawn every frame (few)
@@ -91,9 +94,12 @@ uniform bool round_shape = true;
 uniform bool lit = true;
 uniform float size_scale = 1.0;
 uniform float outline = 1.5;
-uniform int shape_mode = 0;                    // 0 one shape, 2 body (an upright square), 3 its top (a flat disc) (EvoView.plant_shape)
+uniform int shape_mode = 0;                    // 0 one shape, 2 body (an upright square), 3 its top (a flat disc), 4 its solid top (EvoView.plant_shape)
 uniform float body_scale = 1.0;
 uniform float top_scale = 1.0;
+uniform float core_share = 0.0;                // the world's rules (EvoLight.solid_hit)
+uniform float core_min = 0.0;
+uniform float top_thickness = 0.0;
 
 void vertex() {
 	// The instance's size (its scale) and place; the quad turned to the camera
@@ -107,7 +113,8 @@ void vertex() {
 			vec4(normalize(cross(INV_VIEW_MATRIX[0].xyz, vec3(0.0, 1.0, 0.0))), 0.0), origin);
 	float bh = max(top, 0.05) * size_scale;        // top + body: the body's drawn height (its real height)
 	if (shape_mode == 2) {                        // body: an upright square from the ground, as wide and tall as it
-		float bw = sc.x * body_scale;
+		float r = 0.5 * sc.x;                     // (its crown's radius)
+		float bw = (core_share > 0.0 ? 2.0 * max(core_share * r, min(core_min * 0.5 * size_scale, r)) : sc.x) * body_scale;
 		origin.y = ground + 0.5 * bh;
 		basis = upright;
 		basis[3] = origin;
@@ -117,6 +124,12 @@ void vertex() {
 		origin.y = ground + bh + 0.01;
 		basis = mat4(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0, 0.0, -1.0, 0.0), vec4(0.0, 1.0, 0.0, 0.0), origin);
 		sc = vec3(dc, dc, 1.0);
+	} else if (shape_mode == 4) {                 // its solid top: an upright square under the disc
+		float th = min(top_thickness * size_scale, bh);
+		origin.y = ground + bh - 0.5 * th;
+		basis = upright;
+		basis[3] = origin;
+		sc = vec3(sc.x * top_scale, th, 1.0);
 	} else if (y_billboard) {
 		basis = upright;
 	} else {
@@ -168,6 +181,9 @@ var _movers := MultiMeshInstance3D.new()
 var _still: Array[MultiMeshInstance3D] = []
 var _lid_mat := ShaderMaterial.new()           # top + body: their tops
 var _lids: Array[MultiMeshInstance3D] = []     # ... the same plants again, as tops
+var _slab_mat := ShaderMaterial.new()          # top + body: their solid tops (rule top_thickness)
+var _slabs: Array[MultiMeshInstance3D] = []    # ... and again, as solid tops
+var _solid := Vector3(-1.0, -1.0, -1.0)        # the world's core_share, size_step, top_thickness drawn
 var _buf := PackedFloat32Array()
 var _still_timer := 0.0
 var _chunk := 0                                # plants: the next part to redraw
@@ -187,11 +203,13 @@ func _init() -> void:
 	_body_mat.set_shader_parameter("shape_mode", 2)
 	_lid_mat.shader = sh
 	_lid_mat.set_shader_parameter("shape_mode", 3)
+	_slab_mat.shader = sh
+	_slab_mat.set_shader_parameter("shape_mode", 4)
 
 
 ## A shader setting for every shape.
 func _param(name: String, v: Variant) -> void:
-	for m in [_mat, _body_mat, _lid_mat]:
+	for m in [_mat, _body_mat, _lid_mat, _slab_mat]:
 		m.set_shader_parameter(name, v)
 
 
@@ -202,6 +220,23 @@ func _apply_plant_shape() -> void:
 	for k in _still.size():
 		_still[k].material_override = _body_mat if two else null
 		_lids[k].visible = two and show_still
+		_slabs[k].visible = two and show_still and _solid.z > 0.0
+
+
+## The world's rules of solid parts (core_share, size_step: the least core, top_thickness).
+func _sync_solid() -> void:
+	var r := world.rules
+	var v := Vector3(float(r.get("core_share", 0.2)), float(r.get("size_step", 0.25)),
+			float(r.get("top_thickness", 0.5)))
+	if float(r.get("exclusion", 0.0)) > 0.5:
+		v = Vector3.ZERO                          # (exclusion 1: the whole crown is solid)
+	if v == _solid:
+		return
+	_solid = v
+	_param("core_share", v.x)
+	_param("core_min", v.y)
+	_param("top_thickness", v.z)
+	_apply_plant_shape()
 
 
 func _ready() -> void:
@@ -228,6 +263,12 @@ func _ready() -> void:
 		l.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_lids.append(l)
 		add_child(l)
+		var sl := MultiMeshInstance3D.new()
+		sl.multimesh = _still[k].multimesh
+		sl.material_override = _slab_mat
+		sl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_slabs.append(sl)
+		add_child(sl)
 	_apply_plant_shape()
 	var fm := StandardMaterial3D.new()
 	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -354,6 +395,7 @@ func _process(delta: float) -> void:
 		return
 	if runner != null:
 		runner.sync()                             # the worlds' steps are done: safe to read
+	_sync_solid()
 	_draw_flash()
 	# Plants: one part every still_every / CHUNKS seconds (every part on a new world)
 	var parts := PackedInt32Array()

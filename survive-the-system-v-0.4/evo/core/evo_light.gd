@@ -30,7 +30,7 @@ var every := 8                                 # steps between two updates
 var k := 1.5                                   # how dark one crown is (rule crown_darkness)
 var lh := 1.0                                  # rule light_layer: each height layer's thickness (m)
 var lme := 0.5                                 # rule leaf_mass_exp: body()
-var excl := true                               # rule exclusion: crowns don't overlap, no sharing (share 1)
+var excl := false                              # rule exclusion: crowns don't overlap, no sharing (share 1)
 var max_outer := 0.0                           # update(): the widest plant's radius (core or crown), m
 var bodies := PackedVector4Array()             # per slot: its body (body()), kept by update() and EvoWorld
 var lai := PackedFloat32Array()                # B per cell: LAI of each layer (crowns: their share of the layer)
@@ -93,6 +93,47 @@ static func leaf_density(g: PackedFloat32Array, o: int, lme: float) -> float:
 		return 1.0
 	var b := minf(g[o + GI_PH] * 2.0, 1.0)
 	return 1.0 - b * (1.0 - pow(clampf(g[o + GI_LO], 1e-4, 1.0), lme))
+
+
+## A plant's solid parts (rules core_share, top_thickness; exclusion 0): its core, an upright
+## cylinder in its centre from the ground to its top, core_share x its crown's width wide (at
+## least size_step, the smallest width, at most its crown), and its top, the top_thickness m of its
+## crown under its top, as wide as its crown. The rest of its crown is open (light shared or
+## shaded, EvoLight.update). Two plants (bodies a, b, centres sqrt(d2) apart on the ground)
+## hit when a solid part of one meets a solid part of the other: two upright cylinders meet
+## when closer than their radii and their heights overlap (by more than 1 cm: a top ending
+## where another begins doesn't). whole (rule exclusion 1): its
+## whole crown is solid instead (crowns: crown against crown counts; growing, crowns may
+## overlap). The same test on the GPU (evo_gpu_shader touches).
+static func core_radius(r: float, cs: float, cm: float) -> float:
+	return maxf(cs * r, minf(cm * 0.5, r)) if cs > 0.0 else 0.0
+
+
+static func solid_hit(a: Vector4, b: Vector4, d2: float, whole: bool, crowns: bool,
+		cs: float, cm: float, tt: float) -> bool:
+	if whole:                                     # its crown and its stem under it
+		var sa := a.x * 0.5
+		var sb := b.x * 0.5
+		if crowns and a.y < b.w and b.y < a.w and d2 < (a.z + b.z) * (a.z + b.z):
+			return true                           # crown and crown
+		if a.y > 0.0 and b.y > 0.0 and d2 < (sa + sb) * (sa + sb):
+			return true                           # stem and stem
+		if a.y > b.y and d2 < (sa + b.z) * (sa + b.z):
+			return true                           # its stem into the other's crown
+		return b.y > a.y and d2 < (a.z + sb) * (a.z + sb)   # its crown into the other's stem
+	var ra := core_radius(a.z, cs, cm)
+	var rb := core_radius(b.z, cs, cm)
+	var ta := minf(tt, a.w)
+	var tb := minf(tt, b.w)
+	if ra > 0.0 and rb > 0.0 and d2 < (ra + rb) * (ra + rb):
+		return true                               # core and core (both from the ground)
+	if ra > 0.0 and tb > 0.0 and a.w > b.w - tb + 0.01 and d2 < (ra + b.z) * (ra + b.z):
+		return true                               # its core up into the other's top
+	if rb > 0.0 and ta > 0.0 and b.w > a.w - ta + 0.01 and d2 < (a.z + rb) * (a.z + rb):
+		return true                               # the other's core up into its top
+	if ta > 0.0 and tb > 0.0 and a.w - ta < b.w - 0.01 and b.w - tb < a.w - 0.01 and d2 < (a.z + b.z) * (a.z + b.z):
+		return true                               # top and top
+	return false
 
 
 static func adult_mass(g: PackedFloat32Array, o: int, lme: float) -> float:

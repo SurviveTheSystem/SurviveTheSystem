@@ -297,7 +297,9 @@ var rules := {
 	"branch_support": 0.08,   # a plant costs this x its width³ / its height^branch_height_exp per second (side branches: longer ones need more wood; a tall plant holds them more cheaply)
 	"branch_height_exp": 1.0, # how much height eases its branches' cost (1: cost / its height; per kg about branch_support x width / height²: wide for its height loses, at any size)
 	"crown_height_cost": 0.2, # a plant's crown costs this x its height² per second (holding a tall crown up)
-	"exclusion": 1.0,         # 1: nothing grows into a stem; overlapping crowns: the lower gets no light there; no seed sprouts in a crown or stem (0: off)
+	"core_share": 0.2,        # a plant's core (solid, from the ground to its top): this x its crown's width, at least size_step, at most its crown (0: none); nothing sprouts or grows into another's core or top (EvoLight.solid_hit)
+	"top_thickness": 0.5,     # the top of its crown, this many m thick, is solid too (0: none); below it, its crown is open: plants live in its shade
+	"exclusion": 0.0,         # 0 (default): crowns overlap; the same light layer shares, a lower one gets the shade of those above, seeds sprout under crowns. 1: overlapping crowns: the lower gets no light there; no seed sprouts in a crown
 	"crown_darkness": 1.5,    # how dark one crown is, whatever its size: light under n crowns = exp(-this x n) (1.5: 22%)
 	"light_falloff": 1.0,     # how fast photosynthesis falls in light stronger than a leaf's best light (EvoLight.response; higher: shade leaves do worse in sun)
 	"leaf_cost_exp": 0.5,     # leaf costs (photo_cost, growth_upkeep, life_upkeep) x best light^this; income x best light (below 1: shade plants stay small)
@@ -1006,7 +1008,7 @@ func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from
 	var sl := light.sprout_light(at, bd.w)
 	if from >= 0 and sunny and sl < float(rules.germ_light) * minf(g[_gi_lo], 1.0):
 		return SEED_FAIL
-	if plant and _excl and not fits(-1, at, bd):
+	if plant and solid and not fits(-1, at, bd):
 		return SEED_SPACE                         # it would sprout inside another plant
 	light.add_seedling(at, bd)
 	return ""
@@ -1070,12 +1072,20 @@ func _crown_overlap(j: int, at: Vector3, a: Vector4) -> float:
 
 
 ## The rules of bodies (leaf mass, light layers, exclusion), read each step.
-var _excl := true
+var _excl := false
+var solid := false                             # plants take room: exclusion, or a core or a top (fits)
+var _cs := 0.0
+var _cm := 0.0
+var _tt := 0.0
 func _body_rules() -> void:
 	light.lh = float(rules.get("light_layer", 1.0))
 	light.lme = float(rules.get("leaf_mass_exp", 0.5))
-	_excl = float(rules.get("exclusion", 1.0)) > 0.5
+	_excl = float(rules.get("exclusion", 0.0)) > 0.5
 	light.excl = _excl
+	_cs = float(rules.get("core_share", 0.2))
+	_cm = float(rules.get("size_step", 0.25))
+	_tt = float(rules.get("top_thickness", 0.5))
+	solid = _excl or _cs > 0.0 or _tt > 0.0
 
 
 ## Agent i's body now (EvoLight.body): core width, core height, crown radius, top.
@@ -1083,14 +1093,13 @@ func body_of(i: int) -> Vector4:
 	return EvoLight.body(pop.genome, i * pop.genes, pop.size[i], light.lme)
 
 
-## Exclusion (rule exclusion): would a plant with body bd (EvoLight.body) at `at` touch the
-## crown or the stem of another living plant (not moving)? Each is two upright cylinders:
-## its stem (from the ground up to its stem height; none if 0) and its crown (from there up
-## to its top); two cylinders touch when they are closer than their radii (on the ground)
-## and their heights overlap. i: the plant itself (skipped; -1: a seed).
+## Room (rules core_share, size_step, top_thickness, exclusion): would a plant with body bd
+## (EvoLight.body) at `at` hit a solid part of another living plant (not moving)? Its core and
+## its top are solid (EvoLight.solid_hit; exclusion 1: its whole crown). i: the plant itself
+## (skipped; -1: a seed).
 ## Looks in grid_still (plants, rebuilt every few steps) and at the plants born since.
 var _born := PackedInt32Array()                # plants born since grid_still was rebuilt
-## crowns: crown against crown counts (seeds); growing, crowns may overlap (_crowd_shares).
+## crowns (exclusion 1 only): crown against crown counts (seeds); growing, crowns may overlap.
 func fits(i: int, at: Vector3, bd: Vector4, crowns := true) -> bool:
 	var reach := maxf(bd.x * 0.5, bd.z)
 	var n := grid_still.cells_around(at, reach + light.max_outer + 0.01)
@@ -1119,20 +1128,10 @@ func _fits_with(j: int, at: Vector3, a: Vector4, crowns := true) -> bool:
 	dz -= size.y * roundf(dz / size.y)
 	var d2 := dx * dx + dz * dz
 	var b := light.bodies[j]                      # (its body: kept up to date, see body_moved)
-	var ra := a.x * 0.5                           # stem radii
-	var rb := b.x * 0.5
-	var far := maxf(ra, a.z) + maxf(rb, b.z)
+	var far := maxf(a.x * 0.5, a.z) + maxf(b.x * 0.5, b.z)
 	if d2 >= far * far:
 		return true
-	if crowns and a.y < b.w and b.y < a.w and d2 < (a.z + b.z) * (a.z + b.z):
-		return false                              # crown and crown
-	if a.y > 0.0 and b.y > 0.0 and d2 < (ra + rb) * (ra + rb):
-		return false                              # stem and stem
-	if a.y > b.y and d2 < (ra + b.z) * (ra + b.z):
-		return false                              # its stem into the other's crown
-	if b.y > a.y and d2 < (a.z + rb) * (a.z + rb):
-		return false                              # its crown into the other's stem
-	return true
+	return not EvoLight.solid_hit(a, b, d2, _excl, crowns, _cs, _cm, _tt)
 
 
 ## Plant i's body changed (it grew, or was born): its cached body (light.bodies).

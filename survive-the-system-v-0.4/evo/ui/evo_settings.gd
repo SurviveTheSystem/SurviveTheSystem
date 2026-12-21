@@ -44,7 +44,9 @@ const RULE_INFO := {
 	"branch_support": "A plant's crown costs this x its width³ / its height^branch_height_exp (1 cm or more) energy per second: side branches need more wood the further they reach, and a tall plant holds them more cheaply. Light grows with width², this with width³: it sets how wide a crown can be for its height. 0.08 (exp 0.35): a 4 m wide crown on a 6 m tall plant 2.7 per s. 0: off",
 	"branch_height_exp": "How much a plant's height eases its branches' cost (branch_support x width³ / height^this). 1 (default): per kg about branch_support x width / height², so a plant too wide for its height loses, at every size (a seedling as its adult: same proportions, same balance). 0: height doesn't help; above 1: tall plants can be much wider",
 	"crown_height_cost": "A plant's crown costs this x its height² energy per second: holding a tall crown up. Per kg of plant it is this x height / width²: tall narrow crowns pay. With branch_support it sets which crown shapes pay: too wide for its height pays branches, too tall for its width pays this. 0.2: a 2 m tall crown 0.8 per s, 8 m 12.8. 0: off",
-	"exclusion": "1: plants take room. A plant's crown (its body: height x width) and its stem under it are two upright cylinders. Crowns may grow into each other, but the part of a crown inside another crown (their heights overlapping) gets no light for the lower crown (the taller one, its top higher, keeps its light there; two as tall both lose it), while its leaves still cost: a small crown under a taller one may starve. Nothing grows into a stem, a stem doesn't grow into a crown, and a seed doesn't sprout inside a crown or stem. Under a crown is free: a small plant can live in its shade. 0: off, crowns overlap and share the light of their layer",
+	"core_share": "A plant's core: an upright solid cylinder in its centre, from the ground to its top, this many times its crown's width (at least size_step, the smallest width, at most its crown). No seed sprouts and no plant grows into another plant's core or solid top; the rest of the crown is open: light is shared in its layer and shaded below it. Less crowded worlds: plants keep their cores apart. 0: no core. (Exclusion 1: the whole crown is solid instead.) Top + body draws the core as the body",
+	"top_thickness": "The top of a plant's crown, this many m thick (at most its height), is solid too: no other plant's top or core grows into it. Below it the crown is open: plants live in its shade. 0: none. Top + body draws it under the top disc",
+	"exclusion": "Default 0: crowns overlap; plants with their tops in the same light layer share its light, a lower plant gets the shade of each crown above (crown_darkness), and seeds sprout under crowns. 1: plants take room. A plant's crown (its body: height x width) and its stem under it are two upright cylinders. Crowns may grow into each other, but the part of a crown inside another crown (their heights overlapping) gets no light for the lower crown (the taller one, its top higher, keeps its light there; two as tall both lose it), while its leaves still cost: a small crown under a taller one may starve. Nothing grows into a stem, a stem doesn't grow into a crown, and a seed doesn't sprout inside a crown or stem. Under a crown is free: a small plant can live in its shade. 0: off, crowns overlap and share the light of their layer",
 	"crown_darkness": "How dark one crown is, whatever its size or height: the light under n crowns = exp(-this x n) (1.5: one crown lets through 22%, two 5%)",
 	"light_falloff": "How fast a leaf's photosynthesis falls in light stronger than its best light: per unit of leaf photo_rate x best light x 0.5 x x x exp((1 - x^this) / this), x = light / best light. It always peaks at its best light. 1: a leaf of best light 0.3 in full sun makes 32% of its best; 2: 2%; 0.5: about 45%",
 	"leaf_cost_exp": "Leaf costs (photo_cost, growth_upkeep, life_upkeep) x best light^this, while what leaves make is x best light. 1: shade plants in shade work like sun plants in sun (same shapes). Below 1 (0.5 default): shade leaves are cheaper, but less than they make less, so shade plants reach their size limit sooner: they stay small",
@@ -452,8 +454,10 @@ func _rendering_section() -> void:
 	_float_row("Top size x", view.top_scale, "Top + body: the top disc drawn this many times " +
 			"its real width (smaller shows the plants under it)",
 			func(v: float): view.top_scale = clampf(v, 0.05, 5.0))
-	_float_row("Body size x", view.body_scale, "Top + body: the body square drawn this many " +
-			"times its real width (its height stays the plant's height; the top sits on it)",
+	_float_row("Body size x", view.body_scale, "Top + body: the body square, its core (rule " +
+			"core_share; with core_share 0 its crown's width), drawn this many times its real width " +
+			"(1: its real core; its height stays the plant's height; the top sits on it). The solid " +
+			"top of its crown (rule top_thickness) is drawn under the top disc",
 			func(v: float): view.body_scale = clampf(v, 0.05, 5.0))
 	_pick_row("Light", ["Lit by the sun (day / night)", "Flat colours"], 0 if view.lit else 1,
 			"Flat: the colours of their elements as they are, whatever the light",
@@ -514,7 +518,7 @@ const RULE_GROUPS := [
 	["Leaves and light", "The rules (by theme): the physics of the world. Compare worlds with different rules: untick 'every world' and change one. Here: what leaves make and cost, and how crowns shade.",
 			["photo_rate", "photo_cost", "light_falloff", "leaf_cost_exp", "side_light", "crown_darkness", "light_layer"]],
 	["Plant shape and its costs", "What a plant pays for its leaves (its volume: height x width²) and its height, and the room it takes.",
-			["leaf_mass_exp", "growth_upkeep", "life_upkeep", "life_half", "aging_speed", "immortal_below", "size_step", "branch_support", "branch_height_exp", "crown_height_cost", "exclusion"]],
+			["leaf_mass_exp", "growth_upkeep", "life_upkeep", "life_half", "aging_speed", "immortal_below", "size_step", "branch_support", "branch_height_exp", "crown_height_cost", "core_share", "top_thickness", "exclusion"]],
 	["Body upkeep", "What a body costs to keep, every second.",
 			["upkeep_base", "defence_cost"]],
 	["Growth and soil", "Building a body from the soil, and dead bodies going back to it.",

@@ -205,6 +205,9 @@ layout(push_constant, std430) uniform PC {
 #define P_LCEXP 35                               // rule leaf_cost_exp: leaf costs x best light^this
 #define P_SSTEP 36                               // rule size_step: width and height in steps of this (and at least this)
 #define P_LAYERH 38                              // rule light_layer: height layers this thick (m)
+#define P_CORE 64                                // rule core_share: a plant's solid core, x its crown's width (EvoLight.solid_hit)
+#define P_CORE_MIN 65                            // rule size_step (m): a core is at least this wide
+#define P_TOPT 66                                // rule top_thickness (m): its crown's solid top
 #define P_EXCL 39                                // rule exclusion: plants take room (stems hard, crowns overlap: the lower gets no light)
 #define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
 #define P_GMASS 54                               // rule germ_mass: a seed germinates with chance m² / (m² + this²)
@@ -286,6 +289,8 @@ layout(push_constant, std430) uniform PC {
 #define K_EXCL_CULL 31
 #define K_CLADE_CLEAR 32
 #define K_CLADE_COUNT 33
+#define K_JUMP_CHECK 34
+#define K_JUMP_UNDO 35
 
 shared float red[64 * 16];
 
@@ -486,14 +491,27 @@ void outer_seen(vec4 bd) { atomicMax(HDR[H_OUTER], floatBitsToInt(max(bd.x * 0.5
 // Exclusion (EvoWorld.fits): does body a at p touch the stem or crown of a living plant
 // (not i)? Plants in the plant grid (rebuilt every few steps) within reach.
 // crowns: crown against crown counts (seeds); growing, crowns may overlap (crowd_share)
+// Solid parts (EvoLight.solid_hit): its core (core_share x its crown's width, at least
+// size_step, at most its crown; from the ground to its top) and its top (top_thickness m of its
+// crown under its top); exclusion 1: its whole crown (crowns: crown against crown counts)
+float core_radius(float r) { return P[P_CORE] > 0.0 ? max(P[P_CORE] * r, min(P[P_CORE_MIN] * 0.5, r)) : 0.0; }
+bool solid_on() { return P[P_EXCL] > 0.5 || P[P_CORE] > 0.0 || P[P_TOPT] > 0.0; }
 bool touches(vec4 a, vec4 b, float d2, bool crowns) {
-	float ra = a.x * 0.5, rb = b.x * 0.5;
-	float far = max(ra, a.z) + max(rb, b.z);
+	float sa = a.x * 0.5, sb = b.x * 0.5;
+	float far = max(sa, a.z) + max(sb, b.z);
 	if (d2 >= far * far) return false;
-	if (crowns && a.y < b.w && b.y < a.w && d2 < (a.z + b.z) * (a.z + b.z)) return true;   // crowns
-	if (a.y > 0.0 && b.y > 0.0 && d2 < (ra + rb) * (ra + rb)) return true;       // stems
-	if (a.y > b.y && d2 < (ra + b.z) * (ra + b.z)) return true;                  // its stem in a crown
-	if (b.y > a.y && d2 < (a.z + rb) * (a.z + rb)) return true;                  // its crown on a stem
+	if (P[P_EXCL] > 0.5) {                        // its crown and its stem under it
+		if (crowns && a.y < b.w && b.y < a.w && d2 < (a.z + b.z) * (a.z + b.z)) return true;   // crowns
+		if (a.y > 0.0 && b.y > 0.0 && d2 < (sa + sb) * (sa + sb)) return true;       // stems
+		if (a.y > b.y && d2 < (sa + b.z) * (sa + b.z)) return true;                  // its stem in a crown
+		return b.y > a.y && d2 < (a.z + sb) * (a.z + sb);                            // its crown on a stem
+	}
+	float ra = core_radius(a.z), rb = core_radius(b.z);
+	float ta = min(P[P_TOPT], a.w), tb = min(P[P_TOPT], b.w);
+	if (ra > 0.0 && rb > 0.0 && d2 < (ra + rb) * (ra + rb)) return true;                    // core and core
+	if (ra > 0.0 && tb > 0.0 && a.w > b.w - tb + 0.01 && d2 < (ra + b.z) * (ra + b.z)) return true; // its core into the other's top
+	if (rb > 0.0 && ta > 0.0 && b.w > a.w - ta + 0.01 && d2 < (a.z + rb) * (a.z + rb)) return true; // the other's core into its top
+	if (ta > 0.0 && tb > 0.0 && a.w - ta < b.w - 0.01 && b.w - tb < a.w - 0.01) return true;              // top and top
 	return false;
 }
 // step > 0 (growth): a neighbour that grows in the same step (same metabolism turn) is
@@ -1210,7 +1228,7 @@ void k_metab_request(int i) {
 			g = min(g, e / max(P[P_GROW_COST], 1e-6));
 			// exclusion: a plant only grows if its new body touches no other plant
 			float ns = size_of(mass + g);
-			if (g > 1e-6 && plant && P[P_EXCL] > 0.5 && ns > s && !fits(i, pos_of(i), body_of(o, ns), step)) g = 0.0;
+			if (g > 1e-6 && plant && solid_on() && ns > s && !fits(i, pos_of(i), body_of(o, ns), step)) g = 0.0;
 			if (g <= 1e-6) g = 0.0;
 		}
 	}
@@ -1330,6 +1348,7 @@ void k_life(int i) {
 	// stage_reserve x the next body's store; a plant only if the new body has room.
 	int stage = ai(i, I_STAGE);
 	if (stage >= ai(i, I_NST) - 1 || st < GEN[o + G_STIME]) return;
+	float jumped = 0.0;                           // a plant grown by a jump: what it took + 1 (k_jump_check)
 	int s = stage + 1;
 	int b = i * LG + s * G;
 	float m = af(i, F_BIOMASS);
@@ -1341,7 +1360,7 @@ void k_life(int i) {
 		// makes up for that after the jump)
 		if (af(i, F_BUILD) < d - float(NE) / P[P_SS] - 1e-4) return;
 		if (e + 1e-4 < d * P[P_GROW_COST] + GEN[o + G_SRES] * P[P_ECAP] * m2) return;   // (its store holds exactly that: float rounding)
-		if (P[P_EXCL] > 0.5 && ai(i, I_TIER) == 0) {
+		if (solid_on() && ai(i, I_TIER) == 0) {
 			vec4 bd = body_v(LIFE[b + G_MAXS], LIFE[b + G_WIDTH], size_of(m2), leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]));
 			if (!fits(i, pos_of(i), bd, 1e-6)) return;   // (step > 0: crowns may overlap, as it grows: sys_lifecycle)
 		}
@@ -1349,6 +1368,7 @@ void k_life(int i) {
 		saf(i, F_BUILD, af(i, F_BUILD) - take);
 		m += take;
 		saf(i, F_ENERGY, e - take * P[P_GROW_COST]);
+		jumped = take + 1.0;
 	} else if (d < 0.0) {                         // smaller: what it loses to the soil (litter, no energy back)
 		vec4 el = elem_of(i);
 		float f = -d / max(el.x + el.y + el.z + el.w, 1e-6);
@@ -1367,6 +1387,57 @@ void k_life(int i) {
 	saf(i, F_STAGET, 0.0);
 	sai(i, I_TIER, (GEN[o + G_MOB] > 0.05 || GEN[o + G_FLY] > 0.05) ? 1 : 0);
 	if (ai(i, I_TIER) == 0) outer_seen(body_of(o, size_of(m)));
+	if (jumped > 0.0 && solid_on() && ai(i, I_TIER) == 0) saf(i, F_STAGET, -jumped);   // (k_jump_check)
+}
+
+// Plants that jumped to their next stage in the same step (k_life, side by side) each saw the
+// other's old body: one whose new body now hits the solid parts (touches) of another that
+// jumped too, in a lower slot, undoes its jump (k_jump_undo) and tries again on its next turn
+// (the lowest slot of a group keeps its jump: each gets its turn). As the CPU, where plants
+// jump one after the other. Marked: F_STAGET -(what it took + 1); undone: I_STAGE -(stage + 1).
+void k_jump_check(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE || af(i, F_STAGET) >= 0.0) return;
+	vec3 p = pos_of(i);
+	vec4 a = body_of(i * G, af(i, F_SIZE));
+	int W = PI[PI_SG_W], H = PI[PI_SG_H];
+	float cell = P[P_SG_CELL];
+	float reach = max(a.x * 0.5, a.z) + intBitsToFloat(max(HDR[H_OUTER], 0)) + 0.01;
+	int r = min(int(ceil(reach / cell)), (min(W, H) - 1) / 2);
+	int cx = clamp(int(p.x / cell), 0, W - 1), cz = clamp(int(p.z / cell), 0, H - 1);
+	for (int k = 0; k <= r; k++) {
+		int per = k == 0 ? 1 : 8 * k;
+		for (int idx = 0; idx < per; idx++) {
+			int c = ring_cell(cx, cz, k, idx, W, H);
+			for (int t = SG_START[c]; t < SG_START[c + 1]; t++) {
+				int j = SG_ITEMS[t];
+				if (j >= i || ai(j, I_STATE) != ALIVE || ai(j, I_TIER) != 0 || af(j, F_STAGET) >= 0.0) continue;
+				vec3 q = pos_of(j);
+				float dx = wrapd(q.x - p.x, P[P_WX]), dz = wrapd(q.z - p.z, P[P_WZ]);
+				if (touches(a, body_of(j * G, af(j, F_SIZE)), dx * dx + dz * dz, false)) {
+					sai(i, I_STAGE, -ai(i, I_STAGE) - 1);
+					return;
+				}
+			}
+		}
+	}
+}
+void k_jump_undo(int i) {
+	if (i >= count() || af(i, F_STAGET) >= 0.0) return;
+	float take = -af(i, F_STAGET) - 1.0;
+	int s = ai(i, I_STAGE);
+	if (s >= 0) { saf(i, F_STAGET, 0.0); return; }   // it keeps its jump
+	s = -s - 1;
+	int o = i * G;
+	int b = i * LG + (s - 1) * G;                 // back to its stage before
+	for (int k = 0; k < G; k++) GEN[o + k] = LIFE[b + k];
+	sai(i, I_STAGE, s - 1);
+	float m = af(i, F_BIOMASS) - take;
+	saf(i, F_BIOMASS, m);
+	saf(i, F_SIZE, size_of(m));
+	saf(i, F_BUILD, af(i, F_BUILD) + take);
+	saf(i, F_ENERGY, af(i, F_ENERGY) + take * P[P_GROW_COST]);
+	saf(i, F_STAGET, GEN[o + G_STIME]);           // (its time there done: it tries again on its next turn)
+	sai(i, I_TIER, 0);
 }
 
 // ---- reproduction (sys_reproduction.gd): children are queued, born in K_SPAWN
@@ -1614,7 +1685,7 @@ void k_spawn(int q) {
 			atomicAdd(HDR[H_SEED_FAIL], 1);
 			return;
 		}
-		if (plant && P[P_EXCL] > 0.5 && !fits(-1, p, bd0, 0.0)) {   // it would sprout inside another plant
+		if (plant && solid_on() && !fits(-1, p, bd0, 0.0)) {   // it would sprout inside another plant
 			if (born) {
 				int c = soil_cell(p);
 				for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
@@ -1968,5 +2039,7 @@ void main() {
 	else if (k == K_EXCL_CULL) k_excl_cull(i);
 	else if (k == K_CLADE_CLEAR) { if (i < CLADE_MAX) CLN[i] = 0; }
 	else if (k == K_CLADE_COUNT) k_clade_count(i);
+	else if (k == K_JUMP_CHECK) k_jump_check(i);
+	else if (k == K_JUMP_UNDO) k_jump_undo(i);
 }
 """
