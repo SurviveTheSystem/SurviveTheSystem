@@ -1276,8 +1276,14 @@ void k_metab_apply(int i) {
 	float g = (gb + sr + br) * s;
 	vec4 el = elem_of(i);
 	float added = 0.0;
+	// Whole soil units: a small take is a fraction of a unit per element. Enough soil (s = 1:
+	// it holds every demand, ceil'd): rounded at random, up by its fraction, so on average it
+	// gets what it asked (the CPU's amount); rounding down would starve its scarce elements
+	// (under 1 unit a step: none at all). Short (s < 1): down, never more than the soil holds.
+	rng_seed(i, 77);
 	for (int k = 0; k < NE; k++) {
-		int u = int(floor(g * comp[k] * P[P_SS]));
+		float x = g * comp[k] * P[P_SS];
+		int u = int(floor(s >= 1.0 ? x + rnd() : x));
 		if (u > 0) {
 			atomicAdd(SOIL[c * NE + k], -u);
 			float v = float(u) / P[P_SS];
