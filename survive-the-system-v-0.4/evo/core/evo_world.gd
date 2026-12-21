@@ -1141,6 +1141,40 @@ func body_moved(i: int, bd: Vector4) -> void:
 		light.bodies.resize(pop.capacity)
 	light.bodies[i] = bd
 
+## Agent i jumps to life stage s (sys_lifecycle decides when): its body becomes that
+## stage's (its genes too). Bigger: the extra matter comes from its building store and costs
+## grow_cost per unit; smaller: what it loses drops to the soil under it (litter, no energy
+## back). Its tier (moves or not) follows its new genes.
+func change_stage(i: int, s: int) -> void:
+	var m := pop.biomass[i]
+	var m2 := pop.stage_mass(i, s, light.lme)
+	var N := EvoRegistry.ELEMENTS
+	if m2 > m:
+		var take := minf(m2 - m, pop.build[i])
+		pop.build[i] -= take
+		pop.biomass[i] = m + take
+		pop.energy[i] -= take * float(rules.grow_cost)
+	elif m2 < m:
+		# its body's elements: all it holds minus its stores (same proportions)
+		var tot := 0.0
+		for k in N:
+			tot += pop.elem[i * N + k]
+		var f := (m - m2) / maxf(tot, 1e-6)
+		var c := soil.cell_at(pop.pos[i])
+		for k in N:
+			var v := pop.elem[i * N + k] * f
+			pop.elem[i * N + k] -= v
+			soil.give(c, k, v)
+		pop.biomass[i] = m2
+	pop.set_stage(i, s)
+	pop.stage_t[i] = 0.0
+	pop.size[i] = EvoPopulation.size_of(pop.biomass[i])
+	if pop.update_tier(i) and pop.tier[i] == 0:
+		_born.append(i)                           # (a new plant: not in grid_still yet)
+	if pop.tier[i] == 0:
+		body_moved(i, body_of(i))
+
+
 var _gi_photo := EvoRegistry.index_of("photo")
 var _gi_lo := EvoRegistry.index_of("light_opt")
 var _gi_h := EvoRegistry.index_of("max_size")
@@ -1195,7 +1229,7 @@ func place(design: PackedFloat32Array, at: Vector3, count := 1, radius := 0.0, l
 		return engine.place(self, design, pts, line, cl)
 	var made := 0
 	var comp := EvoGenome.composition(design)
-	var m: float = design[EvoRegistry.index_of("offspring_mass")]
+	var m := EvoLight.adult_mass(design, 0, light.lme)   # (born with its first life stage's body)
 	for p in pts:
 		var body := PackedFloat32Array()
 		body.resize(EvoRegistry.ELEMENTS)

@@ -20,8 +20,7 @@ var _scav := EvoRegistry.index_of("scavenge")
 var _comp := EvoRegistry.index_of("comp_0")
 var _maxs := EvoRegistry.index_of("max_size")
 var _wid := EvoRegistry.index_of("width")
-var _stages := EvoRegistry.index_of("stages")
-var _omass := EvoRegistry.index_of("offspring_mass")
+var _seeds := EvoRegistry.index_of("seeds")
 var _litter := EvoRegistry.index_of("litter")
 var _growth := EvoRegistry.index_of("growth")
 var _store: Array[float] = []
@@ -181,9 +180,8 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 	var cap: float = _biomass[i] * r.energy_cap
 	_energy[i] = minf(_energy[i] + gained * digest * r.food_energy, maxf(cap, _energy[i]))
 
-	# Growth from food: the bitten elements build its own body, if it's growing
-	var stages := maxi(int(_gen[o + _stages]), 1)
-	var target := EvoLight.adult_mass(_gen, o, w.light.lme) * float(_stage[i] + 1) / stages
+	# Healing from food: the bitten elements build its own body back to its life stage's
+	var target := EvoLight.adult_mass(_gen, o, w.light.lme)
 	var mass := _biomass[i]
 	if mass < target and _energy[i] > 0.0:
 		var total := 0.0
@@ -202,10 +200,32 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 			_biomass[i] = mass + g
 			_size[i] = EvoPopulation.size_of(mass + g)
 			_energy[i] -= g * r.grow_cost
-	# Full size (its last stage): what it eats beyond its body fills its litter, in its
-	# proportions, at its growth rate at most (as a plant's seeds; grow_cost + child_energy per unit)
-	if _stage[i] >= stages - 1 and _biomass[i] >= EvoLight.adult_mass(_gen, o, w.light.lme) * 0.999:
-		var lit := _gen[o + _omass] * maxi(int(_gen[o + _litter]), 1)
+	# Its building store (its next life stage's extra matter, paid at the jump:
+	# sys_lifecycle): what it eats beyond its body fills it, in its proportions, at its growth
+	# rate at most (growth x grow_rate x its mass per s)
+	var p: EvoPopulation = w.pop
+	var whole := _biomass[i] >= target * 0.999
+	if whole and _stage[i] < p.nstages[i] - 1:
+		var need := p.stage_mass(i, _stage[i] + 1, w.light.lme) - _biomass[i] - p.build[i]
+		var put := minf(_gen[o + _growth] * float(r.grow_rate) * _biomass[i] * dt, need)
+		var total := 0.0
+		for k in N:
+			total += _gen[o + _comp + k]
+		for k in N:
+			var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
+			if c > 1e-6:
+				put = minf(put, got[k] / c)
+		if put > 1e-6:
+			for k in N:
+				var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
+				_elem[i * N + k] += c * put
+				got[k] -= c * put
+			p.build[i] += put
+	# In a stage that makes seeds: what it eats beyond that fills its litter, in its
+	# proportions, at its growth rate at most (as a plant's seeds; grow_cost + child_energy
+	# per unit). A child: a newborn with its first stage's body.
+	if whole and _gen[o + _seeds] >= 0.5:
+		var lit := p.stage_mass(i, 0, w.light.lme) * maxi(int(_gen[o + _litter]), 1)
 		var put := minf(_gen[o + _growth] * float(r.grow_rate) * lit * dt, 2.0 * lit - _store[i])
 		var total := 0.0
 		for k in N:
@@ -228,14 +248,12 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 			w.soil.give(cell, k, got[k])
 
 	# The food: a plant bitten down to nothing dies; a mover dies once it's down to 60 % of
-	# the mass it had at the start of its life stage (it can't lose more and live)
+	# its life stage's body (it can't lose more and live)
 	if not corpse:
 		if _biomass[f] < 0.005:
 			w.kill(f, "eaten")
 		elif _tier[f] == 1:
 			var fo := f * G
 			var adult := EvoLight.adult_mass(_gen, fo, w.light.lme)
-			var start := maxf(_gen[fo + _omass],
-					adult * float(_stage[f]) / maxi(int(_gen[fo + _stages]), 1))
-			if _biomass[f] < start * 0.6:
+			if _biomass[f] < adult * 0.6:
 				w.kill(f, "eaten")

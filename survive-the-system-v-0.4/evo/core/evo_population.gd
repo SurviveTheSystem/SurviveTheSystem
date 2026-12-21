@@ -53,6 +53,8 @@ var light: Array[float] = []              # shade (0..1): light passing the leav
 var reserve: Array[float] = []            # its seed reserve: energy it was born with above its cap, used when it runs short
 var seed_store: Array[float] = []         # its litter store: offspring mass built for its next litter (once full size, filled at its growth rate: a plant from the soil, a mover from food and roots); its elements are in elem
 var share: Array[float] = []              # its share of what its layer makes (1: alone; 1/n: n crowns as tall)
+var build: Array[float] = []              # its building store: matter gathered for its next life stage's body (a plant: from the soil, a mover: from food); its elements are in elem
+var stage_t: Array[float] = []            # time (s) in its current life stage
 
 ## The alive movers' slots, as one list (systems for movers loop over it, not over every
 ## slot: with 100k plants, that's most of the saving). Kept up to date by spawn() and die().
@@ -68,6 +70,7 @@ const PER_AGENT := [
 	["mode", 1, 0], ["food", 1, -1], ["threat", 1, -1], ["wander", 1, 0.0],
 	["kin_off", 1, Vector3.ZERO], ["scent_dir", 1, Vector3.ZERO], ["inputs", NI, 0.0],
 	["light", 1, 1.0], ["share", 1, 1.0], ["reserve", 1, 0.0], ["seed_store", 1, 0.0], ["_mover_at", 1, -1],
+	["build", 1, 0.0], ["stage_t", 1, 0.0],
 ]
 
 var _free := PackedInt32Array()                # reusable slots
@@ -169,6 +172,8 @@ func _reset(i: int) -> void:
 	share[i] = 1.0
 	reserve[i] = 0.0
 	seed_store[i] = 0.0
+	build[i] = 0.0
+	stage_t[i] = 0.0
 	kids[i] = 0
 	for k in NI:
 		inputs[i * NI + k] = 0.0
@@ -202,6 +207,32 @@ func set_stage(i: int, s: int) -> void:
 	var L := genes * EvoRegistry.MAX_STAGES
 	for k in genes:
 		genome[i * genes + k] = life[i * L + s * genes + k]
+
+
+## The adult body mass of its life stage s (EvoLight.adult_mass of that stage's genes).
+func stage_mass(i: int, s: int, lme: float) -> float:
+	return EvoLight.adult_mass(life, i * genes * EvoRegistry.MAX_STAGES + clampi(s, 0, nstages[i] - 1) * genes, lme)
+
+
+## Agent i moves (or stops moving): tier from its current genes, the movers list kept up
+## to date. Returns true if its tier changed.
+func update_tier(i: int) -> bool:
+	var t := 1 if gene(i, "mobility") > 0.05 or gene(i, "flight") > 0.05 else 0
+	if t == tier[i]:
+		return false
+	tier[i] = t
+	if t == 1:
+		_mover_at[i] = movers.size()
+		movers.append(i)
+	else:
+		var k := _mover_at[i]
+		if k >= 0:
+			var last := movers[movers.size() - 1]
+			movers[k] = last
+			_mover_at[last] = k
+			movers.resize(movers.size() - 1)
+		_mover_at[i] = -1
+	return true
 
 
 ## A whole population's life arrays from its genomes alone (a world saved, or run on the

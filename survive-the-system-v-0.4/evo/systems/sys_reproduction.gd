@@ -1,13 +1,13 @@
 extends EvoSystem
-## Asexual reproduction (partners come later): once its litter store holds a litter (filled
-## once full size, at its growth rate: sys_metabolism, sys_act; a mover only in its last stage)
-## it makes `litter` offspring. Each gets offspring_mass of the parent's own elements (matter is
-## conserved), a share of its energy, and a mutated copy of its genome; it lands at random up
+## Asexual reproduction (partners come later): in a life stage that makes seeds (gene seeds),
+## once its litter store holds a litter (filled at its growth rate: sys_metabolism, sys_act)
+## it makes `litter` offspring. Each is born with its first life stage's body (that mass of
+## the parent's own elements: matter is conserved), a share of its energy, and a mutated copy
+## of its genome (every stage: EvoGenome.mutate); it lands at random up
 ## to its crown's radius + seed_reach / its size from its centre (heavy seeds fall close; a wide
 ## crown spreads them further).
 
-var _stages := EvoRegistry.index_of("stages")
-var _omass := EvoRegistry.index_of("offspring_mass")
+var _seeds := EvoRegistry.index_of("seeds")
 var _litter := EvoRegistry.index_of("litter")
 var _fly := EvoRegistry.index_of("flight")
 
@@ -25,7 +25,6 @@ func tick(w: EvoWorld, _dt: float) -> void:
 	var N := EvoRegistry.ELEMENTS
 	var gen := p.genome
 	var state := p.state
-	var stage := p.stage
 	var energy := p.energy
 	var biomass := p.biomass
 	var elem := p.elem
@@ -40,10 +39,10 @@ func tick(w: EvoWorld, _dt: float) -> void:
 		if state[i] != EvoPopulation.ALIVE:
 			continue
 		var o := i * G
-		if p.tier[i] != 0 and stage[i] < maxi(int(gen[o + _stages]), 1) - 1:
-			continue                              # a mover: not adult yet (a plant: once big enough for a litter)
+		if gen[o + _seeds] < 0.5:
+			continue                              # this life stage makes no seeds (its store waits)
 		var litter := maxi(int(gen[o + _litter]), 1)
-		var child_mass := gen[o + _omass]
+		var child_mass := p.stage_mass(i, 0, w.light.lme)   # (a child: born with its first stage's body)
 		var mass_cost := child_mass * litter
 		var energy_cost: float = mass_cost * r.child_energy
 		if p.seed_store[i] < mass_cost - 1e-4:
@@ -59,7 +58,7 @@ func tick(w: EvoWorld, _dt: float) -> void:
 			# The child's body: a slice of the parent's (same proportions)
 			var body := PackedFloat32Array()
 			body.resize(N)
-			share = child_mass / maxf(biomass[i] + p.seed_store[i], 1e-6)   # (from its store; its body stays)
+			share = child_mass / maxf(biomass[i] + p.seed_store[i] + p.build[i], 1e-6)   # (from its store; its body stays)
 			for k in N:
 				var v := elem[i * N + k] * share
 				body[k] = v

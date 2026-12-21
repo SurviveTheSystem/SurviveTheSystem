@@ -74,7 +74,7 @@ func _process(_delta: float) -> void:
 	lines.append("Agent #%d   %s   lineage %d   clade %d" % [i, st, p.lineage[i], p.clade[i]])
 	lines.append("doing: %s" % EvoBrainDefs.ACTIONS[p.mode[i]]["label"] if p.tier[i] == 1 else "doing: (plant: doesn't think)")
 	lines.append("energy %.1f / %.1f   mass %.2f   size %.2f" % [p.energy[i], cap, p.biomass[i], p.size[i]])
-	lines.append("stage %d / %d   age %ds" % [p.stage[i] + 1, int(p.gene(i, "stages")), int(p.age[i])])
+	lines.append("stage %d / %d   age %ds" % [p.stage[i] + 1, p.nstages[i], int(p.age[i])])
 	var body := "body:"
 	for e in EvoRegistry.ELEMENTS:
 		body += " %s %.2f" % [EvoRegistry.ELEMENT_NAMES[e], p.elem[i * EvoRegistry.ELEMENTS + e]]
