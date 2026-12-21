@@ -1212,7 +1212,9 @@ func _copy_agent() -> void:
 	if i < 0 or view.world == null:
 		return
 	runner.sync()
-	studio.edit("Agent %d" % i, view.world.pop.genome_of(i))
+	if view.world.engine != null:
+		view.world.engine.pull_agent(view.world, i)   # (its stage list too)
+	studio.edit("Agent %d" % i, view.world.pop.life_of(i))   # (its whole genome: every life stage)
 	_open_studio()
 
 

@@ -6,8 +6,12 @@ extends Control
 ## lab (Designer button). Built from the registries: new genes, inputs, curves or actions
 ## show up here by themselves.
 ##
-## Layout: header (name, load, save, use) / gene groups | genes of the group | cost sheet /
-## test bench.
+## Layout: header (name, load, save, use) / life stages (a card per stage, the rule of each
+## jump between two cards, + to add one) / gene groups | genes of the shown stage's group |
+## cost sheet / test bench.
+## A design is a list of life stages (EvoGenome), each a full set of genes: `design` holds
+## them all, `genome` the shown stage's (what the editor and the cost sheet's per-second
+## parts show); its life, warnings, saving and the bench use the whole design.
 
 signal use_design(design_name: String, genome: PackedFloat32Array)
 signal design_saved(design_name: String)
@@ -29,7 +33,7 @@ const GROUP_INFO := {
 	"composition": "What the body is made of. Each element must come from the soil (roots) or from food: the scarcest one limits growth.",
 	"metabolism": "Where energy comes from: light (photosynthesis), food (bite + what it can digest), and how it takes elements from the soil.",
 	"senses": "How far it sees, and how well it smells food from afar. A bigger range costs more computing (more neighbours to look at).",
-	"lifecycle": "How fast it grows (a plant: up to full size, then its seeds fill at that same rate), what it puts in each offspring and how many, how much its children vary, and when it dies of old age. Animals: stages from newborn to adult (it breeds in the last).",
+	"lifecycle": "This life stage: how fast its stores fill (the next stage's matter, from roots or food, and its seeds), whether it makes seeds, and when it moves on (at least its min time here; then once it can pay the next body and keep that share of its store). Its children are born with the first stage's body. How many per litter, how much they vary, and when it dies of old age.",
 	"reproduction": "What it puts in each offspring, how many, and how much its children vary. They land up to its crown's radius + seed_reach / mass^(1/3) m from its centre (rule).",
 	"aging": "How fast it wears out: it dies of old age once its wear (age x aging rate x rule aging_speed) reaches 1. Lifespan = 1 / (aging rate x aging_speed): at 0.05, aging 1 lives 20 s, 0.1 200 s, 0.01 2000 s; 0 never dies of age.",
 	"behaviour": "The brain of an animal: each action scores from what it senses; the best one wins. Plants don't use it.",
@@ -44,7 +48,13 @@ var embedded := false:                          # over the lab: "Use in lab", "B
 		if is_inside_tree():
 			_use_btn.text = "Use in the lab" if v else "Try in the lab"
 			_close_btn.text = "Back to the lab" if v else "Quit"
-var genome := EvoGenome.make()
+var genome := EvoGenome.make()                  # the shown life stage's genes
+var design := EvoGenome.make()                  # the whole design: every life stage (EvoGenome)
+var _stage := 0                                 # the life stage shown in the editor
+var _stage_bar := HBoxContainer.new()
+var _stage_cards: Array = []                    # per stage: its card (Button)
+var _jump_infos: Array = []                     # per jump: its info Label
+var _jump_spins: Array = []                     # per jump: [min time SpinBox, reserve SpinBox]
 var rules: Dictionary = EvoWorld.new(1, Vector2(8, 8)).rules   # the shown world's rules (use_rules; at first: a fresh world's)
 
 var _name_edit := LineEdit.new()
@@ -113,6 +123,7 @@ func _ready() -> void:
 	col.add_theme_constant_override("separation", 8)
 	margin.add_child(col)
 	col.add_child(_build_header())
+	col.add_child(_build_stage_bar())
 	var main := HBoxContainer.new()
 	main.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	main.add_theme_constant_override("separation", 8)
@@ -135,8 +146,11 @@ func use_rules(r: Dictionary) -> void:
 
 
 func edit(design_name: String, g: PackedFloat32Array) -> void:
-	genome = g.duplicate()
+	design = g.duplicate()
+	_stage = 0
+	genome = EvoGenome.stage(design, 0)
 	_name_edit.text = design_name
+	_rebuild_stages()
 	_sync_widgets()
 	_pick_food()
 	_dirty = true
@@ -246,7 +260,7 @@ func _save() -> void:
 	if n == "":
 		n = "Custom"
 		_name_edit.text = n
-	if EvoDesigns.save_design(n, genome):
+	if EvoDesigns.save_design(n, design):
 		refresh_list()
 		design_saved.emit(n)
 
@@ -275,11 +289,11 @@ func _use() -> void:
 	if n == "":
 		n = "Custom"
 	if embedded:
-		use_design.emit(n, genome.duplicate())
+		use_design.emit(n, design.duplicate())
 		_close()
 	else:
 		pending_name = n
-		pending_genome = genome.duplicate()
+		pending_genome = design.duplicate()
 		get_tree().change_scene_to_file("res://evo/scenes/evo_lab.tscn")
 
 
@@ -290,6 +304,183 @@ func _close() -> void:
 		closed.emit()
 	else:
 		get_tree().quit()
+
+
+# --- Life stages: a card per stage, the jump between two cards, + -------------------------------
+
+func _build_stage_bar() -> Control:
+	var panel := PanelContainer.new()
+	var scroll := ScrollContainer.new()
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.custom_minimum_size.y = 128
+	panel.add_child(scroll)
+	_stage_bar.add_theme_constant_override("separation", 6)
+	scroll.add_child(_stage_bar)
+	_rebuild_stages()
+	return panel
+
+
+func _rebuild_stages() -> void:
+	for c in _stage_bar.get_children():
+		c.queue_free()
+	_stage_cards.clear()
+	_jump_infos.clear()
+	_jump_spins.clear()
+	var head := Label.new()
+	head.text = "Life\nstages"
+	head.modulate = EvoTheme.DIM
+	head.tooltip_text = ("Its life, stage by stage: each stage has its own genes (click a card to edit it). Its body stays the same " +
+			"during a stage; energy comes in, and its building store gathers the next body's matter. Between two cards: when it " +
+			"jumps. Its children are born with the first stage's body (a small first stage: a seed).")
+	head.mouse_filter = Control.MOUSE_FILTER_PASS
+	_stage_bar.add_child(head)
+	var n := EvoGenome.stage_count(design)
+	for s in n:
+		if s > 0:
+			_stage_bar.add_child(_jump_box(s - 1))
+		_stage_bar.add_child(_stage_card(s))
+	var add := _btn("+", "Add a life stage at the end: a copy of the last one (at most %d)" % EvoRegistry.MAX_STAGES, _add_stage)
+	add.custom_minimum_size = Vector2(44, 44)
+	add.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	add.disabled = n >= EvoRegistry.MAX_STAGES
+	_stage_bar.add_child(add)
+	_refresh_stages()
+
+
+func _stage_card(s: int) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	var card := Button.new()
+	card.toggle_mode = true
+	card.custom_minimum_size = Vector2(170, 92)
+	card.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	card.tooltip_text = "Edit this life stage's genes"
+	card.pressed.connect(_select_stage.bind(s))
+	box.add_child(card)
+	_stage_cards.append(card)
+	if EvoGenome.stage_count(design) > 1:
+		var del := Button.new()
+		del.text = "✕ remove"
+		del.flat = true
+		del.add_theme_font_size_override("font_size", 11)
+		del.tooltip_text = "Remove this life stage"
+		del.pressed.connect(_remove_stage.bind(s))
+		box.add_child(del)
+	return box
+
+
+## The jump from stage s to s + 1: its rule (stage s's genes stage_time, stage_reserve) and
+## what it takes.
+func _jump_box(s: int) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	box.custom_minimum_size.x = 150
+	var arrow := Label.new()
+	arrow.text = "──── then ────▶"
+	arrow.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	arrow.modulate = EvoTheme.ACCENT
+	box.add_child(arrow)
+	var spins := []
+	for spec in [["stage_time", "after ≥ (s)", "Min time in stage %d before it moves on (its gene stage_time)" % (s + 1)],
+			["stage_reserve", "keep", "Share of the next body's energy store it must still have after paying the jump (stage %d's gene stage_reserve)" % (s + 1)]]:
+		var k := EvoRegistry.index_of(spec[0])
+		var d: Dictionary = EvoRegistry.GENES[k]
+		var row := HBoxContainer.new()
+		var l := Label.new()
+		l.text = spec[1]
+		l.custom_minimum_size.x = 70
+		l.add_theme_font_size_override("font_size", 12)
+		l.tooltip_text = spec[2]
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		row.add_child(l)
+		var sp := SpinBox.new()
+		sp.min_value = d["min"]
+		sp.max_value = d["max"]
+		sp.step = 1.0 if spec[0] == "stage_time" else 0.05
+		sp.custom_minimum_size.x = 72
+		sp.tooltip_text = spec[2]
+		sp.value_changed.connect(_set_stage_gene.bind(s, k))
+		row.add_child(sp)
+		box.add_child(row)
+		spins.append(sp)
+	_jump_spins.append(spins)
+	var info := Label.new()
+	info.add_theme_font_size_override("font_size", 11)
+	info.modulate = EvoTheme.DIM
+	box.add_child(info)
+	_jump_infos.append(info)
+	return box
+
+
+## Cards' and jumps' texts and values from the design now (after any gene change).
+func _refresh_stages() -> void:
+	var G := EvoRegistry.gene_count()
+	var n := EvoGenome.stage_count(design)
+	if _stage_cards.size() != n:
+		return                                    # (rebuilt next frame)
+	var snapped := EvoGenome.snap_size(design, float(rules.get("size_step", 0.25)))
+	var masses := PackedFloat32Array()
+	for s in n:
+		var g := EvoGenome.stage(snapped, s)
+		var m := EvoCosts.adult_mass(g, rules)
+		masses.append(m)
+		var kind := "plant" if EvoCosts.is_plant(g) else ("flyer" if EvoCosts.gene(g, "flight") > 0.05 else "moves")
+		var c: Button = _stage_cards[s]
+		c.text = "Stage %d%s\n%s · %s\n%.2f m high × %.2f m\nmass %.2f" % [s + 1, "  (birth)" if s == 0 else "", kind,
+				"seeds ✓" if EvoCosts.gene(g, "seeds") >= 0.5 else "no seeds",
+				EvoCosts.gene(g, "max_size"), EvoCosts.gene(g, "width"), m]
+		c.set_pressed_no_signal(s == _stage)
+		c.add_theme_color_override("font_color", EvoTheme.ACCENT if s == _stage else Color(1, 1, 1, 0.85))
+	for s in n - 1:
+		var spins: Array = _jump_spins[s]
+		_setting = true
+		(spins[0] as SpinBox).set_value_no_signal(design[s * G + EvoRegistry.index_of("stage_time")])
+		(spins[1] as SpinBox).set_value_no_signal(design[s * G + EvoRegistry.index_of("stage_reserve")])
+		_setting = false
+		var dm := masses[s + 1] - masses[s]
+		var lab: Label = _jump_infos[s]
+		if dm >= 0.0:
+			var res := design[s * G + EvoRegistry.index_of("stage_reserve")] * float(rules.energy_cap) * masses[s + 1]
+			lab.text = "mass ×%.2f (+%.2f)\nneeds %.2f energy" % [masses[s + 1] / maxf(masses[s], 1e-6), dm,
+					dm * float(rules.grow_cost) + res]
+			lab.tooltip_text = ("Its building store must gather %.2f of matter (roots, food), then it pays %.2f energy for it " +
+					"(grow_cost) and keeps %.2f (its reserve): its store can hold that much while it waits.") % [dm, dm * float(rules.grow_cost), res]
+		else:
+			lab.text = "mass ×%.2f\ndrops %.2f (to the soil)" % [masses[s + 1] / maxf(masses[s], 1e-6), -dm]
+			lab.tooltip_text = "A smaller body: after its min time it drops the rest to the soil (no energy back)."
+
+
+func _select_stage(s: int) -> void:
+	_stage = clampi(s, 0, EvoGenome.stage_count(design) - 1)
+	genome = EvoGenome.stage(design, _stage)
+	_refresh_stages()
+	_sync_widgets()
+	_dirty = true
+
+
+## A stage's gene set from a jump box (stage s's own genes).
+func _set_stage_gene(v: float, s: int, k: int) -> void:
+	if _setting:
+		return
+	design[s * EvoRegistry.gene_count() + k] = v
+	if s == _stage:
+		genome[k] = v
+		_sync_one(k)
+	_refresh_stages()
+	_dirty = true
+
+
+func _add_stage() -> void:
+	var n := EvoGenome.stage_count(design)
+	design = EvoGenome.add_stage(design, n - 1)
+	_rebuild_stages()
+	_select_stage(EvoGenome.stage_count(design) - 1)
+
+
+func _remove_stage(s: int) -> void:
+	design = EvoGenome.remove_stage(design, s)
+	_rebuild_stages()
+	_select_stage(mini(_stage, EvoGenome.stage_count(design) - 1))
 
 
 # --- Gene groups and the editor -----------------------------------------------------------------
@@ -449,6 +640,8 @@ func _set_gene(k: int, v: float, sync := false) -> void:
 	if _setting:
 		return
 	genome[k] = v
+	design[_stage * EvoRegistry.gene_count() + k] = v
+	_refresh_stages()
 	if sync:
 		_sync_widgets()
 	else:
@@ -656,22 +849,24 @@ func _env() -> Dictionary:
 	if _env_food.item_count > 0:
 		food = EvoDesigns.all().get(_env_food.get_item_text(_env_food.selected), PackedFloat32Array())
 	var plant := EvoCosts.is_plant(genome)
-	return {"light": _env_light.value, "food": food,
+	return {"stage": _stage, "light": _env_light.value, "food": food,
 			"moving": 0.0 if plant else _env_moving.value,
 			"eating": _env_eating.value if EvoCosts.gene(genome, "bite") > 0.05 else 0.0}
 
 
 func _update_costs() -> void:
 	var env := _env()
-	var en := EvoCosts.energy(genome, rules, env)
-	var nu := EvoCosts.nutrients(genome, rules)
+	var en := EvoCosts.energy(design, rules, env)   # (the whole design; its parts per second: the shown stage's)
+	var nu := EvoCosts.nutrients(design, rules, env)
 	var cp := EvoCosts.compute(genome)
-	var lf := EvoCosts.life(genome, rules, env, 0.25, 1500.0)
-	var warns := EvoCosts.warnings(genome, rules, env)
+	var lf := EvoCosts.life(design, rules, env, 0.25, 1500.0)
+	var warns := EvoCosts.warnings(design, rules, env)
 	if int(lf["litters"]) == 0:                   # (from its life alone: what the checks above don't see)
+		var nst := EvoGenome.stage_count(design)
 		warns.append("It never breeds in its life (%s): %s." % [String(lf["end"]),
-				"it never reaches full size, where its %s starts to fill" % ("seeds" if EvoCosts.is_plant(genome) else "litter")
-				if float(lf["t_full"]) < 0.0 else "its first litter isn't full before it dies"])
+				("it only reaches stage %d of %d" % [lf["stages_reached"], nst]) if int(lf["stages_reached"]) < nst
+				else "its first litter isn't full before it dies"])
+	_refresh_stages()
 	var plant := EvoCosts.is_plant(genome)
 	var photo := EvoCosts.gene(genome, "photo") > 0.05
 	var eats := EvoCosts.gene(genome, "bite") > 0.05
@@ -682,7 +877,9 @@ func _update_costs() -> void:
 	if eats:
 		lives.append("food")
 	var sh := EvoCosts.shape_at(genome, en["mass"], rules)
-	_kind.text = "%s, %.1f m high, %.1f m %s, %.2f mass as an adult. Lives on %s." % [what, sh.x, sh.y,
+	var nst := EvoGenome.stage_count(design)
+	_kind.text = "%s: %s, %.1f m high, %.1f m %s, %.2f mass. Lives on %s." % [
+			("Stage %d of %d" % [_stage + 1, nst]) if nst > 1 else "Its one stage", what, sh.x, sh.y,
 			"crown" if photo else "wide", en["mass"], " and ".join(lives) if not lives.is_empty() else "nothing (!)"]
 	for c in _env_rows:                            # only what applies to it
 		var show := true
@@ -709,7 +906,7 @@ func _update_costs() -> void:
 	# at the size picked: its upkeep and income, and (from its life alone) what it puts
 	# into growth and seeds at that point
 	var M: float = en["mass"]
-	var m := maxf(M * _size_slider.value, minf(EvoCosts.gene(genome, "offspring_mass"), M))
+	var m := maxf(M * _size_slider.value, minf(float(en["child"]), M))
 	var d := EvoCosts.energy_at(genome, m, rules, env)
 	var at := -1
 	var lm: PackedFloat32Array = lf["mass"]
@@ -935,7 +1132,11 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 			"white, full size; gold, each litter released (thick: the first).")
 	_glance_box.add_child(tl)
 	var marks := PackedStringArray()
-	for m in [["half size", lf["t_half"]], ["full size", lf["t_full"]], ["first seeds" if plant else "first breeding", first]]:
+	var jumps: PackedFloat32Array = lf["jumps"]
+	var nst := EvoGenome.stage_count(design)
+	for s in range(1, nst):
+		marks.append("stage %d %s" % [s + 1, ("%.0f s" % jumps[s - 1]) if s - 1 < jumps.size() else "never"])
+	for m in [["first seeds" if plant else "first breeding", first]]:
 		marks.append("%s %s" % [m[0], ("%.0f s" % m[1]) if m[1] >= 0.0 else "never"])
 	if early:
 		marks.append(String(lf["end"]))
@@ -953,7 +1154,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 	# fill at their full rate, to the end of its lifespan, nothing limiting it (in debt if it
 	# must): Out, what that plan costs; In, what its leaves make on it
 	var real_debt: float = lf.get("debt", 0.0)
-	var ld := EvoCosts.life(genome, rules, _env(), 0.25, 1500.0, true, true)
+	var ld := EvoCosts.life(design, rules, _env(), 0.25, 1500.0, true, true)
 	b = ld["budget"]
 	var gained: float = b.gained + float(ld["start_energy"])
 	var debt: float = ld.get("debt", 0.0)
@@ -1240,7 +1441,7 @@ func _bench_reset() -> void:
 	var all := EvoDesigns.all()
 	if all.has(food_name) and _bench_food_n.value > 0:
 		_bench.place(all[food_name], at, int(_bench_food_n.value), 18.0, 2)
-	_bench.place(genome, at, int(_bench_copies.value), 8.0, 1)
+	_bench.place(design, at, int(_bench_copies.value), 8.0, 1)
 	_bench_view.world = _bench
 	_bench_us = 0.0
 	if _bench_chart != null:

@@ -62,7 +62,6 @@ const BASE_GENES := [
 	{"id": "sense_range", "group": "senses", "min": 2.0, "max": 40.0, "default": 10.0, "mut": 0.05, "label": "Sense range"},
 	{"id": "smell", "group": "senses", "min": 0.0, "max": 1.0, "default": 0.5, "mut": 0.04, "label": "Smell (food scent from afar)"},
 	# LIFE CYCLE
-	{"id": "stages", "group": "lifecycle", "min": 1, "max": 5, "default": 2, "mut": 0.1, "int": true, "label": "Life stages"},
 	{"id": "growth", "group": "lifecycle", "min": 0.01, "max": 1.0, "default": 0.2, "mut": 0.05, "label": "Growth speed"},
 	# Life stages (EvoGenome: a genome is a list of stages, each a full set of these genes).
 	# Leaving this stage for the next: after at least stage_time s in it, once it can pay
@@ -72,7 +71,6 @@ const BASE_GENES := [
 	{"id": "stage_time", "group": "lifecycle", "min": 1.0, "max": 2000.0, "default": 20.0, "mut": 0.06, "log": true, "label": "Min time in this stage (s)"},
 	{"id": "stage_reserve", "group": "lifecycle", "min": 0.0, "max": 1.0, "default": 0.2, "mut": 0.04, "label": "Energy kept after the next jump (share of its store)"},
 	# REPRODUCTION
-	{"id": "offspring_mass", "group": "reproduction", "min": 0.02, "max": 3.0, "default": 0.15, "mut": 0.05, "label": "Offspring mass"},
 	{"id": "litter", "group": "reproduction", "min": 1, "max": 1000, "default": 2, "mut": 0.1, "int": true, "log": true, "label": "Offspring per birth"},
 	{"id": "mutation", "group": "reproduction", "min": 0.0, "max": 0.3, "default": 0.05, "mut": 0.02, "label": "Mutation rate"},
 	# AGING

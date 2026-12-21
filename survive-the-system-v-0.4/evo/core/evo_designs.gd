@@ -9,7 +9,7 @@ const DIR := "user://evo_designs"
 ## The player's body (the lab's Play): a grazer (not a design: none is built in).
 const PLAYER := {"photo": 0.0, "uptake": 0.0, "mobility": 0.5, "bite": 0.5, "digest": 0.6,
 		"diet_0": 0.9, "diet_2": 0.3, "comp_0": 0.05, "comp_1": 0.6, "comp_2": 0.1,
-		"comp_3": 0.1, "max_size": 1.0, "width": 1.0, "offspring_mass": 0.25, "litter": 2,
+		"comp_3": 0.1, "max_size": 1.0, "width": 1.0, "litter": 2,
 		"sense_range": 12.0, "aging": 0.1}
 
 

@@ -50,6 +50,16 @@ static func adult_mass(g: PackedFloat32Array, rules := {}) -> float:
 	return EvoLight.adult_mass(g, 0, leaf_exp(rules))
 
 
+## A child's mass: born with its first life stage's body (g: the whole genome).
+static func child_mass(g: PackedFloat32Array, rules := {}) -> float:
+	return adult_mass(EvoGenome.stage(g, 0), rules)
+
+
+## The genes of the life stage env["stage"] (0: the first) of the whole genome g.
+static func stage_of(g: PackedFloat32Array, env := {}) -> PackedFloat32Array:
+	return EvoGenome.stage(g, int(env.get("stage", 0)))
+
+
 ## Its body at mass m (EvoLight.body): core width, core height, crown radius, top (m).
 static func body_at(g: PackedFloat32Array, m: float, rules := {}) -> Vector4:
 	return EvoLight.body(g, 0, pow(maxf(m, 0.0), 1.0 / 3.0), leaf_exp(rules))
@@ -127,6 +137,8 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 ## The adult's energy per second, and the light it needs to break even (-1: never).
 static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dictionary:
 	g = EvoGenome.snap_size(g, float(rules.get("size_step", 0.25)))   # (its sizes as it will be born)
+	var child := child_mass(g, rules)
+	g = stage_of(g, env)                          # (g: the whole genome; this: env's stage, its body)
 	var m := adult_mass(g, rules)
 	var d := energy_at(g, m, rules, env)
 	d["mass"] = m
@@ -157,8 +169,8 @@ static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 		d["break_even"] = hi
 	# Breeding: what one breeding costs, and what it must have saved first
 	var litter := maxi(int(gene(g, "litter")), 1)
-	var child := gene(g, "offspring_mass")
 	d["litter"] = litter
+	d["child"] = child
 	d["breed_mass"] = child * litter
 	d["breed_energy"] = child * litter * float(rules.child_energy)
 	# a plant's litter: its cost (seed mass built + the energy each seed carries)
@@ -170,7 +182,9 @@ static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	# mover, at its growth rate x its litter's mass (a fixed draw)
 	var per := float(rules.grow_cost) + float(rules.child_energy)
 	var rate := gene(g, "growth") * float(rules.grow_rate)
-	if is_plant(g):
+	if gene(g, "seeds") < 0.5:
+		d["seed_draw"] = 0.0                      # (this stage makes no seeds)
+	elif is_plant(g):
 		d["seed_draw"] = clampf(d["net"], 0.0, rate * d["mass"] * per)
 	else:
 		d["seed_draw"] = child * litter * per * rate
@@ -225,10 +239,11 @@ static func light_response(g: PackedFloat32Array, rules: Dictionary, env := {}) 
 
 ## Elements (per element) of the adult body, one offspring, one breeding; and how much
 ## fresh soil (m²) holds each of them.
-static func nutrients(g: PackedFloat32Array, rules: Dictionary) -> Dictionary:
+static func nutrients(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dictionary:
+	var child := child_mass(g, rules)
+	g = stage_of(g, env)                          # (g: the whole genome; this: env's stage)
 	var comp := EvoGenome.composition(g)
 	var m := adult_mass(g, rules)
-	var child := gene(g, "offspring_mass")
 	var litter := maxi(int(gene(g, "litter")), 1)
 	var adult := PackedFloat32Array()
 	var each := PackedFloat32Array()
@@ -274,45 +289,59 @@ static func compute(g: PackedFloat32Array) -> Dictionary:
 
 
 ## One agent's life from birth, in steps of `dt` seconds (plenty of soil; the light, food
-## and time spent moving / eating of `env`). Returns the curves (t, mass, energy, births)
-## and what happened: when it grew up, first bred, how many offspring, how it ended.
+## and time spent moving / eating of `env`), through its life stages (g: the whole genome,
+## EvoGenome) as the engines run them (sys_metabolism, sys_act, sys_lifecycle): born with its
+## first stage's body; in each stage its body stays, energy comes in, its building store
+## fills (roots, food) and, if the stage makes seeds, its seed store; it jumps to its next
+## stage after stage_time once its store holds the extra matter and it can pay it and keep
+## stage_reserve of the next store. Returns the curves (t, mass, energy, births) and what
+## happened: when it reached its last stage, first bred, how many offspring, how it ended.
 ## in_debt: it doesn't die when its energy runs out: it goes on (to its lifespan) paying in
-## debt (no growth then); "debt" is what it owes at the end (the Designer's energy totals).
-## ideal: its plan, theoretical: it grows at its full growth gene (no energy, soil or food
-## limit) to full size, its litter fills at its full rate, to the end of its lifespan, in debt
-## if it must (the Designer's energy totals: what its plan costs, what its leaves make on it).
+## debt; "debt" is what it owes at the end (the Designer's energy totals).
+## ideal: its plan, theoretical: its stores fill at their full rate (no energy, soil or food
+## limit), it jumps as soon as its store is full and its time is up, paying in debt if it must.
 static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25, t_max := 2000.0, in_debt := false, ideal := false) -> Dictionary:
 	in_debt = in_debt or ideal
-	var M := adult_mass(g, rules)
-	var plant := is_plant(g)
-	var stages := maxi(int(gene(g, "stages")), 1)
-	var child := gene(g, "offspring_mass")
-	var litter := maxi(int(gene(g, "litter")), 1)
-	var comp := EvoGenome.composition(g)
+	g = EvoGenome.snap_size(g, float(rules.get("size_step", 0.25)))   # (its sizes as it will be born)
+	var n := EvoGenome.stage_count(g)
+	var stages: Array = []
+	var masses := PackedFloat32Array()
+	for k in n:
+		stages.append(EvoGenome.stage(g, k))
+		masses.append(adult_mass(stages[k], rules))
+	var M := masses[n - 1]                        # (its last stage's mass: "adult")
+	var child := masses[0]                        # (a child: born with its first stage's body)
 	var food: PackedFloat32Array = env.get("food", PackedFloat32Array())
 	var fcomp := EvoGenome.composition(food) if not food.is_empty() else PackedFloat32Array()
-	var lifespan := minf(EvoRegistry.life_of(gene(g, "aging"), float(rules.get("aging_speed", 0.05))), t_max)
+	var speed := float(rules.get("aging_speed", 0.05))
 	var grow_cost := maxf(float(rules.grow_cost), 1e-6)
+	var cap_r := float(rules.energy_cap)
 	var soil := PackedFloat32Array()              # what its roots can still take
 	for k in EvoRegistry.ELEMENTS:
 		soil.append(float(env.get("soil", rules.soil_per_cell)))
 	var soil_short := false
 	var m := child
 	var e := child * float(rules.child_energy)
-	var store := 0.0                              # a mature plant's seed store
+	var store := 0.0                              # its seed store
+	var build := 0.0                              # its building store (next stage's matter)
 	var stage := 0
+	var in_stage := 0.0
 	var t := 0.0
 	var births := 0
-	var adult_at := -1.0
+	var adult_at := -1.0 if n > 1 else 0.0
 	var first_breed := -1.0
 	var end := "lives on (end of the run)"
 	var ts := PackedFloat32Array()
 	var ms := PackedFloat32Array()
 	var es := PackedFloat32Array()
 	var bs := PackedFloat32Array()
+	var jumps := PackedFloat32Array()             # when it reached each stage after the first
+	var lifespan := t_max                          # (its aging gene may change with its stage)
+	for k in n:
+		lifespan = minf(lifespan, maxf(EvoRegistry.life_of(gene(stages[k], "aging"), speed), 0.0))
 	var sample := maxf(minf(lifespan, t_max) / 200.0, dt)
 	var next_sample := 0.0
-	# its budget over its life (energy), its milestones, what held its growth back (seconds)
+	# its budget over its life (energy), its milestones, what held its stores back (seconds)
 	var b := {"gained": 0.0, "upkeep": 0.0, "up_leaves": 0.0, "up_body": 0.0, "up_growth": 0.0,
 			"up_life": 0.0, "up_shape": 0.0, "up_other": 0.0, "growth": 0.0, "seeds": 0.0, "lost": 0.0,
 			"lim_gene": 0.0, "lim_soil": 0.0, "lim_energy": 0.0}
@@ -327,9 +356,15 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var s_acc := 0.0
 	var max_debt := 0.0                           # (in_debt: the most it owed at once)
 	var last_s := 0.0
-	while t < minf(lifespan, t_max):
-		var m0 := m                               # (its mass as the step starts: the engines test this)
-		var d := energy_at(g, m, rules, env)
+	var wear := 0.0
+	end = ""
+	while t < t_max:
+		var gs: PackedFloat32Array = stages[stage]
+		wear += dt * gene(gs, "aging") * speed
+		if wear >= 1.0:
+			end = "dies of old age at %.0f s" % t
+			break
+		var d := energy_at(gs, m, rules, env)
 		e += d["net"] * dt
 		b.gained += d["in"] * dt
 		b.upkeep += d["out"] * dt
@@ -339,105 +374,111 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 		b.up_life += d["life_upkeep"] * dt
 		b.up_shape += d["side"] * dt
 		b.up_other += (d["defence"] + d["motion"]) * dt
-		# Growth towards this stage's mass (a plant: its adult mass)
-		var target := M if plant else M * float(stage + 1) / stages
-		if ideal and m < target:                  # (its plan: the gene's pace, nothing limits it)
-			var gi := minf(gene(g, "growth") * float(rules.grow_rate) * m * dt, target - m)
-			m += gi
-			e -= gi * grow_cost
-			b.growth += gi * grow_cost
-			g_acc += gi * grow_cost
-		elif m < target and e > 0.0:
-			var s := pow(m, 1.0 / 3.0)
-			var gm := minf(gene(g, "growth") * float(rules.grow_rate) * m * dt, target - m)
-			var from_soil := gene(g, "uptake") * float(rules.uptake_rate) * s * s * dt
-			for k in EvoRegistry.ELEMENTS:           # the scarcest element in its cell limits it
+		var plant := is_plant(gs)
+		var s3 := pow(m, 1.0 / 3.0)
+		var rate := gene(gs, "growth") * float(rules.grow_rate)
+		# what its roots and its food bring this step (the scarcest element limits it)
+		var by_soil := gene(gs, "uptake") * float(rules.uptake_rate) * s3 * s3 * dt
+		for k in EvoRegistry.ELEMENTS:
+			var c := EvoGenome.composition(gs)[k]
+			if c > 1e-6:
+				by_soil = minf(by_soil, soil[k] / c)
+		var by_food := 0.0
+		if not fcomp.is_empty() and d["bite_mass"] > 0.0:
+			by_food = INF
+			var comp := EvoGenome.composition(gs)
+			for k in EvoRegistry.ELEMENTS:
 				if comp[k] > 1e-6:
-					from_soil = minf(from_soil, soil[k] / comp[k])
-			var from_food := 0.0
-			if not fcomp.is_empty() and d["bite_mass"] > 0.0:
-				# Food builds the body too, in its proportions: the scarcest element limits it
-				from_food = INF
-				for k in EvoRegistry.ELEMENTS:
-					if comp[k] > 1e-6:
-						from_food = minf(from_food, d["bite_mass"] * dt * fcomp[k] / comp[k])
-			var want := gm
-			var by_matter := from_soil + from_food
-			var by_energy := e / grow_cost
-			if want <= by_matter and want <= by_energy:   # what held it back this step
-				b.lim_gene += dt
-			elif by_matter <= by_energy:
-				b.lim_soil += dt
-			else:
-				b.lim_energy += dt
-			gm = minf(gm, by_matter)
-			gm = minf(gm, by_energy)
-			if gm > 0.0:
-				var by_soil := minf(gm, from_soil)
-				for k in EvoRegistry.ELEMENTS:
-					soil[k] -= by_soil * comp[k]
-				m += gm
-				e -= gm * grow_cost
-				b.growth += gm * grow_cost
-				g_acc += gm * grow_cost
-			if from_soil < want * 0.01 and from_food <= 0.0 and gene(g, "uptake") > 0.0:
-				soil_short = true
-		elif m < target:
-			b.lim_energy += dt                    # no energy to grow at all
-		# Growth until full size; then its seeds (grow_cost + child_energy per unit of offspring
-		# mass): a plant from its spare energy (above seed_keep x its store's size), at most growth x
-		# grow_rate x its mass per s, never in debt; a mover in its last stage at its growth rate x
-		# its litter's mass, from what it eats and its roots, as much as they bring
-		if (plant or stage == stages - 1) and m0 >= M * 0.999:   # only once full size
-			var per := grow_cost + float(rules.child_energy)
-			var want := minf(gene(g, "growth") * float(rules.grow_rate) * child * litter * dt, 2.0 * child * litter - store)
-			if plant:
-				var spare := e - float(rules.get("seed_keep", 0.5)) * m * float(rules.energy_cap)
-				want = minf(minf(gene(g, "growth") * float(rules.grow_rate) * m * dt, spare / per), 2.0 * child * litter - store)
-			if not plant and not ideal:           # (sys_act, sys_metabolism)
-				var s3 := pow(m, 1.0 / 3.0)
-				var by_soil := gene(g, "uptake") * float(rules.uptake_rate) * s3 * s3 * dt
-				for k in EvoRegistry.ELEMENTS:
-					if comp[k] > 1e-6:
-						by_soil = minf(by_soil, soil[k] / comp[k])
-				var by_food := 0.0
-				if not fcomp.is_empty() and d["bite_mass"] > 0.0:
-					by_food = INF
+					by_food = minf(by_food, d["bite_mass"] * dt * fcomp[k] / comp[k])
+		# Its building store: the next stage's extra matter (paid at the jump)
+		var jump_e := 0.0
+		if stage < n - 1:
+			var m2 := masses[stage + 1]
+			jump_e = maxf(m2 - m, 0.0) * grow_cost + gene(gs, "stage_reserve") * cap_r * m2
+			var need := m2 - m - build
+			if need > 1e-6:
+				var want := minf(rate * m * dt, need)
+				var got := want if ideal else minf(want, by_soil + by_food)
+				if got >= want * 0.999:
+					b.lim_gene += dt
+				else:
+					b.lim_soil += dt
+				if got > 0.0:
+					var from_soil := minf(got, by_soil)
+					var comp := EvoGenome.composition(gs)
 					for k in EvoRegistry.ELEMENTS:
-						if comp[k] > 1e-6:
-							by_food = minf(by_food, d["bite_mass"] * dt * fcomp[k] / comp[k])
+						soil[k] -= from_soil * comp[k]
+					by_soil -= from_soil
+					by_food = maxf(by_food - (got - from_soil), 0.0)
+					build += got
+				if got < want * 0.01 and by_food <= 0.0 and gene(gs, "uptake") > 0.0 and not ideal:
+					soil_short = true
+		# Its seeds, in a stage that makes them (grow_cost + child_energy per unit of offspring
+		# mass): a plant from its spare energy (above seed_keep x its store's size), at most
+		# growth x grow_rate x its mass per s, never in debt; a mover at its growth rate x its
+		# litter's mass, from what it eats and its roots, as much as they bring
+		var litter := maxi(int(gene(gs, "litter")), 1)
+		if gene(gs, "seeds") >= 0.5:
+			var per := grow_cost + float(rules.child_energy)
+			var want := minf(rate * child * litter * dt, 2.0 * child * litter - store)
+			if plant:
+				var spare := e - float(rules.get("seed_keep", 0.5)) * m * cap_r
+				want = minf(minf(rate * m * dt, spare / per), 20.0 * child * litter - store)
+				if ideal:
+					want = minf(rate * m * dt, 20.0 * child * litter - store)
+			if not ideal:
 				want = minf(want, by_soil + by_food)
 			if want > 1e-6:
 				store += want
 				e -= want * per
 				b.seeds += want * per
 				s_acc += want * per
-		if e > m * float(rules.energy_cap):
-			b.lost += e - m * float(rules.energy_cap)   # its store full: the rest is lost
-		e = minf(e, m * float(rules.energy_cap))
+		var hold := maxf(m * cap_r, jump_e)
+		if e > hold:
+			b.lost += e - hold                    # its store full: the rest is lost
+		e = minf(e, hold)
 		if t_half < 0.0 and m >= 0.5 * M:
 			t_half = t
 		if t_full < 0.0 and m >= 0.99 * M:
 			t_full = t
 		if e < 0.0:
 			max_debt = maxf(max_debt, -e)
-			if not end.begins_with("starves"):
+			if end == "":
 				end = "starves at %.0f s" % t
 			if not in_debt:
 				break
-		if stage < stages - 1 and m >= M * float(stage + 1) / stages * 0.95:
-			stage += 1                            # (EvoSys lifecycle: by mass)
-		var can_breed := plant or stage == stages - 1   # (a plant: once big enough for a litter)
-		if can_breed and adult_at < 0.0:
-			adult_at = t                          # (a mover: its last stage)
-		# Breeding: once its litter store holds a litter (its body stays; paid as it filled)
-		if can_breed:
-			if store >= child * litter - 1e-4:
-				births += litter
+		# Its next stage (sys_lifecycle)
+		in_stage += dt
+		if stage < n - 1 and in_stage >= gene(gs, "stage_time"):
+			var m2 := masses[stage + 1]
+			var dm := m2 - m
+			var go := true
+			if dm > 0.0:
+				go = build >= dm - 1e-4 and (ideal or e + 1e-4 >= dm * grow_cost + gene(gs, "stage_reserve") * cap_r * m2)
+				if go:
+					var take := minf(dm, build)
+					build -= take
+					e -= take * grow_cost
+					b.growth += take * grow_cost
+					g_acc += take * grow_cost
+				elif build >= dm - 1e-4:
+					b.lim_energy += dt                # its store is full: it waits for energy
+			if go:
+				m = m2
+				stage += 1
+				in_stage = 0.0
+				jumps.append(t)
+				if stage == n - 1:
+					adult_at = t
+		# Breeding: once its seed store holds a litter
+		if gene(stages[stage], "seeds") >= 0.5:
+			var lit := maxi(int(gene(stages[stage], "litter")), 1)
+			if store >= child * lit - 1e-4:
+				births += lit
 				litters += 1
 				last_breed = t
 				breed_t.append(t)
-				store -= child * litter
+				store -= child * lit
 				if first_breed < 0.0:
 					first_breed = t
 		if t >= next_sample:
@@ -453,8 +494,8 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			last_s = t
 			next_sample += sample
 		t += dt
-	if t >= lifespan and lifespan < t_max:
-		end = "dies of old age at %.0f s" % lifespan
+	if end == "":
+		end = "lives on (end of the run)"
 	if soil_short and adult_at < 0.0:
 		end += ", stunted: its soil cell ran out"
 	elif soil_short:
@@ -471,13 +512,26 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			"debt": maxf(-e, 0.0), "max_debt": max_debt,
 			"start_energy": child * float(rules.child_energy), "t_half": t_half, "t_full": t_full,
 			"litters": litters, "breed_t": breed_t, "every": (last_breed - first_breed) / (litters - 1) if litters > 1 else -1.0,
-			"span": minf(lifespan, t_max), "dies_old": lifespan < t_max}
+			"span": minf(lifespan, t_max), "dies_old": lifespan < t_max,
+			"stage_masses": masses, "jumps": jumps, "stages_reached": stage + 1}
 
 
 ## Why the design can't live or breed, as short sentences (empty: none found).
 static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> PackedStringArray:
 	var out := PackedStringArray()
+	var whole := g
 	var en := energy(g, rules, env)
+	var child := child_mass(g, rules)
+	g = stage_of(g, env)                          # (g: the whole genome; this: env's stage)
+	var n := EvoGenome.stage_count(whole)
+	var any_seeds := false
+	for k in n:
+		if gene(EvoGenome.stage(whole, k), "seeds") >= 0.5:
+			any_seeds = true
+	if not any_seeds:
+		out.append("No life stage makes seeds: it never breeds.")
+	if n == 1:
+		out.append("One life stage: its children are born as adults (each costs a whole adult body). A small first stage (a seed) makes cheap children.")
 	var plant := is_plant(g)
 	var eats := gene(g, "bite") > 0.05
 	var photo := gene(g, "photo") > 0.05
@@ -494,7 +548,6 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 	# Its seeds: where they land (from its centre, at random 0 .. its crown's radius + seed_reach /
 	# mass^(1/3)): under its own crown (one crown above) they may be too dark to sprout (rule germ_light)
 	if plant and gene(g, "photo") > 0.05:
-		var child := gene(g, "offspring_mass")
 		var reach := float(rules.get("seed_reach", 5.0)) / pow(maxf(child, 1e-6), 1.0 / 3.0)
 		var abd := body_at(g, en["mass"], rules)
 		var crown := abd.z                         # (its adult crown's radius)
@@ -517,6 +570,4 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 				short.append("%.1f %s" % [nu["adult"][e], EvoRegistry.ELEMENT_NAMES[e]])
 		if not short.is_empty():
 			out.append("Its roots reach one 4 x 4 m soil cell, holding %.1f of each element when fresh, but its adult body needs %s: it can't grow up on soil alone (smaller adult, or less of that element)." % [nu["cell_holds"], ", ".join(short)])
-	if gene(g, "offspring_mass") >= en["mass"]:
-		out.append("Its offspring are born as heavy as the adult.")
 	return out
