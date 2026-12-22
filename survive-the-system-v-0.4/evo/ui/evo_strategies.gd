@@ -626,15 +626,15 @@ func _fill_designs(ticked: Array) -> void:
 	_check_designs()
 
 
-## Ticked designs whose mutation rate is 0: nothing of theirs can evolve (ticked genes or not).
+## Ticked designs whose mutation rate is 0 in every stage that makes seeds: nothing of theirs can evolve (ticked genes or not).
 func _check_designs() -> void:
 	var all := EvoDesigns.all()
 	var still: Array = []
 	for n in _ticked_designs():
-		if all.has(n) and all[n][EvoRegistry.index_of("mutation")] <= 0.0:
+		if all.has(n) and not EvoGenome.can_mutate(all[n]):
 			still.append(n)
 	_design_warn.text = ("⚠ Mutation rate 0: nothing of theirs evolves, whatever is ticked: %s. Give them a " +
-			"mutation rate (Design studio, Life, breeding, aging; 0.05: the default).") % ", ".join(still) if not still.is_empty() else ""
+			"mutation rate in a stage that makes seeds (Design studio, Life, breeding, aging; 0.05: the default).") % ", ".join(still) if not still.is_empty() else ""
 
 
 func _ticked_designs() -> Array:

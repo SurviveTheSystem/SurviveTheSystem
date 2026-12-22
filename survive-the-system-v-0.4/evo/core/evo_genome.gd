@@ -89,21 +89,37 @@ static func make(overrides := {}) -> PackedFloat32Array:
 	return g
 
 
-## A child's genome: every gene of every stage may move a little (rate = that stage's own
-## mutation gene). Then, with chance stage_mut x scale (rule stage_mutation), it gains a
-## stage (a copy of a random one, after it) or loses one (half and half; never above
-## MAX_STAGES nor below 1).
+## A child's genome. Each gene moves with chance `rate` (the mutation gene of the parent's life
+## stage that makes the seed, x the world's mutation_scale), once per child however many stages
+## it has: with chance `linked` (rule linked_mutation) the same change in every stage (the same
+## shift; the same factor for "log" genes: a tree 10 % bigger at every stage), else in one
+## stage picked at random. Then, with chance stage_mut (rule stage_mutation x mutation_scale),
+## it gains a stage (a copy of a random one, after it) or loses one (half and half; never
+## above MAX_STAGES nor below 1). The same on the GPU (k_repro).
 ## rng: the world's own random generator (each world is reproducible from its seed).
-## scale: x the rate (the world's mutation_scale rule).
 ## locked: per gene, 1 = never mutates in this world (EvoWorld.locked; empty: none).
 ## floor: the floor of the genes that have one (aging: rule immortal_below; < 0: the gene's own).
-static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, scale := 1.0,
-		locked := PackedByteArray(), floor := -1.0, stage_mut := 0.0) -> PackedFloat32Array:
+static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, rate: float,
+		linked := 0.5, locked := PackedByteArray(), floor := -1.0, stage_mut := 0.0) -> PackedFloat32Array:
 	var n := stage_count(g)
-	var out := PackedFloat32Array()
-	for s in n:
-		out.append_array(_mutate_stage(stage(g, s), rng, scale, locked, floor))
-	if stage_mut > 0.0 and scale > 0.0 and rng.randf() < stage_mut * scale:
+	var G := EvoRegistry.gene_count()
+	var out := g.duplicate()
+	if rate > 0.0:
+		for k in G:
+			var d: Dictionary = EvoRegistry.GENES[k]
+			if not d.get("mutable", true) or rng.randf() > rate:
+				continue
+			if k < locked.size() and locked[k] != 0:
+				continue
+			var z := rng.randfn(0.0, d["mut"])
+			var s0 := 0
+			var s1 := n
+			if n > 1 and rng.randf() >= linked:   # one stage only
+				s0 = rng.randi_range(0, n - 1)
+				s1 = s0 + 1
+			for s in range(s0, s1):
+				out[s * G + k] = _moved(d, out[s * G + k], z, rng, floor)
+	if stage_mut > 0.0 and rng.randf() < stage_mut:
 		if rng.randf() < 0.5:
 			out = add_stage(out, rng.randi_range(0, n - 1))
 		else:
@@ -111,40 +127,37 @@ static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, scale := 1
 	return out
 
 
-## One stage's genes (G floats), mutated (mutate).
-static func _mutate_stage(g: PackedFloat32Array, rng: RandomNumberGenerator, scale: float,
-		locked: PackedByteArray, floor: float) -> PackedFloat32Array:
-	var out := g.duplicate()
-	var rate: float = g[EvoRegistry.index_of("mutation")] * scale
-	if rate <= 0.0:
-		return out
-	for k in EvoRegistry.GENES.size():
-		var d: Dictionary = EvoRegistry.GENES[k]
-		if not d.get("mutable", true) or rng.randf() > rate:
-			continue
-		if k < locked.size() and locked[k] != 0:
-			continue
-		var span: float = d["max"] - d["min"]
-		var v: float = out[k] + rng.randfn(0.0, d["mut"] * span)
-		if d.get("log", false):
-			var fl: float = d.get("floor", 0.0)
-			if fl > 0.0 and floor > 0.0:
-				fl = floor
-			v = out[k] * exp(rng.randfn(0.0, d["mut"]))
-			if fl > 0.0:
-				if out[k] <= 0.0:                 # (from 0: always out, at the floor or just above)
-					v = fl * exp(absf(rng.randfn(0.0, d["mut"])))
-				elif v < fl:
-					v = 0.0                       # (below its floor: 0, e.g. aging: immortal)
-		v = clampf(v, d["min"], d["max"])
-		if d.get("int", false):
-			if d.get("log", false):               # (by a factor: random rounding, 2.2 -> 3 one time in 5,
-				v = floorf(v) + (1.0 if rng.randf() < v - floorf(v) else 0.0)   # so small values still move)
-				v = clampf(v, d["min"], d["max"])
-			else:
-				v = roundf(v)
-		out[k] = v
-	return out
+## Gene d's value v moved by z (a share of its range; a "log" gene: x exp(z)).
+static func _moved(d: Dictionary, v: float, z: float, rng: RandomNumberGenerator, floor: float) -> float:
+	var x := v + z * float(d["max"] - d["min"])
+	if d.get("log", false):
+		var fl: float = d.get("floor", 0.0)
+		if fl > 0.0 and floor > 0.0:
+			fl = floor
+		x = v * exp(z)
+		if fl > 0.0:
+			if v <= 0.0:                          # (from 0: always out, at the floor or just above)
+				x = fl * exp(absf(z))
+			elif x < fl:
+				x = 0.0                           # (below its floor: 0, e.g. aging: immortal)
+	x = clampf(x, d["min"], d["max"])
+	if d.get("int", false):
+		if d.get("log", false):                   # (by a factor: random rounding, 2.2 -> 3 one time in 5,
+			x = floorf(x) + (1.0 if rng.randf() < x - floorf(x) else 0.0)   # so small values still move)
+			x = clampf(x, d["min"], d["max"])
+		else:
+			x = roundf(x)
+	return x
+
+
+## Can what this genome makes differ from it? (A stage that makes seeds has a mutation rate.)
+static func can_mutate(g: PackedFloat32Array) -> bool:
+	var G := EvoRegistry.gene_count()
+	for s in stage_count(g):
+		if g[s * G + EvoRegistry.index_of("mutation")] > 0.0 and g[s * G + EvoRegistry.index_of("seeds")] >= 0.5 \
+				and g[s * G + EvoRegistry.index_of("dormant")] <= 0.5:
+			return true
+	return false
 
 
 ## Its width and height (genes width, max_size), in every stage, in steps of `step` m, at

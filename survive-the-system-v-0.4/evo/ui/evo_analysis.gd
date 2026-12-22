@@ -777,9 +777,8 @@ func _load_individuals() -> void:
 			genes.append([r[0], g, r[3] == "log", EvoStrategies._short(r[0])])
 	# designs that can't mutate (their mutation rate is 0): nothing of theirs evolves
 	var still: Array = []
-	var mi := EvoRegistry.index_of("mutation")
 	for ln in _worlds[0].strategies:
-		if float(_worlds[0].strategies[ln]["genome"][mi]) <= 0.0:
+		if not EvoGenome.can_mutate(_worlds[0].strategies[ln]["genome"]):
 			still.append(_worlds[0].strategies[ln]["name"])
 	var n_genes := genes.size()
 	for gv in genes:

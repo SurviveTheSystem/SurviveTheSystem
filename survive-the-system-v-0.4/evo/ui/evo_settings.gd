@@ -62,7 +62,8 @@ const RULE_INFO := {
 	"life_half": "The lifespan (s) that costs half of life_upkeep. Lower: long lives get expensive sooner; higher: they stay cheap longer",
 	"aging_speed": "How fast the fastest aging is. Each second a body's wear grows by its aging gene x this; at wear 1 it dies of old age. Lifespan = 1 / (aging x this): at 0.05, aging 1 lives 20 s, 0.1 200 s, 0.01 2000 s; aging 0 never dies of age. Scales every lifespan at once",
 	"germ_window": "A plant sprouts only where the light is near its best light (light_opt of the stage it starts in): between light_opt / this and light_opt x this. No dice. A newborn checks where it lands, else it dies (its matter back to the soil); a seed (a dormant stage) lies where it lands for its min time, then grows into its next stage if that stage has room and its light there, else it dies. A shade plant (light_opt 0.1) with 1.5: 0.07..0.15, only in deep shade; a sun plant (1.0): 0.67 and up, only in gaps. 1: exactly its best light (almost never)",
-	"mutation_scale": "x every agent's own mutation gene (0 = children are exact copies)",
+	"mutation_scale": "x every agent's own mutation gene, that of the life stage it makes the seed in (0 = children are exact copies)",
+	"linked_mutation": "When a gene mutates: the chance that it changes alike in every life stage (the same shift; for sizes and other genes that change by a factor, the same percentage). Else it changes in one stage only, picked at random. High: the whole plant adapts together; low: its stages specialise. 0: always one stage; 1: always all. One-stage designs: no effect",
 	"stage_mutation": "Chance per child (x mutation_scale) that its genome gains a life stage (a copy of one of its stages, placed after it) or loses one, half and half. At most 5 stages, at least 1. 0: the number of stages never changes",
 }
 
@@ -524,7 +525,7 @@ const RULE_GROUPS := [
 	["Growth and soil", "Building a body from the soil, and dead bodies going back to it.",
 			["grow_rate", "grow_cost", "uptake_rate", "decay_rate"]],
 	["Energy and offspring", "What a body holds, what each offspring gets, where it lands and sprouts, how it varies.",
-			["energy_cap", "seed_keep", "child_energy", "seed_reach", "germ_window", "mutation_scale", "stage_mutation"]],
+			["energy_cap", "seed_keep", "child_energy", "seed_reach", "germ_window", "mutation_scale", "linked_mutation", "stage_mutation"]],
 	["Animals", "Moving, flying, eating, smelling.",
 			["move_cost", "flight_cost", "max_speed", "fly_height", "bite_rate", "food_energy", "scent_scale"]],
 ]

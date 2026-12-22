@@ -689,8 +689,11 @@ func _gene_row(box: Control, k: int, text := "") -> void:
 	reset.pressed.connect(func(): _set_gene(k, float(d["default"]), true))
 	row.add_child(reset)
 	w["reset"] = reset
+	w["row"] = row
 	box.add_child(row)
 	_widgets[k] = w
+	if d["id"] == "mutation":
+		l.tooltip_text += "\nHow much the seeds made in this stage vary: each gene's chance to change, for the whole genome (every life stage; rule linked_mutation). Only shown in stages that make seeds"
 
 
 func _set_gene(k: int, v: float, sync := false) -> void:
@@ -737,6 +740,10 @@ func _sync_one(k: int) -> void:
 	(w["label"] as Label).add_theme_color_override("font_color", EvoTheme.ACCENT if changed else Color(1, 1, 1, 0.85))
 	(w["reset"] as Button).disabled = not changed
 	_setting = false
+	# the mutation rate: only where it works, in a stage that makes seeds
+	var mu := EvoRegistry.index_of("mutation")
+	if _widgets.has(mu) and (k == mu or EvoRegistry.GENES[k]["id"] in ["seeds", "dormant"]):
+		(_widgets[mu]["row"] as Control).visible = EvoCosts.gene(genome, "seeds") >= 0.5 and EvoCosts.gene(genome, "dormant") <= 0.5
 
 
 func _num(k: int, v) -> String:

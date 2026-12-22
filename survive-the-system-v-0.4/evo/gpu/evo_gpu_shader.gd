@@ -209,6 +209,7 @@ layout(push_constant, std430) uniform PC {
 #define P_CORE 64                                // rule core_share: a plant's solid core, x its crown's width (EvoLight.solid_hit)
 #define P_CORE_MIN 65                            // rule size_step (m): a core is at least this wide
 #define P_TOPT 66                                // rule top_thickness (m): its crown's solid top
+#define P_LINKM 68                               // rule linked_mutation: chance that a mutation is the same in every life stage
 #define P_AROOM 67                               // rule adult_room: a plant sprouts only where its adult body would fit (room_to_grow)
 #define P_EXCL 39                                // rule exclusion: plants take room (stems hard, crowns overlap: the lower gets no light)
 #define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
@@ -1611,33 +1612,39 @@ void k_repro(int i) {
 		QI[q * QIS] = ai(i, I_LINEAGE);
 		QI[q * QIS + 1] = i;
 		QI[q * QIS + 2] = ai(i, I_CLADE);
-		// mutated copy of the genome: every life stage, each at its own mutation gene
-		// (EvoGenome.mutate); then, with chance stage_mutation, a stage more (a copy of one,
-		// after it) or one less (MAX_STAGES at most, 1 at least)
+		// mutated copy of the genome (EvoGenome.mutate): each gene once, at the mutation gene of
+		// the stage it is in now, in every stage alike (chance linked_mutation) or in one; then,
+		// with chance stage_mutation, a stage more (a copy of one, after it) or one less
+		// (MAX_STAGES at most, 1 at least)
 		int n = ai(i, I_NST);
 		int qg = q * LG;
-		for (int t = 0; t < n; t++) {
-			int lb = i * LG + t * G;
-			float rate = LIFE[lb + G_MUTATION] * P[P_MUT_SCALE];
-			for (int k = 0; k < G; k++) {
-				float v = LIFE[lb + k];
-				int gb = k * 4;
-				int flags = int(GINFO[gb + 3]);
-				if (rate > 0.0 && (flags & 2) != 0 && rnd() <= rate) {
-					float lo = GINFO[gb];
-					float hi = GINFO[gb + 1];
-					if ((flags & 8) != 0) {
-						lo = P[P_IMMB];                          // by a factor; below its floor (lo): 0
-						if (v <= 0.0) v = lo * exp(abs(rndn()) * GINFO[gb + 2]);   // (from 0: always out, at the floor or just above)
-						else {
-							v = v * exp(rndn() * GINFO[gb + 2]);
-							v = v < lo ? 0.0 : min(v, hi);
-						}
+		for (int x = 0; x < n * G; x++) QGEN[qg + x] = LIFE[i * LG + x];
+		float rate = GEN[o + G_MUTATION] * P[P_MUT_SCALE];
+		for (int k = 0; k < G && rate > 0.0; k++) {
+			int gb = k * 4;
+			int flags = int(GINFO[gb + 3]);
+			if ((flags & 2) == 0 || rnd() > rate) continue;
+			float z = rndn() * GINFO[gb + 2];
+			int t0 = 0, t1 = n;
+			if (n > 1 && rnd() >= P[P_LINKM]) {   // one stage only
+				t0 = min(int(rnd() * float(n)), n - 1);
+				t1 = t0 + 1;
+			}
+			for (int t = t0; t < t1; t++) {
+				float v = QGEN[qg + t * G + k];
+				float lo = GINFO[gb];
+				float hi = GINFO[gb + 1];
+				if ((flags & 8) != 0) {
+					lo = P[P_IMMB];                      // by a factor; below its floor (lo): 0
+					if (v <= 0.0) v = lo * exp(abs(z));   // (from 0: always out, at the floor or just above)
+					else {
+						v = v * exp(z);
+						v = v < lo ? 0.0 : min(v, hi);
 					}
-					else if ((flags & 4) != 0) v = clamp(v * exp(rndn() * GINFO[gb + 2]), lo, hi);   // by a factor
-					else v = clamp(v + rndn() * GINFO[gb + 2] * (hi - lo), lo, hi);
-					if ((flags & 1) != 0) v = (flags & 4) != 0 ? clamp(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), lo, hi) : round(v);   // (by a factor: random rounding, EvoGenome.mutate)
 				}
+				else if ((flags & 4) != 0) v = clamp(v * exp(z), lo, hi);   // by a factor
+				else v = clamp(v + z * (hi - lo), lo, hi);
+				if ((flags & 1) != 0) v = (flags & 4) != 0 ? clamp(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), lo, hi) : round(v);   // (by a factor: random rounding, EvoGenome._moved)
 				QGEN[qg + t * G + k] = v;
 			}
 		}

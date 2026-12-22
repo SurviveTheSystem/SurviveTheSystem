@@ -3,13 +3,14 @@ extends EvoSystem
 ## once its litter store holds a litter (filled at its growth rate: sys_metabolism, sys_act)
 ## it makes `litter` offspring. Each is born with its first life stage's body (that mass of
 ## the parent's own elements: matter is conserved), a share of its energy, and a mutated copy
-## of its genome (every stage: EvoGenome.mutate); it lands at random up
+## of its genome (EvoGenome.mutate, at the mutation rate of the stage it is in now); it lands at random up
 ## to its crown's radius + seed_reach / its size from its centre (heavy seeds fall close; a wide
 ## crown spreads them further).
 
 var _seeds := EvoRegistry.index_of("seeds")
 var _litter := EvoRegistry.index_of("litter")
 var _fly := EvoRegistry.index_of("flight")
+var _mut := EvoRegistry.index_of("mutation")
 
 
 func _init() -> void:
@@ -34,6 +35,8 @@ func tick(w: EvoWorld, _dt: float) -> void:
 	# Every `every` steps per agent (each on its own step). The children are queued
 	# (EvoWorld.queue_birth) and born at the end of the step.
 	var reach := float(r.get("seed_reach", 5.0))
+	var mscale := float(r.mutation_scale)
+	var linked := float(r.get("linked_mutation", 0.5))
 	var S := maxi(every, 1)
 	for i in range(w.tick % S, p.count, S):
 		if state[i] != EvoPopulation.ALIVE or p.tier[i] == 2:
@@ -68,8 +71,8 @@ func tick(w: EvoWorld, _dt: float) -> void:
 			var d := w.rng.randf() * disp
 			var at := pos[i] + Vector3(cos(a) * d, 0.0, sin(a) * d)
 			at.y = 0.0
-			w.queue_birth(EvoGenome.mutate(g, w.rng, w.rules.mutation_scale, w.locked,
-					float(w.rules.get("immortal_below", 0.01)), float(w.rules.get("stage_mutation", 0.02))),
+			w.queue_birth(EvoGenome.mutate(g, w.rng, gen[o + _mut] * mscale, linked, w.locked,
+					float(w.rules.get("immortal_below", 0.01)), float(w.rules.get("stage_mutation", 0.02)) * mscale),
 					w.wrap_pos(at), body,
 					energy_cost / litter, lineage[i], i)
 		# (its body stays: it paid its litter's energy as it filled)

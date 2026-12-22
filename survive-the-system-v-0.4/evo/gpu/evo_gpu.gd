@@ -464,6 +464,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[65] = float(r.get("size_step", 0.25))     # (a core is at least one size step wide)
 	p[66] = float(r.get("top_thickness", 0.5))
 	p[67] = float(r.get("adult_room", 1.0))
+	p[68] = float(r.get("linked_mutation", 0.5))
 	p[49] = float(r.get("branch_height_exp", 1.0))
 	p[37] = float(r.get("leaf_mass_exp", 0.5))
 	p[57] = float(r.get("aging_speed", 0.05))
