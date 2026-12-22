@@ -107,7 +107,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define BS 1000000.0
 #define LS 100000.0
 #define SCS 10000.0
-#define LAYERS 64
+#define LAYERS PI[PI_NL]                         // height layers in use (EvoLight.layers_for)
 #define MAX_CROWN 40.0
 #define MOVERS_MAX 32
 #define FOOD_ENOUGH 12
@@ -250,6 +250,7 @@ layout(push_constant, std430) uniform PC {
 #define PI_SAMPLE_STRIDE 21
 #define PI_SAMPLE_MAX 22
 #define PI_LBASE 23       // first lineage of the strategies sown (-1: none): LIN
+#define PI_NL 24          // height layers in use: EvoLight.nb
 #define PI_CTRL 40        // the agent the player drives (-1: none)
 #define PI_IMMORTAL 41    // the one that can't starve or die of old age (-1: none)
 #define PI_DLG 42         // 42..61: the genes written per plant in DLOG / GATH

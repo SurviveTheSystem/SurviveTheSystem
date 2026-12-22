@@ -361,6 +361,7 @@ func use_gpu(on: bool) -> String:
 	if on == (engine != null):
 		return ""
 	if on:
+		_sync_layers()
 		var g := EvoGpu.new()
 		if not g.start(self):
 			return g.error
@@ -371,6 +372,7 @@ func use_gpu(on: bool) -> String:
 		engine.pull_all(self)
 		engine.stop()
 		engine = null
+		light.restart()                           # (its canopy: built whole at the next step)
 		perf_names = _cpu_perf_names
 	perf_ms.resize(perf_names.size())
 	perf_ms.fill(0.0)
@@ -901,6 +903,7 @@ func step(dt: float) -> void:
 	else:
 		soil.light = rules.light
 	_body_rules()
+	_sync_layers()
 	var t0 := Time.get_ticks_usec()
 	if engine != null:
 		if engine.lost:
@@ -918,8 +921,8 @@ func step(dt: float) -> void:
 	if (tick - 1) % maxi(plant_grid_every, 1) == 0:
 		grid_still.build_still(pop)               # plants don't move: rebuilt now and then
 		_born.clear()
-	if (tick - 1) % maxi(light.every, 1) == 0:
-		_light_update()                           # canopy: who shades whom
+	if light.part(pop, rules.crown_darkness, tick) and _excl:
+		_crowd_shares()                           # canopy: who shades whom (built over light.every steps)
 	scent.deposit_part(pop, tick)
 	var t := _lap(0, t0)
 	if tick % scent.every == 0:
@@ -1010,12 +1013,26 @@ func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from
 	return ""
 
 
-## The light pass (EvoLight.update) with this world's rules.
+## The whole light pass at once (EvoLight.update) with this world's rules.
 func _light_update() -> void:
-	light.lh = float(rules.get("light_layer", 1.0))
-	light.update(pop, rules.crown_darkness)
+	_sync_layers()
+	light.update(pop, rules.crown_darkness, tick)
 	if _excl:
 		_crowd_shares()
+
+
+## Rule light_layer: the layers' thickness, and so how many (EvoLight.layers_for). A new
+## count: new light grids (on the GPU: the world pulled back and sent again).
+func _sync_layers() -> void:
+	var th := float(rules.get("light_layer", 1.0))
+	if th == light.lh:
+		return
+	if EvoLight.layers_for(th) == light.nb or engine == null:
+		light.set_layers(th)
+		return
+	engine.pull_all(self)
+	light.set_layers(th)
+	engine.push_all(self)
 
 
 ## Exclusion: crowns may grow into each other, and the part of a crown inside another crown
@@ -1074,8 +1091,7 @@ var _cs := 0.0
 var _cm := 0.0
 var _tt := 0.0
 func _body_rules() -> void:
-	light.lh = float(rules.get("light_layer", 1.0))
-	light.lme = float(rules.get("leaf_mass_exp", 0.5))
+	light.lme = float(rules.get("leaf_mass_exp", 0.5))     # (light_layer: _sync_layers)
 	_excl = float(rules.get("exclusion", 0.0)) > 0.5
 	light.excl = _excl
 	_cs = float(rules.get("core_share", 0.2))

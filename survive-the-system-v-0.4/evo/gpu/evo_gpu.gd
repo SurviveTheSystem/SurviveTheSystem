@@ -75,7 +75,7 @@ const QFS := 8
 const QIS := 4
 const QCAP := 4096                             # births + placements per step, at most
 const SAMPLE_MAX := 512                        # agents sampled for the gene means
-const LAYERS := EvoLight.B
+var _nl := 41                                  # height layers in use (EvoLight.nb, at push_all)
 const SCS := 10000.0
 const LS := 100000.0
 
@@ -268,7 +268,7 @@ func step(w: EvoWorld, dt: float) -> void:
 	if w.solid:
 		_k(cl, K_EXCL_CULL, n)                    # seeds born side by side in the last step
 	if _redo_light or (w.tick - 1) % maxi(w.light.every, 1) == 0:
-		_k(cl, K_LIGHT_CLEAR, _lg.x * _lg.y * LAYERS)
+		_k(cl, K_LIGHT_CLEAR, _lg.x * _lg.y * _nl)
 		_k(cl, K_LIGHT_ADD, n)
 		_k(cl, K_LIGHT_CELLS, _lg.x * _lg.y)
 		_k(cl, K_LIGHT_PLANTS, n)
@@ -496,6 +496,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	pi[21] = maxi(count / SAMPLE_MAX, 1)
 	pi[22] = SAMPLE_MAX
 	pi[23] = w.lin_base
+	pi[24] = _nl
 	pi[40] = w.controlled
 	pi[41] = w.immortal
 	for g in EvoWorld.DLOG_NG:
@@ -631,6 +632,7 @@ func push_all(w: EvoWorld) -> void:
 	# Grids
 	_soil = Vector2i(w.soil.W, w.soil.H)
 	_lg = Vector2i(w.light.W, w.light.H)
+	_nl = w.light.nb
 	_sc = Vector2i(w.scent.W, w.scent.H)
 	_mg = Vector2i(w.grid_movers.W, w.grid_movers.H)
 	_sg = Vector2i(w.grid_still.W, w.grid_still.H)
@@ -661,9 +663,9 @@ func push_all(w: EvoWorld) -> void:
 	_make("soil", soil.to_byte_array())
 	_make_empty("sdem", soil.size() * 4)
 	_make_empty("sscale", soil.size() * 4)
-	_make_empty("lai", _lg.x * _lg.y * LAYERS * 4)
-	_make_empty("ltab", _lg.x * _lg.y * LAYERS * 4)   # LDARK: darkness per cell and layer
-	_make_empty("labove", _lg.x * _lg.y * LAYERS * 4)
+	_make_empty("lai", _lg.x * _lg.y * _nl * 4)
+	_make_empty("ltab", _lg.x * _lg.y * _nl * 4)   # LDARK: darkness per cell and layer
+	_make_empty("labove", _lg.x * _lg.y * _nl * 4)
 	_make_empty("ltotal", _lg.x * _lg.y * 4)
 	_make("scf", scf.to_byte_array())
 	_make_empty("sct", scf.size() * 4)
@@ -797,6 +799,7 @@ func pull_grids(w: EvoWorld) -> void:
 	if tot.size() == w.light.total.size():
 		w.light.total = tot
 	w.light.k = float(w.rules.crown_darkness)
+	w.light.restart()                             # (written here: the CPU's canopy built whole when it steps again)
 
 
 ## The soil only (into w.soil.amount).
@@ -921,7 +924,7 @@ func place(w: EvoWorld, design: PackedFloat32Array, pts: PackedVector3Array, lin
 	if _redo_light:                               # who is rooted where, before placing plants
 		_write_params(w, 0.0)
 		var nn := maxi(count, 1)
-		_run([[K_LIGHT_CLEAR, _lg.x * _lg.y * LAYERS], [K_LIGHT_ADD, nn],
+		_run([[K_LIGHT_CLEAR, _lg.x * _lg.y * _nl], [K_LIGHT_ADD, nn],
 				[K_LIGHT_CELLS, _lg.x * _lg.y], [K_LIGHT_PLANTS, nn]])
 	while left > 0:
 		var batch := mini(left, QCAP)
