@@ -1020,7 +1020,7 @@ func _show_mix() -> void:
 			row.add_child(_btn("×", "Take it out", _remove_other.bind(i - 1)))
 		_mix_list.add_child(row)
 	if known:
-		_mix_note.text = "Adults per 100 m² (and % of what it has alone). In tests, who stays was right for 15 species of 17; numbers are rough: often within 3 times, sometimes far off, most of all for two tall sun plants (who came first keeps the ground)."
+		_mix_note.text = "Adults per 100 m² (and % of what it has alone). In tests, who stays was right for 15 species of 17, but only 12 of 17 clear calls with five species and patch perturbations; numbers are rough: often within 3 times, sometimes far off, most of all for two tall sun plants (who came first keeps the ground)."
 
 
 func _update_population() -> void:
