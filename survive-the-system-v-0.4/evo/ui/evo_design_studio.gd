@@ -1054,7 +1054,7 @@ func _update_costs() -> void:
 			g2.add_child(_text(r[1], EvoTheme.BAD if r[0] == "Breaks even" and comp < 0.0 else Color.WHITE, 12))
 		_light_box.add_child(g2)
 		var bd := EvoCosts.body_at(genome, en["mass"], rules)
-		var lh := float(rules.get("light_layer", 1.0))
+		var lh := float(rules.get("light_layer", 2.0))
 		var adult_h := EvoCosts.shape_at(genome, en["mass"], rules).x
 		var shape := _text("Adult: %.1f m high (light layer %d, %.1f to %.1f m) · %.1f m wide, %.1f m² of leaves" % [
 				adult_h, EvoLight.layer_of(adult_h, lh) + 1, EvoLight.layer_of(adult_h, lh) * lh, (EvoLight.layer_of(adult_h, lh) + 1) * lh,

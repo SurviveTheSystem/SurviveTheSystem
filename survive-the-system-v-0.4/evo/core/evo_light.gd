@@ -27,10 +27,10 @@ const MAX_CROWN := 40.0                        # widest crown (m)
 var cell := 1.0
 var W := 1
 var H := 1
-var nb := 41                                   # height layers in use: layers_for(lh) (setup, set_layers)
+var nb := 21                                   # height layers in use: layers_for(lh) (setup, set_layers)
 var every := 8                                 # steps between two canopies (each built over that many steps)
 var k := 1.5                                   # how dark one crown is (rule crown_darkness)
-var lh := 1.0                                  # rule light_layer: each height layer's thickness (m)
+var lh := 2.0                                  # rule light_layer: each height layer's thickness (m)
 var lme := 0.5                                 # rule leaf_mass_exp: body()
 var excl := false                              # rule exclusion: crowns don't overlap, no sharing (share 1)
 var max_outer := 0.0                           # the widest plant's radius (core or crown), m
@@ -140,7 +140,7 @@ static func layers_for(thick: float) -> int:
 ## last, layers_for(thick) - 1, takes the rest). Tops in the same layer share its light; lower
 ## ones get the shade of the crowns above. (+1 mm: a plant grown to a round height lands in
 ## the same layer on both engines)
-static func layer_of(h: float, thick := 1.0) -> int:
+static func layer_of(h: float, thick := 2.0) -> int:
 	return clampi(int((h + 0.001) / maxf(thick, 0.01)), 0, layers_for(thick) - 1)
 
 

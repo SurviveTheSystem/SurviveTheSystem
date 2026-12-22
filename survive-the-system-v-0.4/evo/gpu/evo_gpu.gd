@@ -75,7 +75,7 @@ const QFS := 8
 const QIS := 4
 const QCAP := 4096                             # births + placements per step, at most
 const SAMPLE_MAX := 512                        # agents sampled for the gene means
-var _nl := 41                                  # height layers in use (EvoLight.nb, at push_all)
+var _nl := 21                                  # height layers in use (EvoLight.nb, at push_all)
 const SCS := 10000.0
 const LS := 100000.0
 
@@ -457,7 +457,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[30] = w.grid_movers.cell
 	p[31] = w.grid_still.cell
 	p[33] = float(r.get("germ_window", 1.5))
-	p[38] = float(r.get("light_layer", 1.0))
+	p[38] = float(r.get("light_layer", 2.0))
 	p[39] = float(r.get("exclusion", 0.0))
 	p[64] = float(r.get("core_share", 0.2))
 	p[65] = float(r.get("size_step", 0.25))     # (a core is at least one size step wide)
