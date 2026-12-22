@@ -103,6 +103,16 @@ var _pop_grid := GridContainer.new()
 var _pop_chart: PopChart
 var _pop_key := []                              # what _pop_base was worked out for
 var _pop_base := {}
+# With other species (EvoMix): worked out on a thread (up to a second or two)
+var _mix_pick := OptionButton.new()
+var _mix_names: Array[String] = []              # the others, by name
+var _mix_designs: Array = []
+var _mix_list := VBoxContainer.new()
+var _mix_note := Label.new()
+var _mix_chart: MixChart
+var _mix_task := -1
+var _mix_out := {}                              # the thread's answer
+var _mix_key := []                              # what is shown, or being worked out
 
 # Test bench
 var _bench: EvoWorld = null
@@ -199,17 +209,33 @@ func refresh_list() -> void:
 	_env_food.clear()
 	_bench_food.clear()
 	_bench_food.add_item("(none)")
+	_mix_pick.clear()
+	_mix_pick.add_item("Add a species…")
 	for n in EvoDesigns.all():
 		_load_pick.add_item(n)
 		_env_food.add_item(n)
 		_bench_food.add_item(n)
+		_mix_pick.add_item(n)
 		if n == keep:
 			_env_food.select(_env_food.item_count - 1)
 		if n == keep_b:
 			_bench_food.select(_bench_food.item_count - 1)
 
 
+func _exit_tree() -> void:
+	if _mix_task >= 0:                            # (a thread may still be at work)
+		WorkerThreadPool.wait_for_task_completion(_mix_task)
+		_mix_task = -1
+
+
 func _process(delta: float) -> void:
+	if _mix_task >= 0 and WorkerThreadPool.is_task_completed(_mix_task):
+		WorkerThreadPool.wait_for_task_completion(_mix_task)
+		_mix_task = -1
+		if _mix_key.is_empty():
+			_mix_out = {}                         # (the list changed meanwhile: not its answer)
+		_show_mix()
+		_update_mix()                             # (something changed meanwhile: again)
 	if _dirty and visible:
 		_dirty = false
 		_update_costs()
@@ -875,8 +901,22 @@ func _build_population() -> Control:
 	_pop_grid.columns = 2
 	_pop_grid.add_theme_constant_override("h_separation", 12)
 	col.add_child(_section("Its values", _pop_grid))
+	var mix := VBoxContainer.new()
+	_mix_pick.tooltip_text = "Another plant living on the same ground (up to %d)" % MIX_MAX
+	_mix_pick.item_selected.connect(_on_mix_add)
+	mix.add_child(_mix_pick)
+	mix.add_child(_mix_list)
+	_mix_chart = MixChart.new()
+	_mix_chart.visible = false
+	mix.add_child(_mix_chart)
+	_mix_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mix_note.add_theme_font_size_override("font_size", 12)
+	_mix_note.add_theme_color_override("font_color", EvoTheme.DIM)
+	mix.add_child(_mix_note)
+	col.add_child(_section("With other species", mix))
+	_show_mix()
 	col.add_child(_text("Estimated from its genes, without running a world. r is its best: every seed that gets its light lives. " +
-			"Around its limit (D near r) chance decides. Not counted: other species, animals, and the time to spread across the ground.",
+			"Around its limit (D near r) chance decides. Not counted: animals, and the time to spread across the ground.",
 			EvoTheme.DIM, 12, true))
 	return scroll
 
@@ -887,9 +927,106 @@ func _disturbance() -> float:
 	return 0.0 if _pop_dist.value <= 0.0 else DIST_MIN * pow(DIST_MAX / DIST_MIN, _pop_dist.value)
 
 
+const MIX_MAX := 4                             # other species at most
+const CLOSE := 0.005                           # growth when rare nearer 0 than this (per s): a close call
+const MIX_COLORS := [Color(0.55, 0.9, 0.5), Color(1.0, 0.8, 0.4), Color(0.45, 0.75, 1.0), Color(1.0, 0.55, 0.75), Color(0.75, 0.6, 1.0)]
+
+func _on_mix_add(k: int) -> void:
+	var n := _mix_pick.get_item_text(k)
+	_mix_pick.select(0)
+	var all := EvoDesigns.all()
+	if k > 0 and all.has(n):
+		add_other(n, all[n])
+
+
+## Another species beside the design (Population tab).
+func add_other(n: String, g: PackedFloat32Array) -> void:
+	if _mix_names.size() >= MIX_MAX:
+		return
+	_mix_names.append(n)
+	_mix_designs.append(g.duplicate())
+	_mix_changed()
+
+
+func _remove_other(k: int) -> void:
+	_mix_names.remove_at(k)
+	_mix_designs.remove_at(k)
+	_mix_changed()
+
+
+func _mix_changed() -> void:
+	_mix_out = {}
+	_mix_key = []
+	_show_mix()
+	_update_mix()
+
+
+## Works the mix out on a thread, if what is shown is out of date.
+func _update_mix() -> void:
+	if _mix_task >= 0 or _mix_names.is_empty() or _pop_tab == null or not _pop_tab.visible:
+		return
+	var env := {"light": _pop_light.value, "soil": _pop_soil.value, "D": _disturbance()}
+	var designs := [design.duplicate()]
+	designs.append_array(_mix_designs.duplicate())
+	var key := [designs, rules.duplicate(true), env]
+	if key == _mix_key:
+		return
+	_mix_key = key
+	_mix_note.text = "Working it out…"
+	_mix_task = WorkerThreadPool.add_task(func() -> void:
+		var m := EvoMix.new()
+		m.setup(key[0], key[1], key[2])
+		var out := m.settle()
+		out["alone"] = m.sp.map(func(x): return x.K if x.ok else 0.0)
+		out["plant"] = m.sp.map(func(x): return x.ok)
+		_mix_out = out)
+
+
+func _show_mix() -> void:
+	_clear(_mix_list)
+	_mix_chart.visible = not _mix_names.is_empty()
+	_mix_chart.data = _mix_out
+	_mix_chart.queue_redraw()
+	if _mix_names.is_empty():
+		_mix_note.text = "Add plants to see who stays. A species stays if it grows back when rare among the others."
+		return
+	var known: bool = not _mix_out.is_empty() and _mix_out.end.size() == _mix_names.size() + 1
+	for i in _mix_names.size() + 1:
+		var row := HBoxContainer.new()
+		var name := _text("This design" if i == 0 else _mix_names[i - 1], MIX_COLORS[i])
+		name.custom_minimum_size.x = 120
+		name.clip_text = true
+		row.add_child(name)
+		var say := ""
+		var c := EvoTheme.DIM
+		var tip := ""
+		if known and not _mix_out.plant[i]:
+			say = "not a plant on light: left out"
+		elif known:
+			var x: float = _mix_out.rare_rate[i]
+			var end: float = _mix_out.end[i]
+			say = "stays" if x > CLOSE else ("close call" if x > -CLOSE else "lost")
+			c = EvoTheme.GOOD if x > CLOSE else (EvoTheme.ACCENT if x > -CLOSE else EvoTheme.BAD)
+			if x > -CLOSE:
+				say += ": %s (%.0f %%)" % [_short(end * 100.0), 100.0 * end / maxf(_mix_out.alone[i], 1e-9)]
+			tip = "Growth when rare among the others: %+.4f per s. Above 0 it comes back; near 0, chance and who came first decide" % x
+		var t := _text(say, c)
+		t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		t.clip_text = true
+		t.tooltip_text = tip
+		t.mouse_filter = Control.MOUSE_FILTER_PASS
+		row.add_child(t)
+		if i > 0:
+			row.add_child(_btn("×", "Take it out", _remove_other.bind(i - 1)))
+		_mix_list.add_child(row)
+	if known:
+		_mix_note.text = "Adults per 100 m² (and % of what it has alone). In tests, who stays was right for 15 species of 17; numbers are rough: often within 3 times, sometimes far off, most of all for two tall sun plants (who came first keeps the ground)."
+
+
 func _update_population() -> void:
 	if _pop_tab == null or not _pop_tab.visible:
 		return                                    # (worked out when it's looked at)
+	_update_mix()
 	var D := _disturbance()
 	_pop_labels[0].text = "%.2f" % _pop_light.value
 	_pop_labels[1].text = "%d" % int(_pop_soil.value)
@@ -1900,6 +2037,41 @@ class PopChart extends Control:
 		var font := get_theme_default_font()
 		draw_string(font, Vector2(4, 12), "K", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.6))
 		draw_string(font, Vector2(size.x - 64, size.y - 8), "%.0f s" % t_end, HORIZONTAL_ALIGNMENT_RIGHT, 60, 10, Color(1, 1, 1, 0.5))
+
+
+## Several species over time (EvoMix), each as a share of what it has alone.
+class MixChart extends Control:
+	var data := {}
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0, 110)
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.3))
+		if data.is_empty():
+			return
+		var t: PackedFloat32Array = data.t
+		var n := t.size()
+		var end := t[n - 1]                       # (shown until nothing moves any more)
+		for k in range(n - 1, 0, -1):
+			var still := true
+			for i in data.alone.size():
+				still = still and absf(data.N[k][i] - data.end[i]) <= 0.02 * maxf(data.alone[i], 1e-9)
+			if not still:
+				end = minf(t[k] * 1.2, t[n - 1])
+				break
+		for i in data.alone.size():
+			if not data.plant[i]:
+				continue
+			var pts := PackedVector2Array()
+			for k in n:
+				if t[k] <= end:
+					pts.append(Vector2(t[k] / maxf(end, 1e-3) * size.x, size.y - 4.0 - clampf(data.N[k][i] / data.alone[i], 0.0, 1.05) * (size.y - 22.0)))
+			if pts.size() > 1:
+				draw_polyline(pts, MIX_COLORS[i], 1.5, true)
+		var font := get_theme_default_font()
+		draw_string(font, Vector2(4, 12), "share of what each has alone", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
+		draw_string(font, Vector2(size.x - 64, 12), "%.0f s" % end, HORIZONTAL_ALIGNMENT_RIGHT, 60, 10, Color(1, 1, 1, 0.5))
 
 
 ## The test bench's counts over time: the design (green), its food (grey).

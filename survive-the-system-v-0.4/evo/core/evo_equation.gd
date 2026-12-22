@@ -48,12 +48,7 @@ static func values(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	var bd := EvoCosts.body_at(last, M, rules)
 	out.crown = PI * bd.z * bd.z
 	out.K_space = PACK / maxf(out.crown, 1e-6)
-	var comp := EvoGenome.composition(last)
-	var matter := INF                             # the most plant matter a m² of ground can make
-	for k in EvoRegistry.ELEMENTS:
-		if comp[k] > 1e-6:
-			matter = minf(matter, soil / (EvoWorld.SOIL_REF * EvoWorld.SOIL_REF) / comp[k])
-	out.K_soil = matter / maxf(M * YOUNG, 1e-6)
+	out.K_soil = soil_adults(last, M, soil)
 	# Its seeds sprout in this light? (the first stage that isn't a seed)
 	for k in n:
 		var gs := EvoGenome.stage(g, k)
@@ -64,25 +59,45 @@ static func values(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 			out.why = "Its seeds don't sprout in this light (%.2f): they need %.2f to %.2f." % [light, w.x, minf(w.y, 1.0)]
 			return out
 		break
-	# One life, alone in this light and soil
-	var lf := EvoCosts.life(g, rules, {"light": light * float(rules.light), "soil": soil}, 0.25, 1500.0)
-	if int(lf.litters) == 0:
-		out.why = "It never makes seeds here (%s)." % lf.end
+	var one := one_life(g, rules, light, soil)
+	if one.B <= 0.0:
+		out.why = "It never makes seeds here (%s)." % one.end
 		return out
-	var T: float = lf.first_breed
-	var seen := maxf(float(lf.lived) - T, 1.0)
-	out.T = T
-	out.B = float(lf.offspring) / seen
-	out.L = seen
-	if String(lf.end).begins_with("lives on"):    # (longer than what was run: its last stage's lifespan)
-		var span := EvoRegistry.life_of(EvoCosts.gene(last, "aging"), float(rules.get("aging_speed", 0.05)))
-		out.L = maxf(span - T, seen) if span > 0.0 else INF
-	out.R0 = lifetime_seeds(out.B, T, out.L, D)
-	out.r = growth(out.B, T, out.L)
+	out.T = one.T
+	out.B = one.B
+	out.L = one.L
+	out.R0 = lifetime_seeds(out.B, out.T, out.L, D)
+	out.r = growth(out.B, out.T, out.L)
 	out.K = 1.0 / (1.0 / out.K_space + 1.0 / maxf(out.K_soil, 1e-9))
 	out.N = settles(out.r, out.K, D)
 	out.reach = bd.z + float(rules.get("seed_reach", 5.0)) / pow(maxf(EvoCosts.child_mass(g, rules), 1e-6), 1.0 / 3.0)
 	return out
+
+
+## Adults per m² this soil's matter could build, their young included.
+static func soil_adults(last: PackedFloat32Array, M: float, soil: float) -> float:
+	var comp := EvoGenome.composition(last)
+	var matter := INF                             # the most plant matter a m² of ground can make
+	for k in EvoRegistry.ELEMENTS:
+		if comp[k] > 1e-6:
+			matter = minf(matter, soil / (EvoWorld.SOIL_REF * EvoWorld.SOIL_REF) / comp[k])
+	return matter / maxf(M * YOUNG, 1e-6)
+
+
+## One life, alone in this light (0..1) and soil: T (first seeds at), B (seeds per s from
+## then), L (for how long), end. B 0: it never makes seeds.
+static func one_life(g: PackedFloat32Array, rules: Dictionary, light: float, soil: float) -> Dictionary:
+	var lf := EvoCosts.life(g, rules, {"light": light * float(rules.light), "soil": soil}, 0.25, 1500.0)
+	if int(lf.litters) == 0:
+		return {"T": -1.0, "B": 0.0, "L": 0.0, "end": lf.end}
+	var T: float = lf.first_breed
+	var seen := maxf(float(lf.lived) - T, 1.0)
+	var L := seen
+	if String(lf.end).begins_with("lives on"):    # (longer than what was run: its last stage's lifespan)
+		var last := EvoGenome.stage(g, EvoGenome.stage_count(g) - 1)
+		var span := EvoRegistry.life_of(EvoCosts.gene(last, "aging"), float(rules.get("aging_speed", 0.05)))
+		L = maxf(span - T, seen) if span > 0.0 else INF
+	return {"T": T, "B": float(lf.offspring) / seen, "L": L, "end": lf.end}
 
 
 ## Seeds a newborn makes in its life, killed at rate D (above 1: it can grow).
