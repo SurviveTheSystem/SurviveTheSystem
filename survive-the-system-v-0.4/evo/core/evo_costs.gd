@@ -137,6 +137,25 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 			"net": photo_in + food_in - leaf_cost - base - side - gup - lup - burn - defence - motion}
 
 
+static func _so_far(b: Dictionary, t: float, births: int) -> Dictionary:
+	var d := b.duplicate()
+	d["time"] = t
+	d["births"] = births
+	return d
+
+
+## Per stage it reached: its budget there (life()'s budget, time, births: this stage's own).
+static func _per_stage(by: Array) -> Array:
+	var out := []
+	for k in by.size():
+		var d: Dictionary = by[k].duplicate()
+		if k > 0:
+			for key in d:
+				d[key] -= by[k - 1][key]
+		out.append(d)
+	return out
+
+
 ## The adult's energy per second, and the light it needs to break even (-1: never).
 static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dictionary:
 	g = EvoGenome.snap_size(g, float(rules.get("size_step", 0.25)))   # (its sizes as it will be born)
@@ -349,6 +368,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var b := {"gained": 0.0, "upkeep": 0.0, "up_leaves": 0.0, "up_body": 0.0, "up_growth": 0.0,
 			"up_life": 0.0, "up_shape": 0.0, "up_other": 0.0, "growth": 0.0, "seeds": 0.0, "lost": 0.0,
 			"lim_gene": 0.0, "lim_soil": 0.0, "lim_energy": 0.0}
+	var by := []                                  # its budget so far when it left each stage (and at the end)
 	var t_half := -1.0
 	var t_full := -1.0
 	var last_breed := -1.0
@@ -488,6 +508,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 				elif build >= dm - 1e-4:
 					b.lim_energy += dt                # its store is full: it waits for energy
 			if go:
+				by.append(_so_far(b, t, births))
 				m = m2
 				stage += 1
 				in_stage = 0.0
@@ -518,12 +539,19 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			last_s = t
 			next_sample += sample
 		t += dt
+	# Its lifespan: each stage wears it at its own rate; if it died early (starved), what it had
+	# left at the wear of the stage it died in
+	var span := t
+	if not end.begins_with("dies of old age"):
+		var wr := gene(stages[stage], "aging") * speed
+		span = t + maxf(1.0 - wear, 0.0) / wr if wr > 0.0 else t_max
 	if end == "":
 		end = "lives on (end of the run)"
 	if soil_short and adult_at < 0.0:
 		end += ", stunted: its soil cell ran out"
 	elif soil_short:
 		end += " (its soil cell ran out)"
+	by.append(_so_far(b, t, births))
 	ts.append(t)
 	ms.append(m)
 	es.append(maxf(e, 0.0))
@@ -536,8 +564,8 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			"debt": maxf(-e, 0.0), "max_debt": max_debt,
 			"start_energy": child * float(rules.child_energy), "t_half": t_half, "t_full": t_full,
 			"litters": litters, "breed_t": breed_t, "every": (last_breed - first_breed) / (litters - 1) if litters > 1 else -1.0,
-			"span": minf(lifespan, t_max), "dies_old": lifespan < t_max,
-			"stage_masses": masses, "jumps": jumps, "stages_reached": stage + 1}
+			"span": minf(span, t_max), "dies_old": span < t_max,
+			"stage_masses": masses, "stage_budgets": _per_stage(by), "jumps": jumps, "stages_reached": stage + 1}
 
 
 ## Germination (EvoWorld.light_ok): light l (0..1 of the sky) near best light lo.

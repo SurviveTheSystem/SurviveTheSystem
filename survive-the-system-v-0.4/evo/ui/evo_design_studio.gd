@@ -79,6 +79,8 @@ var _energy_box := VBoxContainer.new()
 var _glance_box := VBoxContainer.new()
 var _size_slider := HSlider.new()               # energy per second: at this share of its adult mass
 var _size_label := Label.new()          # its life at a glance: progress bars
+var _stage_cost_box := VBoxContainer.new()      # cost by life stage: a column per stage
+var _stage_cost_card: Control
 var _nutr_box := VBoxContainer.new()
 var _comp_box := VBoxContainer.new()
 var _life_box := VBoxContainer.new()
@@ -789,6 +791,8 @@ func _build_sheet() -> Control:
 	col.add_theme_constant_override("separation", 8)
 	scroll.add_child(col)
 	col.add_child(_section("Its life at a glance (alone, from seed)", _glance_box))
+	_stage_cost_card = _section("Cost by life stage", _stage_cost_box)
+	col.add_child(_stage_cost_card)
 	# Energy: where it lives, its size, its light curve, its energy per second and its leaves:
 	# one card
 	var eb := VBoxContainer.new()
@@ -1144,6 +1148,106 @@ func _env() -> Dictionary:
 			"eating": _env_eating.value if EvoCosts.gene(genome, "bite") > 0.05 else 0.0}
 
 
+## Cost by life stage: a column per stage. Per second: that stage's body where it lives (the
+## light and food set below). In that stage: what its life alone (EvoCosts.life) spends there.
+func _update_stage_costs(env: Dictionary, lf: Dictionary) -> void:
+	_clear(_stage_cost_box)
+	var n := EvoGenome.stage_count(design)
+	_stage_cost_card.visible = n > 1              # (one stage: the energy card says it all)
+	if n < 2:
+		return
+	var snapped := EvoGenome.snap_size(design, float(rules.get("size_step", 0.25)))
+	var rates := []
+	for s in n:
+		var g := EvoGenome.stage(snapped, s)
+		rates.append(EvoCosts.energy_at(g, EvoCosts.adult_mass(g, rules), rules, env))
+	var spent: Array = lf["stage_budgets"]
+	var c_up := Color(0.7, 0.7, 0.75)
+	var c_grow := Color(0.45, 0.9, 0.45)
+	var c_seed := Color(1.0, 0.8, 0.3)
+	var grid := GridContainer.new()
+	grid.columns = n + 1
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 1)
+	_stage_cost_box.add_child(grid)
+	var cell := func(t: String, c: Color, tip := "") -> void:
+		var l := _text(t, c, 12)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.tooltip_text = tip
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		grid.add_child(l)
+	var head := func(t: String, tip: String, c := Color.WHITE) -> void:
+		var l := _text(t, c, 12)
+		l.custom_minimum_size.x = 112
+		l.tooltip_text = tip
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		grid.add_child(l)
+	head.call("", "")
+	for s in n:
+		var b := _btn("Stage %d" % (s + 1), "Show this stage's genes", _select_stage.bind(s))
+		b.flat = true
+		b.add_theme_font_size_override("font_size", 12)
+		b.add_theme_color_override("font_color", EvoTheme.ACCENT if s == _stage else Color.WHITE)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		grid.add_child(b)
+	# Per second
+	head.call("Per second", "Energy per second of each stage's body, in the light and with the food set in the Energy card", EvoTheme.ACCENT)
+	for s in n:
+		cell.call("", Color.WHITE)
+	for r in [["Gains", ["in"], "Light and food"],
+			["Leaves", ["leaves", "growth_upkeep", "life_upkeep", "damage", "side"], "All its leaves cost: upkeep, growth capacity, long life, shape"],
+			["Body upkeep", ["body"], "Keeping its body alive"],
+			["Defence, moving", ["defence", "motion"], "Its defence, and moving or flying"]]:
+		var v := PackedFloat32Array()
+		var most := 0.0
+		for d in rates:
+			var x := 0.0
+			for k in r[1]:
+				x += d[k]
+			v.append(x)
+			most = maxf(most, x)
+		if most <= 1e-5 and r[0] != "Gains":
+			continue                              # (nothing in any stage)
+		head.call("  " + r[0], r[2])
+		for x in v:
+			cell.call("–" if x <= 1e-5 else ("+" if r[0] == "Gains" else "−") + _short(x), Color.WHITE)
+	head.call("  Net", "Gains less upkeep: what is left to build its next body, for seeds and its store. Below 0: it lives on its store")
+	for d in rates:
+		cell.call(("+" if d["net"] >= 0.0 else "−") + _short(absf(d["net"])), EvoTheme.GOOD if d["net"] >= -1e-6 else EvoTheme.BAD)
+	# In that stage, over its life
+	head.call("In that stage", "What its life alone spends while in each stage (fresh soil, the same light and food all along)", EvoTheme.ACCENT)
+	for s in n:
+		cell.call("", Color.WHITE)
+	for r in [["Time", "time", Color.WHITE, "How long it stays in this stage, alone"],
+			["■ Upkeep", "upkeep", c_up, "Energy spent on staying alive"],
+			["■ Next body", "growth", c_grow, "Energy to build the next stage's body, paid when it changes stage"],
+			["■ Seeds" if EvoCosts.is_plant(EvoGenome.stage(design, n - 1)) else "■ Offspring", "seeds", c_seed, "Energy put in its offspring: their bodies and what they carry"],
+			["Offspring made", "births", Color.WHITE, "How many it makes in this stage"]]:
+		head.call("  " + r[0], r[3], r[2])
+		for s in n:
+			if s >= spent.size():
+				cell.call("·", EvoTheme.DIM, "Never reached here")
+			else:
+				var x: float = spent[s][r[1]]
+				cell.call("–" if x <= 1e-5 else (("%d s" % roundi(x)) if r[1] == "time" else (("%d" % int(x)) if r[1] == "births" else _short(x))), Color.WHITE)
+	head.call("  Share", "How each stage's spending splits: upkeep (grey), its next body (green), offspring (yellow)")
+	for s in n:
+		var sb := StackBar.new()
+		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		if s < spent.size():
+			var d: Dictionary = spent[s]
+			sb.top = maxf(d["upkeep"] + d["growth"] + d["seeds"], 1e-6)
+			for p in [[d["upkeep"], c_up], [d["growth"], c_grow], [d["seeds"], c_seed]]:
+				if p[0] > 1e-6:
+					sb.parts.append(p)
+		grid.add_child(sb)
+	if spent.size() < n:
+		_stage_cost_box.add_child(_text("Stage %d is never reached here: %s." % [spent.size() + 1, lf["end"]], EvoTheme.BAD, 12, true))
+
+
 func _update_costs() -> void:
 	_update_population()
 	var env := _env()
@@ -1192,6 +1296,7 @@ func _update_costs() -> void:
 			_warn_box.add_child(_text("⚠ " + wtxt, EvoTheme.BAD, 13, true))
 	_tabs.set_tab_title(_warn_card.get_parent().get_index(), ("⚠ Warnings (%d)" % warns.size()) if not warns.is_empty() else "Warnings ✓")
 
+	_update_stage_costs(env, lf)
 	# Energy: in and out, bars to scale
 	_clear(_energy_box)
 	# at the size picked: its upkeep and income, and (from its life alone) what it puts
