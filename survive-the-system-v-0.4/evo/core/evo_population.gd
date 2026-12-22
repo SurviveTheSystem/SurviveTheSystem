@@ -3,7 +3,8 @@ class_name EvoPopulation
 ## native code later). Slot i is one agent; a dead and decayed agent's slot is reused.
 ##
 ## state: FREE (empty slot), ALIVE, CORPSE (dead, decaying: gives its elements back)
-## tier:  0 = doesn't move nor think (plants: cheap, ticked every few steps), 1 = moves
+## tier:  0 = doesn't move nor think (plants: cheap, ticked every few steps), 1 = moves,
+##        2 = dormant (a seed or an egg, gene dormant: no leaves, no room, no costs; it waits)
 ##
 ## TO ADD A PER-AGENT VALUE: declare the array below, add it to PER_AGENT (name, items per
 ## agent, value of a new agent: it's then grown with the others) and reset it in _reset().
@@ -129,7 +130,7 @@ func spawn(g: PackedFloat32Array, p: Vector3, body: PackedFloat32Array, e: float
 		life[i * L + k] = g[k]
 	for k in range(n * genes, L):
 		life[i * L + k] = 0.0
-	tier[i] = 1 if gene(i, "mobility") > 0.05 or gene(i, "flight") > 0.05 else 0
+	tier[i] = _tier_of(i)
 	lineage[i] = line
 	parent[i] = from
 	born[i] = tick
@@ -214,10 +215,17 @@ func stage_mass(i: int, s: int, lme: float) -> float:
 	return EvoLight.adult_mass(life, i * genes * EvoRegistry.MAX_STAGES + clampi(s, 0, nstages[i] - 1) * genes, lme)
 
 
+## Its tier from its current genes: 2 dormant (a seed or an egg: gene dormant), 1 moves, 0 not.
+func _tier_of(i: int) -> int:
+	if gene(i, "dormant") > 0.5:
+		return 2
+	return 1 if gene(i, "mobility") > 0.05 or gene(i, "flight") > 0.05 else 0
+
+
 ## Agent i moves (or stops moving): tier from its current genes, the movers list kept up
 ## to date. Returns true if its tier changed.
 func update_tier(i: int) -> bool:
-	var t := 1 if gene(i, "mobility") > 0.05 or gene(i, "flight") > 0.05 else 0
+	var t := _tier_of(i)
 	if t == tier[i]:
 		return false
 	tier[i] = t

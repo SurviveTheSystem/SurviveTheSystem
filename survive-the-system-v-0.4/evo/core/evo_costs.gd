@@ -128,6 +128,9 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 	var defence := m * float(rules.defence_cost) * gene(g, "defence")
 	var motion := m * (float(rules.move_cost) * gene(g, "mobility") + float(rules.flight_cost)
 			* gene(g, "flight")) * (0.3 + moving)
+	if gene(g, "dormant") > 0.5:                  # a seed (dormant stage): no leaves, no costs
+		photo_in = 0.0; food_in = 0.0; leaf_cost = 0.0; base = 0.0; side = 0.0; gup = 0.0
+		lup = 0.0; defence = 0.0; motion = 0.0; bite = 0.0
 	return {"light_in": photo_in, "food_in": food_in, "leaves": leaf_cost, "body": base,
 			"side": side, "growth_upkeep": gup, "life_upkeep": lup, "damage": burn, "defence": defence, "motion": motion, "bite_mass": bite,
 			"in": photo_in + food_in, "out": leaf_cost + base + side + gup + lup + burn + defence + motion,
@@ -323,6 +326,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var m := child
 	var e := child * float(rules.child_energy)
 	var store := 0.0                              # its seed store
+	var reserve := 0.0                            # its reserve (out of a seed: energy its store can't hold)
 	var build := 0.0                              # its building store (next stage's matter)
 	var stage := 0
 	var in_stage := 0.0
@@ -364,8 +368,13 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 		if wear >= 1.0:
 			end = "dies of old age at %.0f s" % t
 			break
+		var dorm := gene(gs, "dormant") > 0.5
 		var d := energy_at(gs, m, rules, env)
 		e += d["net"] * dt
+		if e < 0.0 and reserve > 0.0:             # short: its reserve pays
+			var pay := minf(reserve, -e)
+			reserve -= pay
+			e += pay
 		b.gained += d["in"] * dt
 		b.upkeep += d["out"] * dt
 		b.up_leaves += (d["leaves"] + d["damage"]) * dt   # (light damage: a leaf cost)
@@ -392,7 +401,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 					by_food = minf(by_food, d["bite_mass"] * dt * fcomp[k] / comp[k])
 		# Its building store: the next stage's extra matter (paid at the jump)
 		var jump_e := 0.0
-		if stage < n - 1:
+		if stage < n - 1 and not dorm:
 			var m2 := masses[stage + 1]
 			jump_e = maxf(m2 - m, 0.0) * grow_cost + gene(gs, "stage_reserve") * cap_r * m2
 			var need := m2 - m - build
@@ -418,7 +427,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 		# growth x grow_rate x its mass per s, never in debt; a mover at its growth rate x its
 		# litter's mass, from what it eats and its roots, as much as they bring
 		var litter := maxi(int(gene(gs, "litter")), 1)
-		if gene(gs, "seeds") >= 0.5:
+		if gene(gs, "seeds") >= 0.5 and not dorm:
 			var per := grow_cost + float(rules.child_energy)
 			var want := minf(rate * child * litter * dt, 2.0 * child * litter - store)
 			if plant:
@@ -434,6 +443,8 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 				b.seeds += want * per
 				s_acc += want * per
 		var hold := maxf(m * cap_r, jump_e)
+		if dorm:
+			hold = maxf(hold, e)                  # (a seed keeps what it was given)
 		if e > hold:
 			b.lost += e - hold                    # its store full: the rest is lost
 		e = minf(e, hold)
@@ -453,7 +464,20 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			var m2 := masses[stage + 1]
 			var dm := m2 - m
 			var go := true
-			if dm > 0.0:
+			if dorm:                              # a seed germinates: a lighter (or as heavy) next body, light near its best here
+				var ns: PackedFloat32Array = stages[stage + 1]
+				var l := float(env.get("light", float(rules.light))) / maxf(float(rules.light), 1e-6)
+				go = dm <= 1e-4 and (gene(ns, "dormant") > 0.5 or not is_plant(ns) or gene(ns, "photo") <= 0.05
+						or light_ok(l, gene(ns, "light_opt"), rules))
+				if not go:
+					end = "seed dies at %.0f s: can't germinate here (%s)" % [t, "its next body is heavier" if dm > 1e-4 else "light off its best"]
+					break
+				if go and gene(ns, "dormant") <= 0.5:
+					var cap2 := cap_r * m2
+					if e > cap2:
+						reserve += e - cap2
+						e = cap2
+			elif dm > 0.0:
 				go = build >= dm - 1e-4 and (ideal or e + 1e-4 >= dm * grow_cost + gene(gs, "stage_reserve") * cap_r * m2)
 				if go:
 					var take := minf(dm, build)
@@ -471,7 +495,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 				if stage == n - 1:
 					adult_at = t
 		# Breeding: once its seed store holds a litter
-		if gene(stages[stage], "seeds") >= 0.5:
+		if gene(stages[stage], "seeds") >= 0.5 and gene(stages[stage], "dormant") <= 0.5:
 			var lit := maxi(int(gene(stages[stage], "litter")), 1)
 			if store >= child * lit - 1e-4:
 				births += lit
@@ -516,6 +540,19 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			"stage_masses": masses, "jumps": jumps, "stages_reached": stage + 1}
 
 
+## Germination (EvoWorld.light_ok): light l (0..1 of the sky) near best light lo.
+static func light_ok(l: float, lo: float, rules: Dictionary) -> bool:
+	var wdw := maxf(float(rules.get("germ_window", 1.5)), 1.0)
+	return l >= lo / wdw - 1e-6 and l <= lo * wdw + 1e-6
+
+
+## The light window where a stage sprouts (rule germ_window): [lo / w, lo x w].
+static func germ_range(g: PackedFloat32Array, rules: Dictionary) -> Vector2:
+	var wdw := maxf(float(rules.get("germ_window", 1.5)), 1.0)
+	var lo := gene(g, "light_opt")
+	return Vector2(lo / wdw, lo * wdw)
+
+
 ## Why the design can't live or breed, as short sentences (empty: none found).
 static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> PackedStringArray:
 	var out := PackedStringArray()
@@ -526,8 +563,17 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 	var n := EvoGenome.stage_count(whole)
 	var any_seeds := false
 	for k in n:
-		if gene(EvoGenome.stage(whole, k), "seeds") >= 0.5:
+		var sk := EvoGenome.stage(whole, k)
+		if gene(sk, "seeds") >= 0.5 and gene(sk, "dormant") <= 0.5:
 			any_seeds = true
+		if gene(sk, "dormant") > 0.5:
+			if k == n - 1:
+				out.append("Stage %d is dormant (a seed) and the last: it never leaves it." % (k + 1))
+			else:
+				var m1 := adult_mass(sk, rules)
+				var m2 := adult_mass(EvoGenome.stage(whole, k + 1), rules)
+				if m2 > m1 + 1e-4:
+					out.append("Stage %d is a seed (%.3f) lighter than stage %d (%.3f): a seed builds nothing (no leaves, no roots), so it never germinates. Make the seed heavier or the next stage smaller." % [k + 1, m1, k + 2, m2])
 	if not any_seeds:
 		out.append("No life stage makes seeds: it never breeds.")
 	if n == 1:
@@ -546,17 +592,23 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 	if gene(g, "uptake") <= 0.0 and not eats:
 		out.append("No root uptake and no bite: it can't take the elements to grow.")
 	# Its seeds: where they land (from its centre, at random 0 .. its crown's radius + seed_reach /
-	# mass^(1/3)): under its own crown (one crown above) they may be too dark to sprout (rule germ_light)
-	if plant and gene(g, "photo") > 0.05:
+	# mass^(1/3)): under its own crown (one crown above) the light may be off their best (rule
+	# germ_window). A seed (dormant first stage) waits: the stage it grows into decides.
+	var sprouter := EvoGenome.stage(whole, 0)
+	if gene(sprouter, "dormant") > 0.5 and n > 1:
+		sprouter = EvoGenome.stage(whole, 1)
+	if plant and gene(g, "photo") > 0.05 and gene(sprouter, "photo") > 0.05:
 		var reach := float(rules.get("seed_reach", 5.0)) / pow(maxf(child, 1e-6), 1.0 / 3.0)
 		var abd := body_at(g, en["mass"], rules)
 		var crown := abd.z                         # (its adult crown's radius)
 		var under := exp(-float(rules.get("crown_darkness", 1.5)))
-		var need := float(rules.get("germ_light", 0.5)) * minf(gene(g, "light_opt"), 1.0)
+		var gr := germ_range(sprouter, rules)
 		var out_frac := reach / maxf(crown + reach, 1e-6)   # (beyond its crown: the last `reach` of the spread)
-		if under < need and out_frac < 0.3:
-			out.append("Only %d%% of its seeds land beyond its own crown (up to %.1f m beyond its edge, %.1f m from its centre); under it, too dark to sprout (%.2f of the light, they need %.2f). Lighter seeds spread further; or a narrower crown, or a lower best light (shade seeds sprout in less light)." % [
-					roundi(100.0 * out_frac), reach, crown + reach, under, need])
+		if not light_ok(under, gene(sprouter, "light_opt"), rules) and out_frac < 0.3:
+			out.append("Only %d%% of its seeds land beyond its own crown (up to %.1f m beyond its edge, %.1f m from its centre); under it the light (%.2f) is off what they sprout in (%.2f .. %.2f, best light / x germ_window). Lighter seeds spread further; or a narrower crown, or a best light for its first stage that fits its own shade." % [
+					roundi(100.0 * out_frac), reach, crown + reach, under, gr.x, gr.y])
+		if gr.y < 1.0 and gr.x > under * under:
+			out.append("Its seedlings sprout only in light %.2f .. %.2f: neither in the open (1) nor under two crowns (%.2f)." % [gr.x, gr.y, under * under])
 	if en["net"] < 0.0:
 		out.append("The adult loses energy (%.2f / s) even here: it starves." % en["net"])
 	elif not plant and en["net"] < en["seed_draw"]:

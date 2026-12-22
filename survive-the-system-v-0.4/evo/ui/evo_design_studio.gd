@@ -425,9 +425,11 @@ func _refresh_stages() -> void:
 		var m := EvoCosts.adult_mass(g, rules)
 		masses.append(m)
 		var kind := "plant" if EvoCosts.is_plant(g) else ("flyer" if EvoCosts.gene(g, "flight") > 0.05 else "moves")
+		if EvoCosts.gene(g, "dormant") > 0.5:
+			kind = "seed (dormant)"
 		var c: Button = _stage_cards[s]
 		c.text = "Stage %d%s\n%s · %s\n%.2f m high × %.2f m\nmass %.2f" % [s + 1, "  (birth)" if s == 0 else "", kind,
-				"seeds ✓" if EvoCosts.gene(g, "seeds") >= 0.5 else "no seeds",
+				"seeds ✓" if EvoCosts.gene(g, "seeds") >= 0.5 and EvoCosts.gene(g, "dormant") <= 0.5 else "no seeds",
 				EvoCosts.gene(g, "max_size"), EvoCosts.gene(g, "width"), m]
 		c.set_pressed_no_signal(s == _stage)
 		c.add_theme_color_override("font_color", EvoTheme.ACCENT if s == _stage else Color(1, 1, 1, 0.85))
@@ -439,6 +441,19 @@ func _refresh_stages() -> void:
 		_setting = false
 		var dm := masses[s + 1] - masses[s]
 		var lab: Label = _jump_infos[s]
+		var gs := EvoGenome.stage(snapped, s)
+		var gn := EvoGenome.stage(snapped, s + 1)
+		if EvoCosts.gene(gs, "dormant") > 0.5:    # out of a seed: germination
+			var gr := EvoCosts.germ_range(gn, rules)
+			if dm > 1e-4:
+				lab.text = "germinates: NEVER\n(next body heavier):\nthe seed dies"
+			else:
+				lab.text = "germinates in light\n%.2f .. %.2f + room\nelse the seed dies" % [gr.x, minf(gr.y, 1.0)]
+			lab.tooltip_text = ("A seed: after its min time it grows into stage %d where it lies if that stage has room and the light " +
+					"there is near its best (best light %.2f / x germ_window); if not, the seed dies there. It builds " +
+					"nothing: the next body must be no heavier (the rest drops to the soil); its energy goes with it (what the new store " +
+					"can't hold: its reserve).") % [s + 2, EvoCosts.gene(gn, "light_opt")]
+			continue
 		if dm >= 0.0:
 			var res := design[s * G + EvoRegistry.index_of("stage_reserve")] * float(rules.energy_cap) * masses[s + 1]
 			lab.text = "mass ×%.2f (+%.2f)\nneeds %.2f energy" % [masses[s + 1] / maxf(masses[s], 1e-6), dm,

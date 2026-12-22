@@ -443,7 +443,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[29] = w.scent.spread
 	p[30] = w.grid_movers.cell
 	p[31] = w.grid_still.cell
-	p[33] = float(r.get("germ_light", 0.5))
+	p[33] = float(r.get("germ_window", 1.5))
 	p[38] = float(r.get("light_layer", 1.0))
 	p[39] = float(r.get("exclusion", 0.0))
 	p[64] = float(r.get("core_share", 0.2))
@@ -453,7 +453,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[37] = float(r.get("leaf_mass_exp", 0.5))
 	p[57] = float(r.get("aging_speed", 0.05))
 	p[53] = float(r.get("seed_reach", 5.0))
-	p[54] = float(r.get("germ_mass", 0.12))
+	p[54] = 0.0                                   # (unused: was germ_mass)
 	p[55] = float(r.get("growth_upkeep", 0.3))
 	p[56] = float(r.get("life_upkeep", 0.4))
 	p[58] = float(r.get("life_half", 2000.0))
@@ -526,7 +526,7 @@ static func _defines() -> String:
 	var genes := {"G_PHOTO": "photo", "G_LOPT": "light_opt", "G_UPTAKE": "uptake", "G_BITE": "bite",
 			"G_DIGEST": "digest", "G_DIET": "diet_0", "G_SCAV": "scavenge", "G_RANGE": "sense_range",
 			"G_SMELL": "smell", "G_GROWTH": "growth",
-			"G_SEEDS": "seeds", "G_STIME": "stage_time", "G_SRES": "stage_reserve", "G_LITTER": "litter",
+			"G_SEEDS": "seeds", "G_DORM": "dormant", "G_STIME": "stage_time", "G_SRES": "stage_reserve", "G_LITTER": "litter",
 			"G_MUTATION": "mutation", "G_AGING": "aging",
 			"G_COMMIT": "commitment", "G_THINK": "think_every", "G_MAXS": "max_size",
 			"G_MOB": "mobility", "G_FLY": "flight", "G_DEF": "defence", "G_COMP": "comp_0", "G_WIDTH": "width"}

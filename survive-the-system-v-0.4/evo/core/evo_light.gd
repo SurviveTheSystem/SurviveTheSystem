@@ -10,8 +10,8 @@ extends RefCounted
 ## darkness of the crowns above). Plants in its layer (as tall) on
 ## that cell share what it makes: n crowns there, 1/n each (pop.share). Its shade and share
 ## are the averages over its crown; its energy is EvoLight.response(sky x shade) x share.
-## A plant's seed only sprouts where enough light reaches it (sprout_light(), rule
-## germ_light, less for shade lovers): not under or in another crown. Plants space out.
+## A plant only sprouts where the light that reaches it (sprout_light()) is near its best
+## (rule germ_window, EvoWorld.light_ok).
 ## The shade (0..1) is written per plant to pop.light; the light it actually gets is
 ## sky light (EvoSoil.light, day / night) x shade.
 ## A plant under a taller crown lives on: little light, little energy, it grows slowly or
@@ -232,8 +232,8 @@ func update(pop: EvoPopulation, darkness: float) -> void:
 	var ex := _exp
 	var n := 0
 	for i in pop.count:
-		if state[i] != EvoPopulation.ALIVE or (tier[i] != 0 and gen[i * G + photo_i] <= 0.05):
-			continue                              # (movers: only those living on light)
+		if state[i] != EvoPopulation.ALIVE or tier[i] == 2 or (tier[i] != 0 and gen[i * G + photo_i] <= 0.05):
+			continue                              # (movers: only those living on light; seeds: none)
 		var q := pos[i]
 		var bd := body(gen, i * G, size[i], lme)
 		bodies[i] = bd

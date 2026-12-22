@@ -69,6 +69,11 @@ const BASE_GENES := [
 	# makes seeds (0: it doesn't).
 	{"id": "seeds", "group": "lifecycle", "min": 0, "max": 1, "default": 1, "mut": 0.02, "int": true, "label": "Makes seeds in this stage"},
 	{"id": "stage_time", "group": "lifecycle", "min": 1.0, "max": 2000.0, "default": 20.0, "mut": 0.06, "log": true, "label": "Min time in this stage (s)"},
+	# dormant: this stage is a seed (or an egg): no leaves, takes no room nor light, costs
+	# nothing, can't make seeds; it only waits its stage_time. Then it grows into the next stage
+	# if that has room and light near its best (germ_window), and only into a next body no
+	# heavier than it (no leaves, no roots: built from itself); else it dies.
+	{"id": "dormant", "group": "lifecycle", "min": 0, "max": 1, "default": 0, "mut": 0.01, "int": true, "label": "Seed: dormant in this stage"},
 	{"id": "stage_reserve", "group": "lifecycle", "min": 0.0, "max": 1.0, "default": 0.2, "mut": 0.04, "label": "Energy kept after the next jump (share of its store)"},
 	# REPRODUCTION
 	{"id": "litter", "group": "reproduction", "min": 1, "max": 1000, "default": 2, "mut": 0.1, "int": true, "log": true, "label": "Offspring per birth"},

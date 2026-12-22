@@ -80,7 +80,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define H_SPAWN_FAIL 14
 #define H_ERASED 15
 #define H_SEED_FAIL 16
-#define H_SEED_DUD 17                            // seeds that didn't germinate (rule germ_mass)
+#define H_SEED_DUD 17                            // seeds (dormant stage) that died: no room or light off their best when their time was over
 #define H_PLACE_ROOM 18
 #define H_PERTURB 19
 #define H_MOVERS 20       // movers alive this step (act + born): the step after, CPU skips their grid at 0
@@ -199,7 +199,7 @@ layout(push_constant, std430) uniform PC {
 #define P_SPREAD 29
 #define P_MG_CELL 30
 #define P_SG_CELL 31
-#define P_GERM 33
+#define P_GWIN 33                                // rule germ_window: sprouts where light is within best light / this .. x this (light_ok)
 #define P_SIDE 32                                // rule side_light: working area = top + this x side area
 #define P_FALL 34                                // rule light_falloff: how fast the light curve falls past its best light
 #define P_LCEXP 35                               // rule leaf_cost_exp: leaf costs x best light^this
@@ -210,7 +210,7 @@ layout(push_constant, std430) uniform PC {
 #define P_TOPT 66                                // rule top_thickness (m): its crown's solid top
 #define P_EXCL 39                                // rule exclusion: plants take room (stems hard, crowns overlap: the lower gets no light)
 #define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
-#define P_GMASS 54                               // rule germ_mass: a seed germinates with chance m² / (m² + this²)
+#define P_GMASS 54                               // (unused: was rule germ_mass)
 #define P_GUP 55                                 // rule growth_upkeep: x growth gene x leaf area, per s
 #define P_LUP 56                                 // rule life_upkeep: x lifespan / (lifespan + life_half) x leaf, per s
 #define P_LHALF 58                               // rule life_half: the lifespan that costs half of life_upkeep
@@ -612,7 +612,18 @@ float crown_per(vec3 q, float d, out int m) {
 }
 // In the canopy: plants, and movers that live on light (photo > 0.05)
 bool in_canopy(int i) {
-	return ai(i, I_STATE) == ALIVE && (ai(i, I_TIER) == 0 || GEN[i * G + G_PHOTO] > 0.05);
+	int t = ai(i, I_TIER);
+	return ai(i, I_STATE) == ALIVE && t != 2 && (t == 0 || GEN[i * G + G_PHOTO] > 0.05);
+}
+// Germination (EvoWorld.light_ok): light L near best light lo, lo / germ_window .. x germ_window
+bool light_ok(float L, float lo) {
+	float wdw = max(P[P_GWIN], 1.0);
+	return L >= lo / wdw - 1e-6 && L <= lo * wdw + 1e-6;
+}
+// Its tier from its genes at o (EvoPopulation._tier_of): 2 dormant, 1 moves, 0 not
+int tier_of(int o) {
+	if (GEN[o + G_DORM] > 0.5) return 2;
+	return (GEN[o + G_MOB] > 0.05 || GEN[o + G_FLY] > 0.05) ? 1 : 0;
 }
 // Darkness of one crown's worth (EvoLight: dark): crown_darkness, every crown alike
 float crown_dark(vec4 bd) { return P[P_DARK]; }
@@ -1150,6 +1161,8 @@ void k_eat(int i) {
 
 // ---- metabolism (sys_metabolism.gd): energy, then growth from the soil in two passes
 bool metab_turn(int i, out float step) {
+	step = 0.0;
+	if (ai(i, I_TIER) == 2) return false;          // dormant: no costs, no growth (sys_metabolism)
 	if (ai(i, I_TIER) == 1) { step = P[P_DT]; return true; }
 	int S = max(PI[PI_METAB_EVERY], 1);
 	step = P[P_DT] * float(S);
@@ -1355,7 +1368,20 @@ void k_life(int i) {
 	float m2 = stage_mass(i, s);
 	float d = m2 - m;
 	float e = af(i, F_ENERGY);
-	if (d > 0.0) {
+	bool was_seed = ai(i, I_TIER) == 2;
+	if (was_seed) {                               // dormant: germinates (hatches)? (sys_lifecycle)
+		if (d > 1e-4) { kill_h(i, H_SEED_DUD); return; }   // its next body is heavier than itself: never
+		if (LIFE[b + G_DORM] <= 0.5 && LIFE[b + G_MOB] <= 0.05 && LIFE[b + G_FLY] <= 0.05) {
+			vec4 bd = body_v(LIFE[b + G_MAXS], LIFE[b + G_WIDTH], size_of(m2), leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]));
+			if ((solid_on() && !fits(i, pos_of(i), bd, 0.0))
+					|| (LIFE[b + G_PHOTO] > 0.05 && !light_ok(sprout_light(pos_of(i), bd.w), LIFE[b + G_LOPT]))) {
+				kill_h(i, H_SEED_DUD);            // no room, or light off its best: it dies (sys_lifecycle)
+				return;
+			}
+			jumped = 1.0;                         // (side by side: k_jump_check)
+		}
+	}
+	if (d > 0.0 && !was_seed) {
 		// (the soil gives whole units: its store may stop a unit short per element; healing
 		// makes up for that after the jump)
 		if (af(i, F_BUILD) < d - float(NE) / P[P_SS] - 1e-4) return;
@@ -1385,7 +1411,11 @@ void k_life(int i) {
 	for (int k = 0; k < G; k++) GEN[o + k] = LIFE[b + k];   // its genes: the new stage's
 	sai(i, I_STAGE, s);
 	saf(i, F_STAGET, 0.0);
-	sai(i, I_TIER, (GEN[o + G_MOB] > 0.05 || GEN[o + G_FLY] > 0.05) ? 1 : 0);
+	if (was_seed) {                               // out of a seed: what its new store can't hold, kept in its reserve
+		float cap = P[P_ECAP] * m, en = af(i, F_ENERGY);
+		if (en > cap) { saf(i, F_RESERVE, af(i, F_RESERVE) + en - cap); saf(i, F_ENERGY, cap); }
+	}
+	sai(i, I_TIER, tier_of(o));
 	if (ai(i, I_TIER) == 0) outer_seen(body_of(o, size_of(m)));
 	if (jumped > 0.0 && solid_on() && ai(i, I_TIER) == 0) saf(i, F_STAGET, -jumped);   // (k_jump_check)
 }
@@ -1394,7 +1424,8 @@ void k_life(int i) {
 // other's old body: one whose new body now hits the solid parts (touches) of another that
 // jumped too, in a lower slot, undoes its jump (k_jump_undo) and tries again on its next turn
 // (the lowest slot of a group keeps its jump: each gets its turn). As the CPU, where plants
-// jump one after the other. Marked: F_STAGET -(what it took + 1); undone: I_STAGE -(stage + 1).
+// jump one after the other. Seeds germinating side by side too (what it took: 0; what a
+// seed dropped to grow into a lighter seedling stays dropped). Marked: F_STAGET -(what it took + 1); undone: I_STAGE -(stage + 1).
 void k_jump_check(int i) {
 	if (i >= count() || ai(i, I_STATE) != ALIVE || af(i, F_STAGET) >= 0.0) return;
 	vec3 p = pos_of(i);
@@ -1437,7 +1468,8 @@ void k_jump_undo(int i) {
 	saf(i, F_BUILD, af(i, F_BUILD) + take);
 	saf(i, F_ENERGY, af(i, F_ENERGY) + take * P[P_GROW_COST]);
 	saf(i, F_STAGET, GEN[o + G_STIME]);           // (its time there done: it tries again on its next turn)
-	sai(i, I_TIER, 0);
+	sai(i, I_TIER, tier_of(o));                   // (a plant, or back to a seed)
+	if (ai(i, I_TIER) == 2) kill_h(i, H_SEED_DUD);  // a seed that lost its spot to a neighbour: no room, it dies (as the CPU)
 }
 
 // ---- reproduction (sys_reproduction.gd): children are queued, born in K_SPAWN
@@ -1448,6 +1480,7 @@ void k_repro(int i) {
 	int o = i * G;
 	if (GEN[o + G_SEEDS] < 0.5) return;           // this life stage makes no seeds (its store waits)
 	int litter = max(int(GEN[o + G_LITTER]), 1);
+	if (ai(i, I_TIER) == 2) return;               // (dormant: makes nothing)
 	float child_mass = stage_mass(i, 0);          // (a child: born with its first stage's body)
 	float mass_cost = child_mass * float(litter);
 	float energy_cost = mass_cost * P[P_CHILD_E];
@@ -1659,27 +1692,19 @@ void k_spawn(int q) {
 	int qb = q * QFS;
 	vec3 p = vec3(QF[qb], QF[qb + 1], QF[qb + 2]);
 	vec4 body = vec4(QF[qb + 4], QF[qb + 5], QF[qb + 6], QF[qb + 7]);
-	// A seed that lives on light sprouts only with light enough (not under, or in, another
-	// crown); a plant (doesn't move) doesn't sprout inside another plant (rule exclusion)
+	// (EvoWorld._sprouts) A seed (its first stage dormant) lands anywhere and waits. Else, one
+	// that lives on light sprouts only where the light is near its best (light_ok); a plant
+	// (doesn't move) doesn't sprout inside another plant's solid parts. No dice.
 	int qg = q * LG;                              // (its genome: every life stage, the first first)
 	bool born = QI[q * QIS + 1] >= 0;
-	bool plant = QGEN[qg + G_MOB] <= 0.05 && QGEN[qg + G_FLY] <= 0.05;
-	bool sunny = QGEN[qg + G_PHOTO] > 0.05;
+	bool seed = QGEN[qg + G_DORM] > 0.5;
+	bool plant = !seed && QGEN[qg + G_MOB] <= 0.05 && QGEN[qg + G_FLY] <= 0.05;
+	bool sunny = !seed && QGEN[qg + G_PHOTO] > 0.05;
 	if (plant || sunny) {
 		float s0 = size_of(body.x + body.y + body.z + body.w);
 		vec4 bd0 = body_q(qg, s0);
-		float m0 = body.x + body.y + body.z + body.w;
-		if (born && plant && P[P_GMASS] > 0.0) {         // germination: heavy seeds more often
-			rng_seed(q, 9);
-			if (rnd() >= m0 * m0 / (m0 * m0 + P[P_GMASS] * P[P_GMASS])) {
-				int c = soil_cell(p);
-				for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
-				atomicAdd(HDR[H_SEED_DUD], 1);
-				return;
-			}
-		}
 		float sl = sprout_light(p, bd0.w);
-		if (born && sunny && sl < P[P_GERM] * min(QGEN[qg + G_LOPT], 1.0)) {
+		if (born && sunny && !light_ok(sl, QGEN[qg + G_LOPT])) {
 			int c = soil_cell(p);
 			for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
 			atomicAdd(HDR[H_SEED_FAIL], 1);
@@ -1731,7 +1756,7 @@ void k_spawn(int q) {
 	for (int g = 0; g < G; g++) GEN[i * G + g] = QGEN[qg + g];   // its first life stage's genes
 	for (int g = 0; g < LG; g++) LIFE[i * LG + g] = g < nst * G ? QGEN[qg + g] : 0.0;
 	int o = i * G;
-	sai(i, I_TIER, (GEN[o + G_MOB] > 0.05 || GEN[o + G_FLY] > 0.05) ? 1 : 0);
+	sai(i, I_TIER, tier_of(o));
 	if (ai(i, I_TIER) == 1) atomicAdd(HDR[H_MOVERS_NOW], 1);
 	sai(i, I_STAGE, 0);
 	sai(i, I_NST, nst);

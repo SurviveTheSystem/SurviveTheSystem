@@ -510,7 +510,7 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 		var st := state[i]
 		if st == EvoPopulation.FREE:
 			continue
-		if n < 0 and st == EvoPopulation.ALIVE and tier[i] != 0:
+		if n < 0 and st == EvoPopulation.ALIVE and tier[i] == 1:
 			continue                              # (movers: the other layer)
 		var s := maxf(size[i], 0.15)
 		var sw := s                               # width, height: a plant's shape, alive or

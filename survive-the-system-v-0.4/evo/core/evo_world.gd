@@ -308,13 +308,12 @@ var rules := {
 	"light_layer": 1.0,       # height layers this thick (m): tops in the same layer share its light, lower ones get the shade of those above
 	"leaf_mass_exp": 0.5,     # thin shade leaves weigh less: a plant crown's mass = H x W² x min(best light, 1)^this (0: all alike; EvoLight.leaf_density)
 	"seed_reach": 5.0,        # offspring land up to this / their size (mass^1/3) beyond the parent's crown (from its centre: random 0 .. crown radius + that): heavy seeds fall close
-	"germ_mass": 0.12,        # a plant's seed germinates with chance m² / (m² + this²): S-shaped, half at this mass, ~95% at 4x (0: always)
 	"growth_upkeep": 0.3,     # a plant's growth capacity costs this x its growth gene per m² of leaf per second, always, x its best light (fast growth: costly in shade)
 	"life_upkeep": 0.4,       # a plant's long life costs this x lifespan / (lifespan + life_half) per m³ of leaf per second, always, x its best light (durable tissue; immortal: all of it)
 	"immortal_below": 0.01,   # aging gene: a mutation taking it below this makes the plant immortal (0); an immortal's mutation brings it back to this (0.01: 2000 s at aging_speed 0.05)
 	"life_half": 2000.0,      # the lifespan (s) that costs half of life_upkeep (short lives: cost about in proportion to lifespan; long ones level off)
 	"aging_speed": 0.05,      # wear per second = aging gene x this; worn out (1): dies. Lifespan 1 / (aging x this): aging 1 lives 20 s, 0.1 200 s, 0 forever
-	"germ_light": 0.5,        # light a plant's seed needs to sprout (x its light_opt, at most 1)
+	"germ_window": 1.5,       # a plant sprouts (born, or out of a seed) only where the light is between its best light (light_opt) / this and x this
 	"mutation_scale": 1.0,    # x every agent's mutation gene (0 = no mutation)
 	"stage_mutation": 0.02,   # chance per child (x mutation_scale) that its genome gains a life stage (a copy of one) or loses one (EvoGenome.mutate)
 }
@@ -979,20 +978,21 @@ func _flush_births() -> void:
 
 
 ## A new agent (from a parent, or placed). Returns its slot or -1 (world full).
-const SEED_FAIL := "seed: no light"
-const SEED_DUD := "seed: didn't germinate"
+const SEED_FAIL := "seed: light off its best"
+const SEED_DUD := "seed: didn't germinate"     # a seed (dormant stage) with no room or light off its best when its time was over
 const SEED_SPACE := "seed: no room"
 const SHADED_OUT := "shaded out"
 
-## Does this child sprout? "" = yes, else why not (a death cause).
-## - Anything born that lives on light (photo > 0.05: plants, and those that move, fly or
-##   eat too) needs light where it's born (EvoLight.sprout_light): not under, or in, another
-##   crown. Shade lovers need less. Placed agents (from < 0) don't.
-## - A plant's seed germinates with chance m² / (m² + germ_mass²) (rule germ_mass: S-shaped,
-##   so seeds per unit of mass spent sprout best at m = germ_mass).
-## - A plant (doesn't move nor fly) doesn't sprout inside another plant (rule exclusion).
+## Does this child sprout? "" = yes, else why not (a death cause). No dice: where it lands.
+## - A seed (its first stage dormant) lands anywhere: it waits there (sys_lifecycle).
+## - Anything else born that lives on light (photo > 0.05) needs light near its best where
+##   it's born (light_ok: light_opt / germ_window .. x germ_window). Placed agents (from < 0)
+##   don't.
+## - A plant (doesn't move nor fly) doesn't sprout inside another plant's solid parts.
 ## One that sprouts puts its leaves in the canopy at once.
 func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from: int) -> String:
+	if g[_gi_dorm] > 0.5:
+		return ""                                 # a seed: waits where it lands
 	var plant := g[_gi_mob] <= 0.05 and g[_gi_fly] <= 0.05
 	var sunny := g[_gi_photo] > 0.05
 	if not plant and not sunny:
@@ -1002,11 +1002,7 @@ func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from
 		m += v
 	var s := EvoPopulation.size_of(m)
 	var bd := EvoLight.body(g, 0, s, light.lme)
-	var gm := float(rules.get("germ_mass", 0.12))
-	if from >= 0 and plant and gm > 0.0 and rng.randf() >= m * m / (m * m + gm * gm):
-		return SEED_DUD                           # germination: heavy seeds more often
-	var sl := light.sprout_light(at, bd.w)
-	if from >= 0 and sunny and sl < float(rules.germ_light) * minf(g[_gi_lo], 1.0):
+	if from >= 0 and sunny and not light_ok(light.sprout_light(at, bd.w), g[_gi_lo]):
 		return SEED_FAIL
 	if plant and solid and not fits(-1, at, bd):
 		return SEED_SPACE                         # it would sprout inside another plant
@@ -1143,8 +1139,10 @@ func body_moved(i: int, bd: Vector4) -> void:
 ## Agent i jumps to life stage s (sys_lifecycle decides when): its body becomes that
 ## stage's (its genes too). Bigger: the extra matter comes from its building store and costs
 ## grow_cost per unit; smaller: what it loses drops to the soil under it (litter, no energy
-## back). Its tier (moves or not) follows its new genes.
+## back). Its tier (moves or not) follows its new genes. Out of a seed (dormant): what its
+## new store (energy_cap x its mass) can't hold of its energy goes to its reserve (kept).
 func change_stage(i: int, s: int) -> void:
+	var was_seed := pop.tier[i] == 2
 	var m := pop.biomass[i]
 	var m2 := pop.stage_mass(i, s, light.lme)
 	var N := EvoRegistry.ELEMENTS
@@ -1168,6 +1166,11 @@ func change_stage(i: int, s: int) -> void:
 	pop.set_stage(i, s)
 	pop.stage_t[i] = 0.0
 	pop.size[i] = EvoPopulation.size_of(pop.biomass[i])
+	if was_seed:
+		var cap := float(rules.energy_cap) * pop.biomass[i]
+		if pop.energy[i] > cap:
+			pop.reserve[i] += pop.energy[i] - cap
+			pop.energy[i] = cap
 	if pop.update_tier(i) and pop.tier[i] == 0:
 		_born.append(i)                           # (a new plant: not in grid_still yet)
 	if pop.tier[i] == 0:
@@ -1175,6 +1178,14 @@ func change_stage(i: int, s: int) -> void:
 
 
 var _gi_photo := EvoRegistry.index_of("photo")
+var _gi_dorm := EvoRegistry.index_of("dormant")
+
+
+## Germination (rule germ_window): light L (0..1, EvoLight.sprout_light) near best light lo:
+## lo / germ_window <= L <= lo x germ_window (as the GPU's light_ok, EvoCosts).
+func light_ok(l: float, lo: float) -> bool:
+	var wdw := maxf(float(rules.get("germ_window", 1.5)), 1.0)
+	return l >= lo / wdw - 1e-6 and l <= lo * wdw + 1e-6
 var _gi_lo := EvoRegistry.index_of("light_opt")
 var _gi_h := EvoRegistry.index_of("max_size")
 var _gi_w := EvoRegistry.index_of("width")

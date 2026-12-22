@@ -36,8 +36,8 @@ func tick(w: EvoWorld, _dt: float) -> void:
 	var reach := float(r.get("seed_reach", 5.0))
 	var S := maxi(every, 1)
 	for i in range(w.tick % S, p.count, S):
-		if state[i] != EvoPopulation.ALIVE:
-			continue
+		if state[i] != EvoPopulation.ALIVE or p.tier[i] == 2:
+			continue                              # (dormant: makes nothing)
 		var o := i * G
 		if gen[o + _seeds] < 0.5:
 			continue                              # this life stage makes no seeds (its store waits)
