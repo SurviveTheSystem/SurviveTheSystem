@@ -73,7 +73,7 @@ var _setting := false                           # (widgets being synced: no feed
 # Cost sheet
 var _kind := Label.new()
 var _warn_card: PanelContainer
-var _tabs: TabContainer                         # Costs, Warnings, Test bench
+var _tabs: TabContainer                         # Costs, Warnings, Population, Test bench
 var _warn_box := VBoxContainer.new()
 var _energy_box := VBoxContainer.new()
 var _glance_box := VBoxContainer.new()
@@ -91,6 +91,18 @@ var _env_food := OptionButton.new()
 var _env_moving := HSlider.new()
 var _env_eating := HSlider.new()
 var _env_rows := {}                             # slider / pick -> [its row's controls]
+
+# Population (EvoEquation)
+var _pop_tab: Control = null
+var _pop_light := HSlider.new()
+var _pop_soil := HSlider.new()
+var _pop_dist := HSlider.new()
+var _pop_labels: Array[Label] = []
+var _pop_verdict := Label.new()
+var _pop_grid := GridContainer.new()
+var _pop_chart: PopChart
+var _pop_key := []                              # what _pop_base was worked out for
+var _pop_base := {}
 
 # Test bench
 var _bench: EvoWorld = null
@@ -142,6 +154,8 @@ func _ready() -> void:
 ## each time the studio opens), so they say what happens in that world.
 func use_rules(r: Dictionary) -> void:
 	rules = r.duplicate(true)
+	_pop_soil.max_value = maxf(float(rules.soil_per_cell), 30000.0)
+	_pop_soil.value = float(rules.soil_per_cell)
 	_dirty = true
 
 
@@ -798,11 +812,135 @@ func _build_sheet() -> Control:
 	_warn_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_warn_card.add_child(_warn_box)
 	wscroll.add_child(_warn_card)
+	tabs.add_child(_build_population())
+	tabs.tab_changed.connect(func(_k): _update_population())
 	# Test bench
 	var bench := _build_bench()
 	bench.name = "Test bench"
 	tabs.add_child(bench)
 	return panel
+
+
+## Population: the design as an equation (EvoEquation), with its place to try: light, soil,
+## disturbance.
+func _build_population() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.name = "Population"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_pop_tab = scroll
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 8)
+	scroll.add_child(col)
+	var grid := GridContainer.new()
+	grid.columns = 3
+	_pop_light.min_value = 0.0
+	_pop_light.max_value = 1.0
+	_pop_light.step = 0.01
+	_pop_light.value = 1.0
+	_pop_soil.min_value = 1.0
+	_pop_soil.max_value = maxf(float(rules.soil_per_cell), 30000.0)
+	_pop_soil.step = 1.0
+	_pop_soil.exp_edit = true
+	_pop_soil.value = float(rules.soil_per_cell)
+	_pop_dist.min_value = 0.0                     # (0: none, then DIST_MIN .. DIST_MAX per s, each step the same factor)
+	_pop_dist.max_value = 1.0
+	_pop_dist.step = 0.005
+	for r in [["Light", _pop_light, "Light reaching its seeds and leaves: 1 full sun, 0.22 under one crown, 0.05 under two"],
+			["Soil", _pop_soil, "Of each element per 4 x 4 m of ground, at the start (rule soil_per_cell)"],
+			["Disturbance", _pop_dist, "D: the share of its plants killed each second, at random, whatever their size (the perturbations of a world, on average)"]]:
+		var l := _text(r[0])
+		l.custom_minimum_size.x = 100
+		l.tooltip_text = r[2]
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		grid.add_child(l)
+		var sl: HSlider = r[1]
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.tooltip_text = r[2]
+		sl.value_changed.connect(func(_v): _update_population())
+		grid.add_child(sl)
+		var v := _text("")
+		v.custom_minimum_size.x = 120
+		v.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		grid.add_child(v)
+		_pop_labels.append(v)
+	col.add_child(_section("Where it lives (to try)", grid))
+	var eq := VBoxContainer.new()
+	eq.add_child(_text("dN/dt = r N (1 − N / K) − D N", Color.WHITE, 16))
+	eq.add_child(_pop_verdict)
+	_pop_verdict.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pop_chart = PopChart.new()
+	eq.add_child(_pop_chart)
+	col.add_child(_section("Its population, alone", eq))
+	_pop_grid.columns = 2
+	_pop_grid.add_theme_constant_override("h_separation", 12)
+	col.add_child(_section("Its values", _pop_grid))
+	col.add_child(_text("Estimated from its genes, without running a world. r is its best: every seed that gets its light lives. " +
+			"Around its limit (D near r) chance decides. Not counted: other species, animals, and the time to spread across the ground.",
+			EvoTheme.DIM, 12, true))
+	return scroll
+
+
+const DIST_MIN := 0.0005                       # disturbance slider: its weakest and strongest (killed per s)
+const DIST_MAX := 0.5
+func _disturbance() -> float:
+	return 0.0 if _pop_dist.value <= 0.0 else DIST_MIN * pow(DIST_MAX / DIST_MIN, _pop_dist.value)
+
+
+func _update_population() -> void:
+	if _pop_tab == null or not _pop_tab.visible:
+		return                                    # (worked out when it's looked at)
+	var D := _disturbance()
+	_pop_labels[0].text = "%.2f" % _pop_light.value
+	_pop_labels[1].text = "%d" % int(_pop_soil.value)
+	_pop_labels[2].text = "none" if D <= 0.0 else "%.2f %% per s" % (D * 100.0)
+	var key := [design, rules.duplicate(), _pop_light.value, _pop_soil.value]
+	if _pop_key != key:                           # (its life is run again only for a new design or place)
+		_pop_key = key
+		_pop_base = EvoEquation.values(design, rules, {"light": _pop_light.value, "soil": _pop_soil.value})
+	var v := EvoEquation.disturbed(_pop_base, D)
+	_pop_chart.data = v
+	_pop_chart.queue_redraw()
+	_clear(_pop_grid)
+	if v.why != "":
+		_pop_verdict.text = v.why
+		_pop_verdict.add_theme_color_override("font_color", EvoTheme.BAD)
+		return
+	var x: float = D / maxf(v.r, 1e-9)
+	if v.N <= 0.0:
+		_pop_verdict.text = "Lost: it is killed faster than it can grow (D ≥ r)."
+	elif x > EvoEquation.AT_RISK:
+		_pop_verdict.text = "At risk: it settles at %.0f %% of K; a bad run can wipe it out." % (100.0 * v.N / v.K)
+	elif x > 0.0:
+		_pop_verdict.text = "Holds: it settles at %.0f %% of K." % (100.0 * v.N / v.K)
+	else:
+		_pop_verdict.text = "Fills its ground: %s adults per 100 m²." % _short(v.K * 100.0)
+	_pop_verdict.add_theme_color_override("font_color", EvoTheme.BAD if v.N <= 0.0 else (EvoTheme.ACCENT if x > EvoEquation.AT_RISK else EvoTheme.GOOD))
+	for r in [
+			["r, growth when rare", "%.3f per s (doubles in %.0f s)" % [v.r, log(2.0) / maxf(v.r, 1e-9)], "Its growth when alone with all the room (Euler-Lotka: from its age at first seeds and its seeds per second). High: quick to fill gaps (r-type)"],
+			["K, when full", "%s adults per 100 m²" % _short(v.K * 100.0), "Adults the ground holds: 1 / K = 1 / K space + 1 / K soil"],
+			["   by space", _short(v.K_space * 100.0), "Adults' crowns cover about %.0f %% of the ground: their solid tops can't overlap. An adult's crown: %.2f m²" % [EvoEquation.PACK * 100.0, v.crown]],
+			["   by soil", _short(v.K_soil * 100.0), "What this ground's matter could build, young plants included"],
+			["Settles at", "%s adults per 100 m²" % _short(v.N * 100.0), "K x (1 − D / r)"],
+			["Most disturbance", "%.1f %% per s (= r)" % (v.r * 100.0), "Killed faster than this, it is lost; some designs from about 0.7 of it"],
+			["First seeds at", "%.0f s" % v.T, "T: how long a seed takes to make seeds. Short: stands disturbance"],
+			["Seeds per second", "%.2f" % v.B, "B: once adult"],
+			["Seeds in its life", _short(v.R0), "R0: expected seeds of a newborn, with this disturbance. Below 1: lost"],
+			["Seeds land within", "%.0f m" % v.reach, "About how far it can spread in one generation"]]:
+		var l := _text(r[0])
+		l.tooltip_text = r[2]
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		l.custom_minimum_size.x = 150
+		_pop_grid.add_child(l)
+		var t := _text(r[1], EvoTheme.ACCENT if not r[0].begins_with(" ") else EvoTheme.DIM)
+		t.tooltip_text = r[2]
+		t.mouse_filter = Control.MOUSE_FILTER_PASS
+		_pop_grid.add_child(t)
+
+
+## A number, short: 3 figures below 100, whole above.
+static func _short(x: float) -> String:
+	return "%.0f" % x if absf(x) >= 100.0 else ("%.1f" % x if absf(x) >= 10.0 else "%.2f" % x)
 
 
 func _section(title: String, content: Control) -> Control:
@@ -870,6 +1008,7 @@ func _env() -> Dictionary:
 
 
 func _update_costs() -> void:
+	_update_population()
 	var env := _env()
 	var en := EvoCosts.energy(design, rules, env)   # (the whole design; its parts per second: the shown stage's)
 	var nu := EvoCosts.nutrients(design, rules, env)
@@ -1733,6 +1872,34 @@ class LifeChart extends Control:
 		var font := get_theme_default_font()
 		draw_string(font, Vector2(4, 12), "0 s", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
 		draw_string(font, Vector2(size.x - 50, 12), "%.0f s" % t_end, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
+
+
+## The population over time (EvoEquation.at), from few: with the disturbance (green), without
+## (grey), and K.
+class PopChart extends Control:
+	var data := {}
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0, 130)
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.3))
+		if data.is_empty() or data.why != "" or data.K <= 0.0:
+			return
+		var r: float = data.r
+		var K: float = data.K
+		var D: float = data.D
+		var t_end := 14.0 / maxf(r - D, 0.4 * r)
+		var y := func(n: float) -> float: return size.y - 4.0 - n / K * (size.y - 22.0)
+		draw_dashed_line(Vector2(0, y.call(K)), Vector2(size.x, y.call(K)), Color(1, 1, 1, 0.4), 1.0, 5.0)
+		for c in ([[0.0, Color(0.65, 0.65, 0.65)], [D, Color(0.55, 0.9, 0.5)]] if D > 0.0 else [[0.0, Color(0.55, 0.9, 0.5)]]):
+			var pts := PackedVector2Array()
+			for k in 121:
+				pts.append(Vector2(k / 120.0 * size.x, y.call(EvoEquation.at(t_end * k / 120.0, K * (0.001 if D < r else 0.5), r, K, c[0]))))
+			draw_polyline(pts, c[1], 1.5, true)
+		var font := get_theme_default_font()
+		draw_string(font, Vector2(4, 12), "K", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.6))
+		draw_string(font, Vector2(size.x - 64, size.y - 8), "%.0f s" % t_end, HORIZONTAL_ALIGNMENT_RIGHT, 60, 10, Color(1, 1, 1, 0.5))
 
 
 ## The test bench's counts over time: the design (green), its food (grey).
