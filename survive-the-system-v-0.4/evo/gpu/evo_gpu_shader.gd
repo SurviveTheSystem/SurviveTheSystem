@@ -222,7 +222,7 @@ layout(push_constant, std430) uniform PC {
 #define P_HCOST 61                               // rule crown_height_cost: a crown costs this x its height² per s
 #define P_KEEP 62                                // rule seed_keep: an adult plant keeps this share of its energy store; the rest goes into seeds
 #define P_SMUT 52                                // rule stage_mutation: chance per child that it gains or loses a life stage
-#define P_MAXAGE 57                              // rule max_age: the lifespan at aging speed 0
+#define P_MAXAGE 57                              // rule max_age: the lifespan at aging speed 0.1 (0: immortal)
 #define P_LME 37                                 // rule leaf_mass_exp: crown mass x min(best light, 1)^this (EvoLight.leaf_density)
 #define P_CTRL 50                                // 50, 51: the controlled agent's wanted direction (x, z)
 #define P_GATHER 48                              // K_GATHER: chance that a living plant is taken
@@ -504,7 +504,7 @@ int light_slot(vec3 p, float h) {
 // A body (EvoLight.body): one cylinder, height H from the ground, width W. At size s:
 // (0, 0, radius, height)
 // Lifespan at aging speed a (EvoRegistry.life_of)
-float life_of(float a) { return max(mix(P[P_MAXAGE], P[P_MINAGE], a), 1.0); }
+float life_of(float a) { return a < 0.05 ? 1e30 : max(mix(P[P_MAXAGE], P[P_MINAGE], (a - 0.1) / 0.9), 1.0); }   // (0: immortal)
 // Mass per unit of crown volume (EvoLight.leaf_density): thin shade leaves weigh less
 float leaf_density(float lo, float photo) {
 	return P[P_LME] > 0.0 ? 1.0 - min(photo * 2.0, 1.0) * (1.0 - pow(clamp(lo, 1e-4, 1.0), P[P_LME])) : 1.0;

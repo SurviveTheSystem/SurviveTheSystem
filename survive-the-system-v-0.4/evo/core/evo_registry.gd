@@ -27,7 +27,7 @@ const ELEMENT_COLORS := [Color(0.3, 0.85, 0.35), Color(0.9, 0.35, 0.3), Color(0.
 ## gene_count() genes each, one after the other).
 const MAX_STAGES := 5
 
-## Defaults of the rules max_age and min_age (s): the lifespans at aging speed 0 and 1.
+## Defaults of the rules max_age and min_age (s): the lifespans at aging speed 0.1 and 1.
 const MAX_AGE := 2000.0
 const MIN_AGE := 200.0
 
@@ -85,8 +85,8 @@ const BASE_GENES := [
 	{"id": "litter", "group": "reproduction", "min": 1, "max": 1000, "default": 2, "mut": 0.1, "int": true, "log": true, "label": "Offspring per birth"},
 	{"id": "mutation", "group": "reproduction", "min": 0.0, "max": 0.3, "default": 0.05, "mut": 0.02, "label": "Mutation rate"},
 	# AGING
-	# age_speed: how fast it ages. Its lifespan goes in a straight line from rule max_age (0)
-	# to rule min_age (1) (life_of), and a plant's upkeep from 100 % (0) to 1 - rule
+	# age_speed: how fast it ages. 0: never (immortal: no death of old age). From 0.1 its
+	# lifespan goes in a straight line from rule max_age (0.1) to rule min_age (1) (life_of), and a plant's upkeep from 100 % (0) to 1 - rule
 	# aging_max_saving (1) (EvoCosts.age_cost). In steps of 0.1, one value for all life stages
 	{"id": "age_speed", "group": "aging", "min": 0.0, "max": 1.0, "default": 0.5, "mut": 0.1, "step": 0.1, "whole": true, "label": "Aging speed (all stages)"},
 	# BEHAVIOUR (the action genes are added after these, from EvoBrainDefs)
@@ -158,13 +158,15 @@ static func consideration_index(a: int, c: int) -> int:
 	return index_of("act_%s_%d_in" % [EvoBrainDefs.ACTIONS[a]["id"], c])
 
 
-## Lifespan (s) at aging speed a (gene age_speed): from rule max_age (0) to min_age (1), in a
-## straight line; at least 1 s. Its wear = age / this; at 1 it dies.
+## Lifespan (s) at aging speed a (gene age_speed): 0: INF (immortal); from rule max_age (0.1)
+## to min_age (1), in a straight line; at least 1 s. Its wear = age / this; at 1 it dies.
 static func life_of(a: float, rules: Dictionary) -> float:
-	return maxf(lerpf(float(rules.get("max_age", MAX_AGE)), float(rules.get("min_age", MIN_AGE)), a), 1.0)
+	if a < 0.05:
+		return INF
+	return maxf(lerpf(float(rules.get("max_age", MAX_AGE)), float(rules.get("min_age", MIN_AGE)), (a - 0.1) / 0.9), 1.0)
 
 
 ## The aging speed (in its steps) whose lifespan is nearest to `life` s, at the default rules:
-## for designs and worlds saved with the old aging gene (INF: immortal then: the longest life).
+## for designs and worlds saved with the old aging gene (INF: immortal, 0).
 static func age_speed_for(life: float) -> float:
-	return snappedf(clampf((MAX_AGE - life) / (MAX_AGE - MIN_AGE), 0.0, 1.0), 0.1)
+	return snappedf(clampf(0.1 + 0.9 * (MAX_AGE - life) / (MAX_AGE - MIN_AGE), 0.1, 1.0), 0.1) if is_finite(life) else 0.0

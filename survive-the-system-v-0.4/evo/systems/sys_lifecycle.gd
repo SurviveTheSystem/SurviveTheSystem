@@ -11,7 +11,7 @@ extends EvoSystem
 ## light near its best (EvoWorld.light_ok, rule germ_window): checked once, when its
 ## stage_time is over; if it can't, it dies there ("seed: didn't germinate"). Into a dormant
 ## stage: as any jump (no room needed).
-## Aging: at the end of its lifespan (gene age_speed: rule max_age .. min_age) it dies.
+## Aging: at the end of its lifespan (gene age_speed: 0 never, else rule max_age .. min_age) it dies.
 
 var _aging := EvoRegistry.index_of("age_speed")
 var _stime := EvoRegistry.index_of("stage_time")
@@ -38,8 +38,9 @@ func tick(w: EvoWorld, dt: float) -> void:
 	var stage := p.stage
 	var stage_t := p.stage_t
 	var biomass := p.biomass
-	var _life0 := float(w.rules.get("max_age", EvoRegistry.MAX_AGE))   # (EvoRegistry.life_of, written out)
-	var _life1 := float(w.rules.get("min_age", EvoRegistry.MIN_AGE))
+	var lives := PackedFloat64Array()             # lifespan per aging speed 0, 0.1 .. 1
+	for k in 11:
+		lives.append(EvoRegistry.life_of(k * 0.1, w.rules))
 	var gc := float(w.rules.grow_cost)
 	var cap := float(w.rules.energy_cap)
 	var lme := w.light.lme
@@ -52,7 +53,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 		var o := i * G
 		age[i] += step
 		stage_t[i] += step
-		if age[i] >= maxf(lerpf(_life0, _life1, gen[o + _aging]), 1.0) and i != w.immortal:   # worn out
+		if age[i] >= lives[roundi(gen[o + _aging] * 10.0)] and i != w.immortal:   # worn out
 			w.kill(i, "old age")
 			continue
 		if stage[i] < p.nstages[i] - 1 and stage_t[i] >= gen[o + _stime]:

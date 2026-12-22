@@ -310,7 +310,7 @@ var rules := {
 	"leaf_mass_exp": 0.5,     # thin shade leaves weigh less: a plant crown's mass = H x W² x min(best light, 1)^this (0: all alike; EvoLight.leaf_density)
 	"seed_reach": 5.0,        # offspring land up to this / their size (mass^1/3) beyond the parent's crown (from its centre: random 0 .. crown radius + that): heavy seeds fall close
 	"growth_upkeep": 0.3,     # a plant's growth capacity costs this x its growth gene per m² of leaf per second, always, x its best light (fast growth: costly in shade)
-	"max_age": 2000.0,        # the lifespan (s) at aging speed 0 (gene age_speed) ...
+	"max_age": 2000.0,        # the lifespan (s) at aging speed 0.1 (gene age_speed; 0: immortal) ...
 	"min_age": 200.0,         # ... and at aging speed 1 (between: a straight line)
 	"aging_max_saving": 0.5,  # a plant's upkeep x (1 - this x its aging speed): 0 pays 100 %, 1 pays 1 - this (0.5: half)
 	"germ_window": 1.5,       # a plant sprouts (born, or out of a seed) only where the light is between its best light (light_opt) / this and x this

@@ -534,7 +534,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			last_s = t
 			next_sample += sample
 		t += dt
-	var span := max_age                           # (its lifespan, even if it died early: starved)
+	var span := max_age if is_finite(max_age) else t_max   # (its lifespan, even if it died early: starved; immortal: the run)
 	if end == "":
 		end = "lives on (end of the run)"
 	if soil_short and adult_at < 0.0:

@@ -35,7 +35,7 @@ const GROUP_INFO := {
 	"senses": "How far it sees, and how well it smells food from afar. A bigger range costs more computing (more neighbours to look at).",
 	"lifecycle": "This life stage: how fast its stores fill (the next stage's matter, from roots or food, and its seeds), whether it makes seeds, and when it moves on (at least its min time here; then once it can pay the next body and keep that share of its store). Its children are born with the first stage's body. How many per litter, how much they vary, and when it dies of old age.",
 	"reproduction": "What it puts in each offspring, how many, and how much its children vary. They land up to its crown's radius + seed_reach / mass^(1/3) m from its centre (rule).",
-	"aging": "How fast it ages, one value for all its life stages. Its lifespan goes from the rule max_age (0) to min_age (1). A plant that ages faster pays less upkeep: 100 % at 0, down to 1 - aging_max_saving at 1 (half, by default).",
+	"aging": "How fast it ages, one value for all its life stages. 0: immortal, it never dies of old age. From 0.1 to 1 its lifespan goes from the rule max_age to min_age. A plant that ages faster pays less upkeep: 100 % at 0, down to 1 - aging_max_saving at 1 (half, by default).",
 	"behaviour": "The brain of an animal: each action scores from what it senses; the best one wins. Plants don't use it.",
 }
 ## Gene groups shown together on one tab (the tab: the first group's).
@@ -699,6 +699,11 @@ func _gene_row(box: Control, k: int, text := "") -> void:
 		l.tooltip_text += "\nHow much the seeds made in this stage vary: each gene's chance to change, for the whole genome (every life stage; rule linked_mutation). Only shown in stages that make seeds"
 
 
+func _long_life(span: float) -> String:
+	var life := EvoRegistry.life_of(EvoCosts.gene(genome, "age_speed"), rules)
+	return "Its first %.0f s (%s)" % [minf(span, _life_run()), "it can live %.0f s" % life if is_finite(life) else "immortal: no old age"]
+
+
 ## How long its life is worked out (s): to its death of old age, 3000 at most.
 func _life_run() -> float:
 	return minf(EvoRegistry.life_of(EvoCosts.gene(genome, "age_speed"), rules) + 1.0, 3000.0)
@@ -751,8 +756,9 @@ func _sync_one(k: int) -> void:
 	(w["reset"] as Button).disabled = not changed
 	_setting = false
 	if w.has("note"):
-		(w["note"] as Label).text = "Lives up to %d s  ·  upkeep %d %%" % [
-				roundi(EvoRegistry.life_of(v, rules)), roundi(100.0 * EvoCosts.age_cost(genome, rules))]
+		var life := EvoRegistry.life_of(v, rules)
+		(w["note"] as Label).text = "%s  ·  upkeep %d %%" % [
+				"Lives up to %d s" % roundi(life) if is_finite(life) else "Immortal: never dies of old age", roundi(100.0 * EvoCosts.age_cost(genome, rules))]
 	# the mutation rate: only where it works, in a stage that makes seeds
 	var mu := EvoRegistry.index_of("mutation")
 	if _widgets.has(mu) and (k == mu or EvoRegistry.GENES[k]["id"] in ["seeds", "dormant"]):
@@ -1535,7 +1541,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 	var b: Dictionary = lf["budget"]
 	var first: float = lf["first_breed"]
 	_glance_box.add_child(_head_text(("Its life: %.0f s, then old age" % span) if lf["dies_old"]
-			else "Its first %.0f s (it can live %.0f s)" % [span, EvoRegistry.life_of(EvoCosts.gene(genome, "age_speed"), rules)]))
+			else _long_life(span)))
 	var tl := TimelineBar.new()
 	tl.span = span
 	tl.t_half = lf["t_half"]
