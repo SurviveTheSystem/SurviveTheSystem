@@ -28,7 +28,7 @@ const RULE_INFO := {
 	"grow_rate": "Growth per second, x growth gene x mass",
 	"uptake_rate": "Most elements its roots take from the soil per second: this x its roots gene x its size² (size: mass^(1/3))",
 	"grow_cost": "Energy per unit of mass built",
-	"child_energy": "Energy the parent gives each offspring per unit of its mass (the parent pays it all). What the young can't hold (energy_cap) is kept as its seed reserve, used only when it runs short: a bigger value lets seedlings survive longer in shade or darkness. 6: none kept (under the cap)",
+	"child_energy": "Energy the parent gives each offspring per unit of its mass (the parent pays it all). What the young can't hold (energy_cap) is kept as its seed reserve, used only when it runs short: a bigger value lets seedlings survive longer in shade or darkness. 0 (default): off, children start with no energy and cost only their body (grow_cost): plants live on light from the start, but ANIMALS STARVE AT BIRTH: set 6 for a world with animals. 6: none kept (under the cap)",
 	"decay_rate": "Part of a corpse returned to the soil per second",
 	"max_speed": "Speed at mobility 1",
 	"fly_height": "Cruising height at flight 1",

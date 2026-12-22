@@ -281,7 +281,7 @@ var rules := {
 	"grow_rate": 1.0,         # growth per second, x growth gene x mass
 	"uptake_rate": 0.5,       # max element uptake per second per unit of leaf
 	"grow_cost": 2.0,         # energy per unit of mass built
-	"child_energy": 6.0,      # energy given to offspring per unit of their mass (above its energy_cap: its seed reserve)
+	"child_energy": 0.0,      # energy given to offspring per unit of their mass (above its energy_cap: its seed reserve). 0: off, a child starts with none (plants live on light at once; animals starve at birth: they need some, 6)
 	"decay_rate": 0.05,       # part of a corpse returned to the soil per second
 	"max_speed": 8.0,
 	"fly_height": 12.0,
