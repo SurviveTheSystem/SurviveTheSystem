@@ -24,7 +24,7 @@ const PARAMS := [
 	["light_opt", "Best light", 0.05, 3.0, true, "gene", "Its leaves' capacity (gene light_opt)"],
 	["photo", "Photosynthesis", 0.0, 1.0, false, "gene", "Gene photo"],
 	["growth", "Growth", 0.01, 1.0, true, "gene", "Gene growth (growth_upkeep is paid on it)"],
-	["aging", "Aging", 0.001, 1.0, true, "gene", "Gene aging: higher = shorter life (life_upkeep is paid on its lifespan)"],
+	["age_speed", "Aging speed", 0.0, 1.0, false, "gene", "Gene age_speed (steps of 0.1): higher = shorter life, cheaper upkeep (rule aging_max_saving)"],
 	["sky", "Sky light", 0.0, 1.5, false, "light", "Light at the top of the canopy and above"],
 	["canopy", "Canopy top (m)", 0.0, 50.0, false, "light", "Height of the canopy around it (0: none, it is in the open)"],
 	["below", "Light below", 0.0, 1.0, false, "light", "Light 4 m or more under the canopy top"],
@@ -34,18 +34,16 @@ const PARAMS := [
 	["photo_cost", "photo_cost", 0.0, 1.0, false, "rule", ""],
 	["leaf_mass_exp", "leaf_mass_exp", 0.0, 1.0, false, "rule", ""],
 	["growth_upkeep", "growth_upkeep", 0.0, 1.0, false, "rule", ""],
-	["life_upkeep", "life_upkeep", 0.0, 1.0, false, "rule", ""],
-	["life_half", "life_half", 100.0, 20000.0, true, "rule", ""],
-	["aging_speed", "aging_speed", 0.005, 0.2, true, "rule", ""],
+	["aging_max_saving", "aging_max_saving", 0.0, 1.0, false, "rule", ""],
 	["upkeep_base", "upkeep_base", 0.0, 1.0, false, "rule", ""],
 	["branch_support", "branch_support", 0.0, 1.0, false, "rule", ""],
 	["branch_height_exp", "branch_height_exp", 0.0, 3.0, false, "rule", ""],
 	["crown_height_cost", "crown_height_cost", 0.0, 1.0, false, "rule", ""],
 ]
 const GENE_START := {"width": 5.0, "max_size": 4.0, "light_opt": 0.8, "photo": 1.0,
-		"growth": 0.1, "aging": 0.02}
+		"growth": 0.1, "age_speed": 0.6}
 const LIGHT_START := {"sky": 1.0, "canopy": 0.0, "below": 0.2}
-const GENE_KEYS := ["width", "max_size", "light_opt", "photo", "growth", "aging"]
+const GENE_KEYS := ["width", "max_size", "light_opt", "photo", "growth", "age_speed"]
 
 var world: EvoWorld                            # its rules: the starting point ("World rules")
 var v := {}                                    # every slider's value
@@ -410,8 +408,8 @@ func show_info(i: int, j: int, prefix: String) -> void:
 			spec_of(x_key)[1], fmt(over[x_key]), spec_of(y_key)[1], fmt(over[y_key]),
 			fmt(vals.width), fmt(vals.max_size), fmt(d.light), fmt(d.mass)]) \
 			+ "Net %s /s  (per kg %s, per m³ %s)\n" % [fmt(d.net), fmt(d.net / maxf(d.mass, 1e-9)), fmt(d.net / maxf(d.leaf_m3, 1e-9))] \
-			+ "In %s  |  out: leaves %s, light damage %s, life upkeep %s, growth upkeep %s, body %s, shape (branches, height) %s" % [
-			fmt(d.light_in), fmt(d.leaves), fmt(d.damage), fmt(d.life_upkeep), fmt(d.growth_upkeep), fmt(d.body), fmt(d.side)]
+			+ "In %s  |  out: leaves %s, light damage %s, growth upkeep %s, body %s, shape (branches, height) %s" % [
+			fmt(d.light_in), fmt(d.leaves), fmt(d.damage), fmt(d.growth_upkeep), fmt(d.body), fmt(d.side)]
 
 
 static func fmt(x: float) -> String:

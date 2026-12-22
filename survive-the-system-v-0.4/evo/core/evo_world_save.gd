@@ -62,6 +62,36 @@ static func save(w: EvoWorld, save_name: String) -> String:
 	return ProjectSettings.globalize_path(path_of(save_name))
 
 
+## A save from before the aging speed (its rules have aging_speed: lifespan 1 / (aging x it)):
+## every genome's aging gene becomes age_speed, the nearest lifespan. (The graphs' past keeps
+## the old values.)
+static func _update(d: Dictionary) -> void:
+	var r: Dictionary = d["config"].get("rules", {})
+	if not r.has("aging_speed"):
+		return
+	var speed := float(r["aging_speed"])
+	var G := EvoRegistry.gene_count()
+	var k := EvoRegistry.index_of("age_speed")
+	var fix := func(g: PackedFloat32Array, whole: bool) -> PackedFloat32Array:
+		for x in range(k, g.size(), G):
+			var a := g[x] * speed
+			g[x] = EvoRegistry.age_speed_for(1.0 / a if a > 0.0 else INF)
+		return EvoGenome.share_whole(g, EvoGenome.stage_count(g) - 1) if whole else g
+	var pd: Dictionary = d["pop"]
+	pd["genome"] = fix.call(pd["genome"], false)
+	if pd.has("life") and pd.has("nstages"):
+		var life: PackedFloat32Array = fix.call(pd["life"], false)
+		var L := G * EvoRegistry.MAX_STAGES
+		for i in mini(int(pd["count"]), life.size() / L):   # (one value per plant: its last stage's)
+			var v := life[i * L + (maxi(int(pd["nstages"][i]), 1) - 1) * G + k]
+			for s in EvoRegistry.MAX_STAGES:
+				life[i * L + s * G + k] = v
+			pd["genome"][i * G + k] = v
+		pd["life"] = life
+	for ln in d["strategies"]:
+		d["strategies"][ln]["genome"] = fix.call(d["strategies"][ln]["genome"], true)
+
+
 ## Loads a save into world w (it becomes that world). Returns "" or what went wrong.
 static func load_into(w: EvoWorld, save_name: String) -> String:
 	var f := FileAccess.open(path_of(save_name), FileAccess.READ)
@@ -74,6 +104,7 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 	var pd: Dictionary = d["pop"]
 	if int(pd["genome"].size()) != int(pd["capacity"]) * EvoRegistry.gene_count():
 		return "saved with another set of genes: can't load it"
+	_update(d)
 	if w.engine != null:
 		w.use_gpu(false)
 	w.controlled = -1

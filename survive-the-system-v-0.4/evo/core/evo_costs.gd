@@ -34,12 +34,10 @@ static func is_plant(g: PackedFloat32Array) -> bool:
 	return gene(g, "mobility") <= 0.05 and gene(g, "flight") <= 0.05
 
 
-## The share of rule life_upkeep its long life costs: lifespan / (lifespan + rule life_half),
-## lifespan = 1 / (aging x aging_speed). Short lives: about lifespan / life_half; long ones
-## level off; immortal (aging 0): 1, all of life_upkeep.
-static func life_share(r: float, speed: float, half: float) -> float:
-	var rs := r * speed
-	return 1.0 / (1.0 + half * rs) if half > 0.0 else 1.0   # (= T / (T + half), T = 1 / rs)
+## What a plant pays of its upkeep (all of it: leaves, growth capacity, shape, body, defence):
+## 1 - rule aging_max_saving x its aging speed. A short life is cheap to keep. Animals: 1.
+static func age_cost(g: PackedFloat32Array, rules: Dictionary) -> float:
+	return 1.0 - clampf(float(rules.get("aging_max_saving", 0.5)), 0.0, 1.0) * gene(g, "age_speed") if is_plant(g) else 1.0
 
 
 static func leaf_exp(rules: Dictionary) -> float:
@@ -119,22 +117,22 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 	var bite := gene(g, "bite") * float(rules.bite_rate) * maxf(s, 0.2) * eating   # mass / s
 	var food_in := bite * food_value(g, food, rules) if bite > 0.0 else 0.0
 	var base := EvoLight.upkeep_mass(m, photo) * float(rules.upkeep_base)
-	# (growth and life upkeep: x its leaves' capacity, best light, like their upkeep)
+	# (growth upkeep: x its leaves' capacity, best light, like their upkeep)
 	# its shape: its crown's branches and height (shape_cost)
 	var side := shape_cost(bd, rules) * lo if is_plant(g) else 0.0   # (x best light: shade plants are thin, cheap to build)
 	var gup := float(rules.get("growth_upkeep", 0.3)) * gene(g, "growth") * leaf * lc if is_plant(g) else 0.0
-	var life := life_share(gene(g, "aging"), float(rules.get("aging_speed", 0.05)), float(rules.get("life_half", 2000.0)))
-	var lup := float(rules.get("life_upkeep", 0.4)) * life * leaf * lc if is_plant(g) else 0.0
 	var defence := m * float(rules.defence_cost) * gene(g, "defence")
 	var motion := m * (float(rules.move_cost) * gene(g, "mobility") + float(rules.flight_cost)
 			* gene(g, "flight")) * (0.3 + moving)
+	var ac := age_cost(g, rules)                  # its aging speed: a cheaper upkeep
+	leaf_cost *= ac; base *= ac; side *= ac; gup *= ac; defence *= ac; motion *= ac
 	if gene(g, "dormant") > 0.5:                  # a seed (dormant stage): no leaves, no costs
 		photo_in = 0.0; food_in = 0.0; leaf_cost = 0.0; base = 0.0; side = 0.0; gup = 0.0
-		lup = 0.0; defence = 0.0; motion = 0.0; bite = 0.0
+		defence = 0.0; motion = 0.0; bite = 0.0
 	return {"light_in": photo_in, "food_in": food_in, "leaves": leaf_cost, "body": base,
-			"side": side, "growth_upkeep": gup, "life_upkeep": lup, "damage": burn, "defence": defence, "motion": motion, "bite_mass": bite,
-			"in": photo_in + food_in, "out": leaf_cost + base + side + gup + lup + burn + defence + motion,
-			"net": photo_in + food_in - leaf_cost - base - side - gup - lup - burn - defence - motion}
+			"side": side, "growth_upkeep": gup, "age_cost": ac, "damage": burn, "defence": defence, "motion": motion, "bite_mass": bite,
+			"in": photo_in + food_in, "out": leaf_cost + base + side + gup + burn + defence + motion,
+			"net": photo_in + food_in - leaf_cost - base - side - gup - burn - defence - motion}
 
 
 static func _so_far(b: Dictionary, t: float, births: int) -> Dictionary:
@@ -335,7 +333,6 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var child := masses[0]                        # (a child: born with its first stage's body)
 	var food: PackedFloat32Array = env.get("food", PackedFloat32Array())
 	var fcomp := EvoGenome.composition(food) if not food.is_empty() else PackedFloat32Array()
-	var speed := float(rules.get("aging_speed", 0.05))
 	var grow_cost := maxf(float(rules.grow_cost), 1e-6)
 	var cap_r := float(rules.energy_cap)
 	var soil := PackedFloat32Array()              # what its roots can still take
@@ -359,14 +356,13 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var es := PackedFloat32Array()
 	var bs := PackedFloat32Array()
 	var jumps := PackedFloat32Array()             # when it reached each stage after the first
-	var lifespan := t_max                          # (its aging gene may change with its stage)
-	for k in n:
-		lifespan = minf(lifespan, maxf(EvoRegistry.life_of(gene(stages[k], "aging"), speed), 0.0))
+	var max_age := EvoRegistry.life_of(gene(stages[0], "age_speed"), rules)   # (one gene for all its stages)
+	var lifespan := minf(t_max, max_age)
 	var sample := maxf(minf(lifespan, t_max) / 200.0, dt)
 	var next_sample := 0.0
 	# its budget over its life (energy), its milestones, what held its stores back (seconds)
 	var b := {"gained": 0.0, "upkeep": 0.0, "up_leaves": 0.0, "up_body": 0.0, "up_growth": 0.0,
-			"up_life": 0.0, "up_shape": 0.0, "up_other": 0.0, "growth": 0.0, "seeds": 0.0, "lost": 0.0,
+			"up_shape": 0.0, "up_other": 0.0, "growth": 0.0, "seeds": 0.0, "lost": 0.0,
 			"lim_gene": 0.0, "lim_soil": 0.0, "lim_energy": 0.0}
 	var by := []                                  # its budget so far when it left each stage (and at the end)
 	var t_half := -1.0
@@ -380,11 +376,11 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var s_acc := 0.0
 	var max_debt := 0.0                           # (in_debt: the most it owed at once)
 	var last_s := 0.0
-	var wear := 0.0
+	var wear := 0.0                               # (its age / its lifespan)
 	end = ""
 	while t < t_max:
 		var gs: PackedFloat32Array = stages[stage]
-		wear += dt * gene(gs, "aging") * speed
+		wear += dt / max_age
 		if wear >= 1.0:
 			end = "dies of old age at %.0f s" % t
 			break
@@ -400,7 +396,6 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 		b.up_leaves += (d["leaves"] + d["damage"]) * dt   # (light damage: a leaf cost)
 		b.up_body += d["body"] * dt
 		b.up_growth += d["growth_upkeep"] * dt
-		b.up_life += d["life_upkeep"] * dt
 		b.up_shape += d["side"] * dt
 		b.up_other += (d["defence"] + d["motion"]) * dt
 		var plant := is_plant(gs)
@@ -539,12 +534,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			last_s = t
 			next_sample += sample
 		t += dt
-	# Its lifespan: each stage wears it at its own rate; if it died early (starved), what it had
-	# left at the wear of the stage it died in
-	var span := t
-	if not end.begins_with("dies of old age"):
-		var wr := gene(stages[stage], "aging") * speed
-		span = t + maxf(1.0 - wear, 0.0) / wr if wr > 0.0 else t_max
+	var span := max_age                           # (its lifespan, even if it died early: starved)
 	if end == "":
 		end = "lives on (end of the run)"
 	if soil_short and adult_at < 0.0:

@@ -27,7 +27,7 @@ var _scav := EvoRegistry.index_of("scavenge")
 var _diet := EvoRegistry.index_of("diet_0")
 var _maxs := EvoRegistry.index_of("max_size")
 var _wid := EvoRegistry.index_of("width")
-var _aging := EvoRegistry.index_of("aging")
+var _aging := EvoRegistry.index_of("age_speed")
 var _commit := EvoRegistry.index_of("commitment")
 # Index of each input in EvoBrainDefs.INPUTS (a new input: one line here, one in sense())
 var _i_hunger := EvoBrainDefs.input_index("hunger")
@@ -268,7 +268,7 @@ func sense(w: EvoWorld, i: int) -> void:
 	_inputs[b + _i_kin_near] = clampf(kin / 5.0, 0.0, 1.0)
 	_inputs[b + _i_crowd] = clampf(crowd / 12.0, 0.0, 1.0)
 	_inputs[b + _i_light] = w.soil.light
-	_inputs[b + _i_age] = clampf(_age[i] * _gen[o + _aging] * float(w.rules.get("aging_speed", 0.05)), 0.0, 1.0)   # its wear
+	_inputs[b + _i_age] = clampf(_age[i] / EvoRegistry.life_of(_gen[o + _aging], w.rules), 0.0, 1.0)   # its wear
 
 
 ## How much of agent j's body this agent digests (diet x j's element fractions), 0..1.

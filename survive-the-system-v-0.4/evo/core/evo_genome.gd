@@ -50,7 +50,18 @@ static func set_stage(g: PackedFloat32Array, s: int, st: PackedFloat32Array) -> 
 	var out := g.duplicate()
 	for k in G:
 		out[s * G + k] = st[k]
-	return out
+	return share_whole(out, s)
+
+
+## The genes that hold for the whole plant ("whole": aging speed) set in every stage to their
+## value in stage s.
+static func share_whole(g: PackedFloat32Array, s: int) -> PackedFloat32Array:
+	var G := EvoRegistry.gene_count()
+	for k in EvoRegistry.GENES.size():
+		if EvoRegistry.GENES[k].get("whole", false):
+			for t in stage_count(g):
+				g[t * G + k] = g[s * G + k]
+	return g
 
 
 ## Genome g as saved in a design file: {gene id: value} for a 1-stage genome (the old
@@ -73,16 +84,25 @@ static func make(overrides := {}) -> PackedFloat32Array:
 		var list: Array = overrides["life_stages"]
 		for s in mini(list.size(), EvoRegistry.MAX_STAGES):
 			all.append_array(make(list[s] if list[s] is Dictionary else {}))
-		return all
-	if overrides.has("lifespan"):                 # (designs from before the aging rate: aging on/off + lifespan s)
+		return share_whole(all, stage_count(all) - 1)   # (one aging speed: the last stage's)
+	if not overrides.has("age_speed") and (overrides.has("aging") or overrides.has("lifespan")):
+		# designs from before the aging speed: the nearest lifespan. The oldest: aging on / off +
+		# lifespan (s); then: aging, lifespan = 1 / (aging x 0.05), 0 immortal
 		overrides = overrides.duplicate()
-		var on := float(overrides.get("aging", 1.0)) > 0.5
-		overrides["aging"] = 1.0 / (maxf(float(overrides["lifespan"]), 1.0) * 0.05) if on else 0.0
+		var old := float(overrides.get("aging", 1.0))
+		var life := INF
+		if overrides.has("lifespan"):
+			life = float(overrides["lifespan"]) if old > 0.5 else INF
+		elif old > 0.0:
+			life = 1.0 / (old * 0.05)
+		overrides["age_speed"] = EvoRegistry.age_speed_for(life)
 	var g := PackedFloat32Array()
 	g.resize(EvoRegistry.gene_count())
 	for k in EvoRegistry.GENES.size():
 		var d: Dictionary = EvoRegistry.GENES[k]
 		g[k] = clampf(overrides.get(d["id"], d["default"]), d["min"], d["max"])
+		if d.has("step"):
+			g[k] = snappedf(g[k], d["step"])
 	if not overrides.has("width"):                # (designs from before the width gene: as wide as high)
 		var wd: Dictionary = EvoRegistry.GENES[EvoRegistry.index_of("width")]
 		g[EvoRegistry.index_of("width")] = clampf(g[EvoRegistry.index_of("max_size")], wd["min"], wd["max"])
@@ -98,9 +118,9 @@ static func make(overrides := {}) -> PackedFloat32Array:
 ## above MAX_STAGES nor below 1). The same on the GPU (k_repro).
 ## rng: the world's own random generator (each world is reproducible from its seed).
 ## locked: per gene, 1 = never mutates in this world (EvoWorld.locked; empty: none).
-## floor: the floor of the genes that have one (aging: rule immortal_below; < 0: the gene's own).
+## A "whole" gene (aging speed) always changes in every stage.
 static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, rate: float,
-		linked := 0.5, locked := PackedByteArray(), floor := -1.0, stage_mut := 0.0) -> PackedFloat32Array:
+		linked := 0.5, locked := PackedByteArray(), stage_mut := 0.0) -> PackedFloat32Array:
 	var n := stage_count(g)
 	var G := EvoRegistry.gene_count()
 	var out := g.duplicate()
@@ -114,11 +134,11 @@ static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, rate: floa
 			var z := rng.randfn(0.0, d["mut"])
 			var s0 := 0
 			var s1 := n
-			if n > 1 and rng.randf() >= linked:   # one stage only
+			if n > 1 and not d.get("whole", false) and rng.randf() >= linked:   # one stage only
 				s0 = rng.randi_range(0, n - 1)
 				s1 = s0 + 1
 			for s in range(s0, s1):
-				out[s * G + k] = _moved(d, out[s * G + k], z, rng, floor)
+				out[s * G + k] = _moved(d, out[s * G + k], z, rng)
 	if stage_mut > 0.0 and rng.randf() < stage_mut:
 		if rng.randf() < 0.5:
 			out = add_stage(out, rng.randi_range(0, n - 1))
@@ -128,18 +148,10 @@ static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, rate: floa
 
 
 ## Gene d's value v moved by z (a share of its range; a "log" gene: x exp(z)).
-static func _moved(d: Dictionary, v: float, z: float, rng: RandomNumberGenerator, floor: float) -> float:
+static func _moved(d: Dictionary, v: float, z: float, rng: RandomNumberGenerator) -> float:
 	var x := v + z * float(d["max"] - d["min"])
 	if d.get("log", false):
-		var fl: float = d.get("floor", 0.0)
-		if fl > 0.0 and floor > 0.0:
-			fl = floor
 		x = v * exp(z)
-		if fl > 0.0:
-			if v <= 0.0:                          # (from 0: always out, at the floor or just above)
-				x = fl * exp(absf(z))
-			elif x < fl:
-				x = 0.0                           # (below its floor: 0, e.g. aging: immortal)
 	x = clampf(x, d["min"], d["max"])
 	if d.get("int", false):
 		if d.get("log", false):                   # (by a factor: random rounding, 2.2 -> 3 one time in 5,
@@ -147,6 +159,8 @@ static func _moved(d: Dictionary, v: float, z: float, rng: RandomNumberGenerator
 			x = clampf(x, d["min"], d["max"])
 		else:
 			x = roundf(x)
+	elif d.has("step"):
+		x = snappedf(x, d["step"])
 	return x
 
 

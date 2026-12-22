@@ -22,7 +22,7 @@ const INPUTS := [
 	{"id": "kin_near", "label": "Family around"},
 	{"id": "crowd", "label": "Crowding"},
 	{"id": "light", "label": "Daylight"},
-	{"id": "age", "label": "Wear (age x aging rate; dies at 1)"},
+	{"id": "age", "label": "Wear (age / its lifespan; dies at 1)"},
 ]
 
 const CURVES := [

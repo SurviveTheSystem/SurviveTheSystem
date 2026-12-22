@@ -58,7 +58,7 @@ func setup(designs: Array, p_rules: Dictionary, env := {}) -> void:
 				first = k
 			var m := EvoCosts.adult_mass(gs, rules)
 			var bd := EvoCosts.body_at(gs, m, rules)
-			var life := EvoRegistry.life_of(EvoCosts.gene(gs, "aging"), float(rules.get("aging_speed", 0.05)))
+			var life := EvoRegistry.life_of(EvoCosts.gene(gs, "age_speed"), rules)
 			s.classes.append({"g": gs, "mass": m, "R": bd.z, "A": PI * bd.z * bd.z, "h": bd.w, "low": maxf(bd.w - top, 0.0),
 					"layer": EvoLight.layer_of(bd.w, lh), "life": life if life > 0.0 else 1e9, "n": 0.0})
 		s.lo = EvoCosts.gene(s.classes[0].g, "light_opt")

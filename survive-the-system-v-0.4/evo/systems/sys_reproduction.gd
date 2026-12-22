@@ -72,7 +72,7 @@ func tick(w: EvoWorld, _dt: float) -> void:
 			var at := pos[i] + Vector3(cos(a) * d, 0.0, sin(a) * d)
 			at.y = 0.0
 			w.queue_birth(EvoGenome.mutate(g, w.rng, gen[o + _mut] * mscale, linked, w.locked,
-					float(w.rules.get("immortal_below", 0.01)), float(w.rules.get("stage_mutation", 0.02)) * mscale),
+					float(w.rules.get("stage_mutation", 0.02)) * mscale),
 					w.wrap_pos(at), body,
 					energy_cost / litter, lineage[i], i)
 		# (its body stays: it paid its litter's energy as it filled)

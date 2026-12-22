@@ -123,11 +123,9 @@ func _gene_list(i: int) -> String:
 	var out := PackedStringArray()
 	for grp in order:
 		out.append("[%s]  %s" % [grp, ",  ".join(groups[grp])])
-	var aging := p.gene(i, "aging")
-	var sp := float(world.rules.get("aging_speed", 0.05))
 	var bd := world.body_of(i)
 	out.append("[follows]  lifespan %s,  stem %.2f m wide x %.2f m (now)" % [
-			"forever" if aging <= 0.0 else "%.0f s" % EvoRegistry.life_of(aging, sp), bd.x, bd.y])
+			"%.0f s" % EvoRegistry.life_of(p.gene(i, "age_speed"), world.rules), bd.x, bd.y])
 	return "\n".join(out)
 
 

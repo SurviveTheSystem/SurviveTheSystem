@@ -303,17 +303,16 @@ var rules := {
 	"exclusion": 0.0,         # 0 (default): crowns overlap; the same light layer shares, a lower one gets the shade of those above, seeds sprout under crowns. 1: overlapping crowns: the lower gets no light there; no seed sprouts in a crown
 	"crown_darkness": 1.5,    # how dark one crown is, whatever its size: light under n crowns = exp(-this x n) (1.5: 22%)
 	"light_falloff": 1.0,     # how fast photosynthesis falls in light stronger than a leaf's best light (EvoLight.response; higher: shade leaves do worse in sun)
-	"leaf_cost_exp": 0.5,     # leaf costs (photo_cost, growth_upkeep, life_upkeep) x best light^this; income x best light (below 1: shade plants stay small)
+	"leaf_cost_exp": 0.5,     # leaf costs (photo_cost, growth_upkeep) x best light^this; income x best light (below 1: shade plants stay small)
 	"size_step": 0.25,        # widths and heights in steps of this many m, at least one step (0: off)
 	"side_light": 1.0,        # its sides make energy too: working area = top area + this x side area (π width x height), in the light at its top (0: top only)
 	"light_layer": 2.0,       # height layers this thick (m): tops in the same layer share its light, lower ones get the shade of those above
 	"leaf_mass_exp": 0.5,     # thin shade leaves weigh less: a plant crown's mass = H x W² x min(best light, 1)^this (0: all alike; EvoLight.leaf_density)
 	"seed_reach": 5.0,        # offspring land up to this / their size (mass^1/3) beyond the parent's crown (from its centre: random 0 .. crown radius + that): heavy seeds fall close
 	"growth_upkeep": 0.3,     # a plant's growth capacity costs this x its growth gene per m² of leaf per second, always, x its best light (fast growth: costly in shade)
-	"life_upkeep": 0.4,       # a plant's long life costs this x lifespan / (lifespan + life_half) per m³ of leaf per second, always, x its best light (durable tissue; immortal: all of it)
-	"immortal_below": 0.01,   # aging gene: a mutation taking it below this makes the plant immortal (0); an immortal's mutation brings it back to this (0.01: 2000 s at aging_speed 0.05)
-	"life_half": 2000.0,      # the lifespan (s) that costs half of life_upkeep (short lives: cost about in proportion to lifespan; long ones level off)
-	"aging_speed": 0.05,      # wear per second = aging gene x this; worn out (1): dies. Lifespan 1 / (aging x this): aging 1 lives 20 s, 0.1 200 s, 0 forever
+	"max_age": 2000.0,        # the lifespan (s) at aging speed 0 (gene age_speed) ...
+	"min_age": 200.0,         # ... and at aging speed 1 (between: a straight line)
+	"aging_max_saving": 0.5,  # a plant's upkeep x (1 - this x its aging speed): 0 pays 100 %, 1 pays 1 - this (0.5: half)
 	"germ_window": 1.5,       # a plant sprouts (born, or out of a seed) only where the light is between its best light (light_opt) / this and x this
 	"mutation_scale": 1.0,    # x every agent's mutation gene (0 = no mutation)
 	"linked_mutation": 0.5,   # chance that a gene that mutates changes alike in every life stage; else in one stage only (EvoGenome.mutate)

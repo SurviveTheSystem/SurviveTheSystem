@@ -215,15 +215,14 @@ layout(push_constant, std430) uniform PC {
 #define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
 #define P_GMASS 54                               // (unused: was rule germ_mass)
 #define P_GUP 55                                 // rule growth_upkeep: x growth gene x leaf area, per s
-#define P_LUP 56                                 // rule life_upkeep: x lifespan / (lifespan + life_half) x leaf, per s
-#define P_LHALF 58                               // rule life_half: the lifespan that costs half of life_upkeep
+#define P_AGESAVE 56                             // rule aging_max_saving: a plant's upkeep x (1 - this x its aging speed)
+#define P_MINAGE 58                              // rule min_age: the lifespan at aging speed 1
 #define P_REACH 53                               // rule seed_reach: seeds land at most this / seed size beyond its crown
 #define P_BSUP 60                                // rule branch_support: a crown costs this x its width³ / top^P_BEXP per s
 #define P_HCOST 61                               // rule crown_height_cost: a crown costs this x its height² per s
 #define P_KEEP 62                                // rule seed_keep: an adult plant keeps this share of its energy store; the rest goes into seeds
 #define P_SMUT 52                                // rule stage_mutation: chance per child that it gains or loses a life stage
-#define P_IMMB 59                                // rule immortal_below: the floor of the genes that have one (aging)
-#define P_AGESP 57                               // rule aging_speed: wear per s = aging gene x this; dies at 1
+#define P_MAXAGE 57                              // rule max_age: the lifespan at aging speed 0
 #define P_LME 37                                 // rule leaf_mass_exp: crown mass x min(best light, 1)^this (EvoLight.leaf_density)
 #define P_CTRL 50                                // 50, 51: the controlled agent's wanted direction (x, z)
 #define P_GATHER 48                              // K_GATHER: chance that a living plant is taken
@@ -504,8 +503,8 @@ int light_slot(vec3 p, float h) {
 }
 // A body (EvoLight.body): one cylinder, height H from the ground, width W. At size s:
 // (0, 0, radius, height)
-// Share of life_upkeep its long life costs (EvoCosts.life_share): lifespan / (lifespan + life_half)
-float life_share(float r) { return P[P_LHALF] > 0.0 ? 1.0 / (1.0 + P[P_LHALF] * r * P[P_AGESP]) : 1.0; }
+// Lifespan at aging speed a (EvoRegistry.life_of)
+float life_of(float a) { return max(mix(P[P_MAXAGE], P[P_MINAGE], a), 1.0); }
 // Mass per unit of crown volume (EvoLight.leaf_density): thin shade leaves weigh less
 float leaf_density(float lo, float photo) {
 	return P[P_LME] > 0.0 ? 1.0 - min(photo * 2.0, 1.0) * (1.0 - pow(clamp(lo, 1e-4, 1.0), P[P_LME])) : 1.0;
@@ -1017,7 +1016,7 @@ void sense(int i) {
 	AF[b + IN_KIN_NEAR] = clamp(float(kin) / 5.0, 0.0, 1.0);
 	AF[b + IN_CROWD] = clamp(float(crowd) / 12.0, 0.0, 1.0);
 	AF[b + IN_LIGHT] = P[P_SKY];
-	AF[b + IN_AGE] = clamp(af(i, F_AGE) * GEN[o + G_AGING] * P[P_AGESP], 0.0, 1.0);   // its wear
+	AF[b + IN_AGE] = clamp(af(i, F_AGE) / life_of(GEN[o + G_AGING]), 0.0, 1.0);   // its wear
 }
 void choose(int i) {
 	int o = i * G;
@@ -1298,13 +1297,14 @@ void k_metab_request(int i) {
 		float Lt = P[P_SKY] * af(i, F_LIGHT);
 		float pr = response(Lt, lo) * af(i, F_SHARE);
 		float lc = pow(max(lo, 1e-3), P[P_LCEXP]);           // its leaves cost x best light^leaf_cost_exp
-		float side = (P[P_GUP] * GEN[o + G_GROWTH]          // its growth capacity (rule growth_upkeep)
-					+ P[P_LUP] * life_share(GEN[o + G_AGING])) * leaf   // its life's length (rule life_upkeep)
+		float side = P[P_GUP] * GEN[o + G_GROWTH] * leaf    // its growth capacity (rule growth_upkeep)
 				* lc                                         // x best light^leaf_cost_exp
 				+ (P[P_BSUP] * 8.0 * bd.z * bd.z * bd.z / pow(max(bd.w, 0.01), P[P_BEXP]) + P[P_HCOST] * hc * hc) * lo;  // its shape (EvoCosts.shape_cost), x best light
-		e += photo * (work * lo * pr * P[P_PHOTO_RATE] - leaf * lc * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step - side * step
-				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
-					+ P[P_MOVE_C] * 0.3 * GEN[o + G_MOB] + P[P_FLY_C] * 0.3 * GEN[o + G_FLY]) * step;
+		// (all its upkeep x its aging speed's saving: EvoCosts.age_cost)
+		e += photo * work * lo * pr * P[P_PHOTO_RATE] * step - (1.0 - P[P_AGESAVE] * GEN[o + G_AGING])
+				* (photo * leaf * lc * P[P_PHOTO_C] + um * P[P_UPKEEP] + side
+				+ mass * (P[P_DEF_C] * GEN[o + G_DEF]
+					+ P[P_MOVE_C] * 0.3 * GEN[o + G_MOB] + P[P_FLY_C] * 0.3 * GEN[o + G_FLY])) * step;
 	} else {
 		float moving = clamp(length(vec_of(i, F_VEL)) / max(P[P_MAX_SPEED], 0.01), 0.0, 1.0);
 		float pr = 0.0;
@@ -1443,7 +1443,7 @@ void k_life(int i) {
 	saf(i, F_AGE, age);
 	float st = af(i, F_STAGET);
 	if (st >= 0.0) { st += step; saf(i, F_STAGET, st); }   // (below 0: sprouted in the last step, k_jump_check)
-	if (age * GEN[o + G_AGING] * P[P_AGESP] >= 1.0 && i != PI[PI_IMMORTAL]) { kill(i, D_OLD); return; }   // worn out
+	if (age >= life_of(GEN[o + G_AGING]) && i != PI[PI_IMMORTAL]) { kill(i, D_OLD); return; }   // worn out
 	// Its next life stage (sys_lifecycle): after stage_time in this one; a bigger body once its
 	// building store holds the extra matter and it can pay it (grow_cost per unit) and keep
 	// stage_reserve x the next body's store; a plant only if the new body has room.
@@ -1626,7 +1626,7 @@ void k_repro(int i) {
 			if ((flags & 2) == 0 || rnd() > rate) continue;
 			float z = rndn() * GINFO[gb + 2];
 			int t0 = 0, t1 = n;
-			if (n > 1 && rnd() >= P[P_LINKM]) {   // one stage only
+			if (n > 1 && (flags & 16) == 0 && rnd() >= P[P_LINKM]) {   // one stage only
 				t0 = min(int(rnd() * float(n)), n - 1);
 				t1 = t0 + 1;
 			}
@@ -1634,17 +1634,10 @@ void k_repro(int i) {
 				float v = QGEN[qg + t * G + k];
 				float lo = GINFO[gb];
 				float hi = GINFO[gb + 1];
-				if ((flags & 8) != 0) {
-					lo = P[P_IMMB];                      // by a factor; below its floor (lo): 0
-					if (v <= 0.0) v = lo * exp(abs(z));   // (from 0: always out, at the floor or just above)
-					else {
-						v = v * exp(z);
-						v = v < lo ? 0.0 : min(v, hi);
-					}
-				}
-				else if ((flags & 4) != 0) v = clamp(v * exp(z), lo, hi);   // by a factor
+				if ((flags & 4) != 0) v = clamp(v * exp(z), lo, hi);   // by a factor
 				else v = clamp(v + z * (hi - lo), lo, hi);
 				if ((flags & 1) != 0) v = (flags & 4) != 0 ? clamp(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), lo, hi) : round(v);   // (by a factor: random rounding, EvoGenome._moved)
+				if ((flags & 8) != 0) v = round(v * 10.0) * 0.1;   // (in steps of 0.1: aging speed)
 				QGEN[qg + t * G + k] = v;
 			}
 		}

@@ -94,9 +94,8 @@ static func one_life(g: PackedFloat32Array, rules: Dictionary, light: float, soi
 	var seen := maxf(float(lf.lived) - T, 1.0)
 	var L := seen
 	if String(lf.end).begins_with("lives on"):    # (longer than what was run: its last stage's lifespan)
-		var last := EvoGenome.stage(g, EvoGenome.stage_count(g) - 1)
-		var span := EvoRegistry.life_of(EvoCosts.gene(last, "aging"), float(rules.get("aging_speed", 0.05)))
-		L = maxf(span - T, seen) if span > 0.0 else INF
+		var span := EvoRegistry.life_of(EvoCosts.gene(g, "age_speed"), rules)
+		L = maxf(span - T, seen)
 	return {"T": T, "B": float(lf.offspring) / seen, "L": L, "end": lf.end}
 
 

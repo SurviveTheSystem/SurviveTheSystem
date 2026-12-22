@@ -11,7 +11,9 @@ class_name EvoRegistry
 ##   default   value of a new design
 ##   mut       mutation size, as a fraction of (max - min)
 ##   int       true = whole numbers (stages, litter, choices...)
-##   mutable   false = never mutates (a design choice, e.g. aging on / off)
+##   mutable   false = never mutates (a design choice)
+##   step      its values go in steps of this (the GPU knows 0.1 only)
+##   whole     true = one value for the whole plant: the same in every life stage
 ##   log       true = mutates by a factor (x e^N(0, mut)) instead of by a step
 ##   label     shown in the UI
 ##   choices   (optional) labels of an int gene's values: shown as a drop-down
@@ -24,6 +26,10 @@ const ELEMENT_COLORS := [Color(0.3, 0.85, 0.35), Color(0.9, 0.35, 0.3), Color(0.
 ## Most life stages a genome can have (EvoGenome: a genome = 1..MAX_STAGES stages of
 ## gene_count() genes each, one after the other).
 const MAX_STAGES := 5
+
+## Defaults of the rules max_age and min_age (s): the lifespans at aging speed 0 and 1.
+const MAX_AGE := 2000.0
+const MIN_AGE := 200.0
 
 const GROUPS := ["body", "composition", "metabolism", "senses", "lifecycle", "reproduction",
 		"aging", "behaviour"]
@@ -79,11 +85,10 @@ const BASE_GENES := [
 	{"id": "litter", "group": "reproduction", "min": 1, "max": 1000, "default": 2, "mut": 0.1, "int": true, "log": true, "label": "Offspring per birth"},
 	{"id": "mutation", "group": "reproduction", "min": 0.0, "max": 0.3, "default": 0.05, "mut": 0.02, "label": "Mutation rate"},
 	# AGING
-	# aging: how fast it wears out (0 .. 1; 0: never, immortal). Wear = age x this x rule
-	# aging_speed; at 1 it dies: lifespan = 1 / (this x aging_speed) (life_of). Mutates by a
-	# factor (as a log gene); below `floor` it becomes 0 (immortal), and from 0 a mutation
-	# starts again from `floor` (EvoGenome.mutate)
-	{"id": "aging", "group": "aging", "min": 0.0, "max": 1.0, "default": 0.17, "mut": 0.05, "log": true, "floor": 0.001, "label": "Aging rate (0 = never dies of age)"},
+	# age_speed: how fast it ages. Its lifespan goes in a straight line from rule max_age (0)
+	# to rule min_age (1) (life_of), and a plant's upkeep from 100 % (0) to 1 - rule
+	# aging_max_saving (1) (EvoCosts.age_cost). In steps of 0.1, one value for all life stages
+	{"id": "age_speed", "group": "aging", "min": 0.0, "max": 1.0, "default": 0.5, "mut": 0.1, "step": 0.1, "whole": true, "label": "Aging speed (all stages)"},
 	# BEHAVIOUR (the action genes are added after these, from EvoBrainDefs)
 	{"id": "commitment", "group": "behaviour", "min": 1.0, "max": 2.0, "default": 1.25, "mut": 0.04, "label": "Commitment (keeps doing what it does)"},
 	{"id": "think_every", "group": "behaviour", "min": 2, "max": 30, "default": 6, "mut": 0.05, "int": true, "label": "Thinks every N steps (cheaper when slow)"},
@@ -153,6 +158,13 @@ static func consideration_index(a: int, c: int) -> int:
 	return index_of("act_%s_%d_in" % [EvoBrainDefs.ACTIONS[a]["id"], c])
 
 
-## Lifespan (s) of aging rate r: 1 / (r x speed, the rule aging_speed); r 0: INF (immortal).
-static func life_of(r: float, speed: float) -> float:
-	return 1.0 / (r * speed) if r > 0.0 and speed > 0.0 else INF
+## Lifespan (s) at aging speed a (gene age_speed): from rule max_age (0) to min_age (1), in a
+## straight line; at least 1 s. Its wear = age / this; at 1 it dies.
+static func life_of(a: float, rules: Dictionary) -> float:
+	return maxf(lerpf(float(rules.get("max_age", MAX_AGE)), float(rules.get("min_age", MIN_AGE)), a), 1.0)
+
+
+## The aging speed (in its steps) whose lifespan is nearest to `life` s, at the default rules:
+## for designs and worlds saved with the old aging gene (INF: immortal then: the longest life).
+static func age_speed_for(life: float) -> float:
+	return snappedf(clampf((MAX_AGE - life) / (MAX_AGE - MIN_AGE), 0.0, 1.0), 0.1)

@@ -21,7 +21,7 @@ var _sres := EvoRegistry.index_of("stage_reserve")
 var _growth := EvoRegistry.index_of("growth")
 var _comp := EvoRegistry.index_of("comp_0")      # comp_0 .. comp_N-1 follow each other
 var _litter := EvoRegistry.index_of("litter")
-var _aging := EvoRegistry.index_of("aging")
+var _aging := EvoRegistry.index_of("age_speed")
 
 
 func _init() -> void:
@@ -56,12 +56,10 @@ var _sun := 0.0                                  # sky light (day / night), 0..1
 var _rate := 0.0                                 # photo_rate
 var _upkeep := 0.0
 var _gup := 0.3                                   # growth_upkeep
-var _lup := 0.4                                   # life_upkeep
-var _lhalf := 2000.0                              # life_half
+var _age_save := 0.5                              # aging_max_saving
 var _bsup := 0.08                                 # branch_support
 var _bexp := 1.0                                  # branch_height_exp
 var _hcost := 0.2                                 # crown_height_cost
-var _agesp := 0.05                                # aging_speed
 var _child_e := 6.0                               # child_energy
 var _store: Array[float] = []
 var _lme := 0.5                                   # leaf_mass_exp
@@ -107,12 +105,10 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_side = float(r.get("side_light", 1.0))
 	_fall = maxf(float(r.get("light_falloff", 1.0)), 0.05)
 	_lcexp = float(r.get("leaf_cost_exp", 0.5))
-	_lup = float(r.get("life_upkeep", 0.4))
-	_lhalf = float(r.get("life_half", 2000.0))
+	_age_save = clampf(float(r.get("aging_max_saving", 0.5)), 0.0, 1.0)
 	_bsup = float(r.get("branch_support", 0.08))
 	_bexp = float(r.get("branch_height_exp", 1.0))
 	_hcost = float(r.get("crown_height_cost", 0.2))
-	_agesp = float(r.get("aging_speed", 0.05))
 	_child_e = float(r.child_energy)
 	_store = p.seed_store
 	_move_c = r.move_cost
@@ -179,10 +175,8 @@ func tick(w: EvoWorld, dt: float) -> void:
 		var work := top_a + _side * PI * d * hc        # (top + side x side area)
 		var leaf := top_a * hc
 		var lc := pow(maxf(gen[o + _lo], 1e-3), _lcexp)   # its leaves cost x best light^leaf_cost_exp
-		var side := (_gup * gen[o + _growth] + _lup / (1.0 + _lhalf * gen[o + _aging] * _agesp)) * leaf \
-				* lc
-				# its growth capacity (rule growth_upkeep); its life's length (rule life_upkeep x
-				# lifespan / (lifespan + life_half): EvoCosts.life_share);
+		var side := _gup * gen[o + _growth] * leaf * lc
+				# its growth capacity (rule growth_upkeep);
 				# x best light^leaf_cost_exp (shade leaves are thin, cheaper to build and keep)
 		# its shape (EvoCosts.shape_cost): branches / its height now (1 cm or more), its height;
 		# x its best light (shade plants are thin, cheap to build)
@@ -197,9 +191,11 @@ func tick(w: EvoWorld, dt: float) -> void:
 		if L > 0.0:
 			var x := L / lo
 			pr = 0.5 * x * exp((1.0 - pow(x, _fall)) / _fall) * share[i]
-		var e := energy[i] + photo * (work * lo * pr * rate_step - leaf * lc * photo_c_step) - um * upkeep_step - side * step \
-				- mass * (def_step * gen[o + _def]
-					+ mob_step * gen[o + _mob] + fly_step * gen[o + _fly])
+		# (all its upkeep x its aging speed's saving: EvoCosts.age_cost)
+		var e := energy[i] + photo * work * lo * pr * rate_step - (1.0 - _age_save * gen[o + _aging]) \
+				* (photo * leaf * lc * photo_c_step + um * upkeep_step + side * step
+				+ mass * (def_step * gen[o + _def]
+					+ mob_step * gen[o + _mob] + fly_step * gen[o + _fly]))
 		# Its body is its life stage's (it changes only at a stage jump: sys_lifecycle). Below
 		# it (bitten): it heals back to it, continuously. Then: its building store fills (the
 		# next stage's extra matter) and, in a stage that makes seeds, its seeds, paid from its

@@ -467,13 +467,12 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[68] = float(r.get("linked_mutation", 0.5))
 	p[49] = float(r.get("branch_height_exp", 1.0))
 	p[37] = float(r.get("leaf_mass_exp", 0.5))
-	p[57] = float(r.get("aging_speed", 0.05))
+	p[57] = float(r.get("max_age", EvoRegistry.MAX_AGE))
 	p[53] = float(r.get("seed_reach", 5.0))
 	p[54] = 0.0                                   # (unused: was germ_mass)
 	p[55] = float(r.get("growth_upkeep", 0.3))
-	p[56] = float(r.get("life_upkeep", 0.4))
-	p[58] = float(r.get("life_half", 2000.0))
-	p[59] = float(r.get("immortal_below", 0.01))
+	p[56] = clampf(float(r.get("aging_max_saving", 0.5)), 0.0, 1.0)
+	p[58] = float(r.get("min_age", EvoRegistry.MIN_AGE))
 	p[60] = float(r.get("branch_support", 0.08))
 	p[61] = float(r.get("crown_height_cost", 0.2))
 	p[34] = float(r.get("light_falloff", 1.0))
@@ -544,7 +543,7 @@ static func _defines() -> String:
 			"G_DIGEST": "digest", "G_DIET": "diet_0", "G_SCAV": "scavenge", "G_RANGE": "sense_range",
 			"G_SMELL": "smell", "G_GROWTH": "growth",
 			"G_SEEDS": "seeds", "G_DORM": "dormant", "G_STIME": "stage_time", "G_SRES": "stage_reserve", "G_LITTER": "litter",
-			"G_MUTATION": "mutation", "G_AGING": "aging",
+			"G_MUTATION": "mutation", "G_AGING": "age_speed",
 			"G_COMMIT": "commitment", "G_THINK": "think_every", "G_MAXS": "max_size",
 			"G_MOB": "mobility", "G_FLY": "flight", "G_DEF": "defence", "G_COMP": "comp_0", "G_WIDTH": "width"}
 	for k in genes:
@@ -1348,10 +1347,10 @@ func _ginfo(w: EvoWorld) -> PackedFloat32Array:
 	for k in ng:
 		var gd: Dictionary = EvoRegistry.GENES[k]
 		var mutable: bool = gd.get("mutable", true) and not (k < w.locked.size() and w.locked[k] != 0)
-		ginfo[k * 4] = maxf(gd["min"], gd.get("floor", 0.0))   # (a floor: below it, 0; flag 8)
+		ginfo[k * 4] = gd["min"]
 		ginfo[k * 4 + 1] = gd["max"]
 		ginfo[k * 4 + 2] = gd["mut"]
-		ginfo[k * 4 + 3] = (1 if gd.get("int", false) else 0) + (2 if mutable else 0) 				+ (4 if gd.get("log", false) else 0) + (8 if gd.get("floor", 0.0) > 0.0 else 0)
+		ginfo[k * 4 + 3] = (1 if gd.get("int", false) else 0) + (2 if mutable else 0) 				+ (4 if gd.get("log", false) else 0) + (8 if gd.has("step") else 0) + (16 if gd.get("whole", false) else 0)
 	return ginfo
 
 

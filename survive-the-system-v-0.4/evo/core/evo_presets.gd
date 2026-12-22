@@ -30,7 +30,33 @@ static func load_preset(preset_name: String) -> Dictionary:
 	if f == null:
 		return {}
 	var d = JSON.parse_string(f.get_as_text())
-	return d if d is Dictionary else {}
+	return _update(d) if d is Dictionary else {}
+
+
+## A preset from before the aging speed: its aging gene (1 / (aging x 0.05) s of life) becomes
+## age_speed, the nearest lifespan. (Its old rules, aging_speed, life_upkeep ..., are left out.)
+static func _update(d: Dictionary) -> Dictionary:
+	var conv := func(a) -> float:
+		return EvoRegistry.age_speed_for(1.0 / (float(a) * 0.05) if float(a) > 0.0 else INF)
+	var sow: Dictionary = d.get("sowing", {})
+	var spec: Dictionary = sow.get("spec", {})
+	if spec.has("aging"):
+		var sp: Dictionary = spec["aging"]
+		for k in ["lo", "hi", "value"]:
+			if sp.has(k):
+				sp[k] = conv.call(sp[k])
+		spec["age_speed"] = sp
+		spec.erase("aging")
+	if sow.get("evolve", []) is Array and "aging" in sow.get("evolve", []):
+		sow["evolve"][sow["evolve"].find("aging")] = "age_speed"
+	var m: Dictionary = d.get("energy_map", {})
+	if m.get("values", {}).has("aging"):
+		m["values"]["age_speed"] = conv.call(m["values"]["aging"])
+		m["values"].erase("aging")
+	for k in ["x", "y"]:
+		if m.get(k, "") == "aging":
+			m[k] = "age_speed"
+	return d
 
 
 static func names() -> PackedStringArray:

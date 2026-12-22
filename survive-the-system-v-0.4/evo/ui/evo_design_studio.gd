@@ -35,7 +35,7 @@ const GROUP_INFO := {
 	"senses": "How far it sees, and how well it smells food from afar. A bigger range costs more computing (more neighbours to look at).",
 	"lifecycle": "This life stage: how fast its stores fill (the next stage's matter, from roots or food, and its seeds), whether it makes seeds, and when it moves on (at least its min time here; then once it can pay the next body and keep that share of its store). Its children are born with the first stage's body. How many per litter, how much they vary, and when it dies of old age.",
 	"reproduction": "What it puts in each offspring, how many, and how much its children vary. They land up to its crown's radius + seed_reach / mass^(1/3) m from its centre (rule).",
-	"aging": "How fast it wears out: it dies of old age once its wear (age x aging rate x rule aging_speed) reaches 1. Lifespan = 1 / (aging rate x aging_speed): at 0.05, aging 1 lives 20 s, 0.1 200 s, 0.01 2000 s; 0 never dies of age.",
+	"aging": "How fast it ages, one value for all its life stages. Its lifespan goes from the rule max_age (0) to min_age (1). A plant that ages faster pays less upkeep: 100 % at 0, down to 1 - aging_max_saving at 1 (half, by default).",
 	"behaviour": "The brain of an animal: each action scores from what it senses; the best one wins. Plants don't use it.",
 }
 ## Gene groups shown together on one tab (the tab: the first group's).
@@ -168,6 +168,7 @@ func use_rules(r: Dictionary) -> void:
 	rules = r.duplicate(true)
 	_pop_soil.max_value = maxf(float(rules.soil_per_cell), 30000.0)
 	_pop_soil.value = float(rules.soil_per_cell)
+	_sync_widgets()                               # (the lifespan next to the aging speed)
 	_dirty = true
 
 
@@ -665,18 +666,16 @@ func _gene_row(box: Control, k: int, text := "") -> void:
 		if d.get("log", false):                   # 0.1 .. 40 m: small and big alike
 			s.exp_edit = true
 			s.step = 1.0 if d.get("int", false) else 0.01
-			if d.has("floor"):                    # (a log slider can't reach 0: from the floor,
-				s.min_value = d["floor"]          # all the way left = 0)
-				s.step = float(d["floor"]) * 0.1
+		if d.has("step"):
+			s.step = d["step"]
 		s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		var fl := float(d.get("floor", -1.0))
-		s.value_changed.connect(func(v): _set_gene(k, 0.0 if fl > 0.0 and v <= fl * 1.0001 else v))
+		s.value_changed.connect(func(v): _set_gene(k, v))
 		row.add_child(s)
 		var sp := SpinBox.new()
 		sp.min_value = d["min"]
 		sp.max_value = d["max"]
-		sp.step = 1.0 if d.get("int", false) else (0.001 if d.has("floor") else 0.01)
+		sp.step = 1.0 if d.get("int", false) else float(d.get("step", 0.01))
 		sp.custom_minimum_size.x = 76
 		sp.value_changed.connect(func(v): _set_gene(k, v))
 		row.add_child(sp)
@@ -692,8 +691,17 @@ func _gene_row(box: Control, k: int, text := "") -> void:
 	w["row"] = row
 	box.add_child(row)
 	_widgets[k] = w
+	if d["id"] == "age_speed":                    # what it gives: its lifespan, its upkeep (_sync_one)
+		w["note"] = _text("", EvoTheme.DIM, 12)
+		box.add_child(w["note"])
+		l.tooltip_text += "\nIn steps of 0.1. One value for the whole plant: changing it here changes it in every life stage"
 	if d["id"] == "mutation":
 		l.tooltip_text += "\nHow much the seeds made in this stage vary: each gene's chance to change, for the whole genome (every life stage; rule linked_mutation). Only shown in stages that make seeds"
+
+
+## How long its life is worked out (s): to its death of old age, 3000 at most.
+func _life_run() -> float:
+	return minf(EvoRegistry.life_of(EvoCosts.gene(genome, "age_speed"), rules) + 1.0, 3000.0)
 
 
 func _set_gene(k: int, v: float, sync := false) -> void:
@@ -701,6 +709,8 @@ func _set_gene(k: int, v: float, sync := false) -> void:
 		return
 	genome[k] = v
 	design[_stage * EvoRegistry.gene_count() + k] = v
+	if EvoRegistry.GENES[k].get("whole", false):
+		design = EvoGenome.share_whole(design, _stage)
 	_refresh_stages()
 	if sync:
 		_sync_widgets()
@@ -740,6 +750,9 @@ func _sync_one(k: int) -> void:
 	(w["label"] as Label).add_theme_color_override("font_color", EvoTheme.ACCENT if changed else Color(1, 1, 1, 0.85))
 	(w["reset"] as Button).disabled = not changed
 	_setting = false
+	if w.has("note"):
+		(w["note"] as Label).text = "Lives up to %d s  ·  upkeep %d %%" % [
+				roundi(EvoRegistry.life_of(v, rules)), roundi(100.0 * EvoCosts.age_cost(genome, rules))]
 	# the mutation rate: only where it works, in a stage that makes seeds
 	var mu := EvoRegistry.index_of("mutation")
 	if _widgets.has(mu) and (k == mu or EvoRegistry.GENES[k]["id"] in ["seeds", "dormant"]):
@@ -747,7 +760,7 @@ func _sync_one(k: int) -> void:
 
 
 func _num(k: int, v) -> String:
-	return str(int(v)) if EvoRegistry.GENES[k].get("int", false) else str(snappedf(float(v), 0.001 if EvoRegistry.GENES[k].has("floor") else 0.01))
+	return str(int(v)) if EvoRegistry.GENES[k].get("int", false) else str(snappedf(float(v), 0.01))
 
 
 ## An action: its weight, and per consideration the input, its curve (drawn) and settings.
@@ -1204,7 +1217,7 @@ func _update_stage_costs(env: Dictionary, lf: Dictionary) -> void:
 	for s in n:
 		cell.call("", Color.WHITE)
 	for r in [["Gains", ["in"], "Light and food"],
-			["Leaves", ["leaves", "growth_upkeep", "life_upkeep", "damage", "side"], "All its leaves cost: upkeep, growth capacity, long life, shape"],
+			["Leaves", ["leaves", "growth_upkeep", "damage", "side"], "All its leaves cost: upkeep, growth capacity, shape (x its aging speed's saving)"],
 			["Body upkeep", ["body"], "Keeping its body alive"],
 			["Defence, moving", ["defence", "motion"], "Its defence, and moving or flying"]]:
 		var v := PackedFloat32Array()
@@ -1261,7 +1274,7 @@ func _update_costs() -> void:
 	var en := EvoCosts.energy(design, rules, env)   # (the whole design; its parts per second: the shown stage's)
 	var nu := EvoCosts.nutrients(design, rules, env)
 	var cp := EvoCosts.compute(genome)
-	var lf := EvoCosts.life(design, rules, env, 0.25, 1500.0)
+	var lf := EvoCosts.life(design, rules, env, 0.25, _life_run())
 	var warns := EvoCosts.warnings(design, rules, env)
 	if int(lf["litters"]) == 0:                   # (from its life alone: what the checks above don't see)
 		var nst := EvoGenome.stage_count(design)
@@ -1332,7 +1345,7 @@ func _update_costs() -> void:
 	_bar(_energy_box, "Food", d["food_in"], top, Color(0.95, 0.55, 0.3), true)
 	# its leaves: everything they cost, one stacked bar (parts: the line under it)
 	var leaf_parts := [["upkeep", d["leaves"], Color(0.6, 0.75, 0.6)],
-			["growth", d["growth_upkeep"], Color(0.5, 0.85, 0.5)], ["life", d["life_upkeep"], Color(0.75, 0.65, 0.5)],
+			["growth", d["growth_upkeep"], Color(0.5, 0.85, 0.5)],
 			["light damage", d["damage"], Color(0.95, 0.45, 0.35)], ["shape", d["side"], Color(0.6, 0.5, 0.75)]]
 	var leaf_all := 0.0
 	for r in leaf_parts:
@@ -1340,7 +1353,7 @@ func _update_costs() -> void:
 	if leaf_all > 1e-5:
 		var row := HBoxContainer.new()
 		row.tooltip_text = ("Everything its leaves cost: by its volume (top area x height). Their upkeep (rule photo_cost), " +
-				"its growth capacity (rule growth_upkeep x growth gene) and its long life (rule life_upkeep x lifespan / (lifespan + life_half)), per m³ of plant, always. " +
+				"its growth capacity (rule growth_upkeep x growth gene), per m³ of plant, always. All x its aging speed's saving (rule aging_max_saving). " +
 				"All x its best light: shade leaves are thin and cheap. And light damage on the leaves that work " +
 				"(none apart: its light curve falls by itself above its best light). " +
 				"And its shape: its crown's side branches (rule branch_support x width³ / total height^branch_height_exp) and its height (rule crown_height_cost x height²)")
@@ -1522,7 +1535,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 	var b: Dictionary = lf["budget"]
 	var first: float = lf["first_breed"]
 	_glance_box.add_child(_head_text(("Its life: %.0f s, then old age" % span) if lf["dies_old"]
-			else "Its first %.0f s (it doesn't age)" % span))
+			else "Its first %.0f s (it can live %.0f s)" % [span, EvoRegistry.life_of(EvoCosts.gene(genome, "age_speed"), rules)]))
 	var tl := TimelineBar.new()
 	tl.span = span
 	tl.t_half = lf["t_half"]
@@ -1557,7 +1570,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 	# fill at their full rate, to the end of its lifespan, nothing limiting it (in debt if it
 	# must): Out, what that plan costs; In, what its leaves make on it
 	var real_debt: float = lf.get("debt", 0.0)
-	var ld := EvoCosts.life(design, rules, _env(), 0.25, 1500.0, true, true)
+	var ld := EvoCosts.life(design, rules, _env(), 0.25, _life_run(), true, true)
 	b = ld["budget"]
 	var gained: float = b.gained + float(ld["start_energy"])
 	var debt: float = ld.get("debt", 0.0)
@@ -1642,7 +1655,6 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 		for r in [["leaves", "up_leaves", "Its leaves' upkeep (rule photo_cost)"],
 				["body", "up_body", "Its body's upkeep (rule upkeep_base; a plant pays none)"],
 				["growth upkeep", "up_growth", "Its growth capacity, always (rule growth_upkeep x growth gene x leaf area x best light)"],
-				["life upkeep", "up_life", "A long life, always (rule life_upkeep x lifespan / (lifespan + life_half) x leaf volume x best light)"],
 				["shape", "up_shape", "Its branches and its height (rules branch_support x width³ / height^branch_height_exp, crown_height_cost x height²)"],
 				["defence, moving", "up_other", "Defence, moving and flying"]]:
 			var v: float = b[r[1]]
