@@ -2096,6 +2096,15 @@ class AncestryTree extends Control:
 	var peak := 0.01                           # the largest share any shown clade had
 	var hover := -1
 	var lane := 14.0
+	var _of: EvoStats                          # what it was built from: its samples and clades then
+	var _ns := 0
+	var _nc := 0
+
+	## Built from another run than the one shown now (the world restarted, loaded or swapped,
+	## or its clades renumbered, since)?
+	func _stale() -> bool:
+		var w := a.world
+		return w == null or w.stats != _of or w.stats.clade_t.size() < _ns or w.clade_parent.size() < _nc
 
 	func _ready() -> void:
 		custom_minimum_size = Vector2(300, 120)
@@ -2107,6 +2116,9 @@ class AncestryTree extends Control:
 		series = {}
 		peak = 0.01
 		var w := a.world
+		_of = w.stats if w != null else null
+		_ns = _of.clade_t.size() if _of != null else 0
+		_nc = w.clade_parent.size() if w != null else 0
 		if w == null or w.stats == null:
 			queue_redraw()
 			return
@@ -2168,6 +2180,8 @@ class AncestryTree extends Control:
 		return LEFT + (t - t0) / maxf(t1 - t0, 1e-6) * (size.x - LEFT - 8.0)
 
 	func _draw() -> void:
+		if a.world != null and _stale():
+			rebuild()
 		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.03))
 		var font := get_theme_default_font()
 		var w := a.world
@@ -2250,7 +2264,7 @@ class AncestryTree extends Control:
 	## Clade c: when, from which, how many now, its founder's genes (and its parent's).
 	func info(c: int) -> String:
 		var w := a.world
-		if c < 0 or w == null:
+		if c < 0 or w == null or c >= w.clade_parent.size() or _stale():
 			return ""
 		var st := w.stats
 		var s: PackedFloat32Array = series.get(c, PackedFloat32Array())
