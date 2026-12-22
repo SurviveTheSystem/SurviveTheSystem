@@ -1531,6 +1531,23 @@ func _update_costs() -> void:
 	_life_box.add_child(_text("Green: mass · yellow: energy · ticks: births. Alone, nothing eats it, its food never runs out: the test bench shows the real thing.", EvoTheme.DIM, 13, true))
 
 
+## What one of its seeds costs, and one litter (of the last life stage that makes seeds):
+## its first stage's mass x (grow_cost + child_energy). full: said in full, for a tooltip.
+func _seed_price(full := false) -> String:
+	var g := EvoGenome.snap_size(design.duplicate(), float(rules.get("size_step", 0.25)))   # (its sizes as it will be born)
+	var m := EvoCosts.child_mass(g, rules)
+	var per := float(rules.grow_cost) + float(rules.child_energy)
+	var litter := 1
+	for s in EvoGenome.stage_count(g):
+		var st := EvoGenome.stage(g, s)
+		if EvoCosts.gene(st, "seeds") >= 0.5 and EvoCosts.gene(st, "dormant") <= 0.5:
+			litter = maxi(int(EvoCosts.gene(st, "litter")), 1)
+	if full:
+		return "One: mass %s x (grow_cost %s + child_energy %s) = %s energy. A litter of %d: %s" % [String.num(m, 3),
+				String.num(rules.grow_cost, 2), String.num(rules.child_energy, 2), String.num(m * per, 3), litter, String.num(m * per * litter, 3)]
+	return "one %s, litter of %d: %s" % [String.num(m * per, 2 if m * per >= 0.1 else 4), litter, String.num(m * per * litter, 2 if m * per >= 0.1 else 4)]
+
+
 ## Its life at a glance: one bar for its life (milestones and litters as lines), and where
 ## its energy goes over its whole life (upkeep: its detail folds open).
 var _upkeep_open := false
@@ -1582,7 +1599,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 	var debt: float = ld.get("debt", 0.0)
 	var outs := [["Upkeep", b.upkeep, Color(0.7, 0.7, 0.75), "The price of being alive, summed over its life (small while young). Per second: the Energy section. Click: its detail"],
 			["Body", b.growth, Color(0.45, 0.9, 0.45), "Building its body: grow_cost per unit of mass"],
-			["Seeds" if plant else "Litter", b.seeds, Color(1.0, 0.8, 0.3), "Its litters: offspring mass built and the energy each carries (grow_cost + child_energy per unit)"],
+			["Seeds" if plant else "Litter", b.seeds, Color(1.0, 0.8, 0.3), "Its litters: offspring mass built and the energy each carries (grow_cost + child_energy per unit).\n" + _seed_price(true)],
 			["Wasted", b.lost, Color(0.85, 0.5, 0.25), "Made while its store was full (it holds at most energy cap x its mass): lost. Big: it could afford more growth, more seeds or cheaper leaves"],
 			["Unspent", ld["left"], Color(0.45, 0.45, 0.5), "Still in its store when it dies (or the run ends)"]]
 	var need := 0.0
@@ -1641,6 +1658,8 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 		dot.mouse_filter = Control.MOUSE_FILTER_PASS
 		cell.add_child(dot)
 		var txt := "%s %.0f (%d%%)" % [r[0], v, roundi(100.0 * v / need)]
+		if r[0] in ["Seeds", "Litter"]:
+			txt += " (%s)" % _seed_price()
 		if r[0] == "Upkeep":
 			var arrow := Button.new()
 			arrow.flat = true
