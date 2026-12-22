@@ -84,7 +84,8 @@ enum { K_GRID_CLEAR, K_GRID_COUNT, K_GRID_SCAN, K_GRID_SCATTER, K_LIGHT_CLEAR, K
 		K_ACT, K_BITE_RESOLVE, K_EAT, K_METAB_REQUEST, K_SOIL_SCALE, K_METAB_APPLY, K_LIFE,
 		K_REPRO, K_DECAY, K_SPAWN, K_FIXUP, K_DRAW, K_STATS, K_SAMPLE, K_ERASE, K_PERTURB,
 		K_LIN_CLEAR, K_LIN_LIGHT, K_GATHER, K_EXCL_CULL, K_CLADE_CLEAR, K_CLADE_COUNT,
-		K_JUMP_CHECK, K_JUMP_UNDO }
+		K_JUMP_CHECK, K_JUMP_UNDO, K_GRID_SCAN3 }
+const GBLK := 256                              # cells per block of the grids' scan (shader GBLK)
 
 ## Buffers, in binding order (EvoGpuShader: binding = index here)
 const BINDINGS := ["af", "ai", "gen", "hdr", "free", "qf", "qi", "qgen", "soil", "sdem",
@@ -258,13 +259,15 @@ func step(w: EvoWorld, dt: float) -> void:
 	# empty (plant-only worlds: skipped). Anything done from outside (placing, erasing,
 	# perturbations: _redo_still) rebuilds it too.
 	var movers_now := _movers_alive > 0 or _redo_still
-	if movers_now or not _mgrid_empty:
-		_grid(cl, 0, n)
+	var g_movers := movers_now or not _mgrid_empty
+	if g_movers:
 		_mgrid_empty = not movers_now
 	# (plants take room: every step, so plants check the ones born in the last step too)
-	if _redo_still or w.solid or (w.tick - 1) % maxi(w.plant_grid_every, 1) == 0:
-		_grid(cl, 1, n)                           # plants and corpses: now and then
-		_redo_still = false
+	var g_still := _redo_still or w.solid or (w.tick - 1) % maxi(w.plant_grid_every, 1) == 0
+	if g_still:
+		_redo_still = false                       # (plants and corpses: now and then)
+	if g_movers or g_still:
+		_grid(cl, 2 if g_movers and g_still else (0 if g_movers else 1), n)   # (both: in the same dispatches)
 	if w.solid:
 		_k(cl, K_EXCL_CULL, n)                    # seeds born side by side in the last step
 	if _redo_light or (w.tick - 1) % maxi(w.light.every, 1) == 0:
@@ -318,13 +321,23 @@ func step(w: EvoWorld, dt: float) -> void:
 	gpu_ms = lerpf(gpu_ms, (Time.get_ticks_usec() - t0) / 1000.0, 0.1)
 
 
-## Rebuilds contact grid `which` (0 movers, 1 plants and corpses): counting sort.
+## Rebuilds contact grid `which` (0 movers, 1 plants and corpses, 2 both in the same
+## dispatches): counting sort, its scan over many threads (blocks of GBLK cells).
 func _grid(cl: int, which: int, n: int) -> void:
-	var cells := (_mg.x * _mg.y) if which == 0 else (_sg.x * _sg.y)
-	_k(cl, K_GRID_CLEAR, cells + 1, which)
+	var cm := _mg.x * _mg.y
+	var cs := _sg.x * _sg.y
+	var cells := cm + 1 if which == 0 else (cs + 1 if which == 1 else cm + cs + 2)
+	var blocks := _blocks(_mg) if which == 0 else (_blocks(_sg) if which == 1 else _blocks(_mg) + _blocks(_sg))
+	_k(cl, K_GRID_CLEAR, cells, which)
 	_k(cl, K_GRID_COUNT, n, which)
-	_k(cl, K_GRID_SCAN, 1, which)
+	_k(cl, K_GRID_SCAN, blocks, which, 0)
+	_k(cl, K_GRID_SCAN, 2 if which == 2 else 1, which, 1)
+	_k(cl, K_GRID_SCAN3, blocks, which)
 	_k(cl, K_GRID_SCATTER, n, which)
+
+
+static func _blocks(g: Vector2i) -> int:
+	return (g.x * g.y + GBLK - 1) / GBLK
 
 
 ## One kernel over n items (a0, a1, f0..f2: its arguments).
@@ -670,10 +683,10 @@ func push_all(w: EvoWorld) -> void:
 	_make("scf", scf.to_byte_array())
 	_make_empty("sct", scf.size() * 4)
 	_make_empty("scd", scf.size() * 4)
-	_make_empty("mgs", (_mg.x * _mg.y + 1) * 4)
+	_make_empty("mgs", (_mg.x * _mg.y + 1 + _blocks(_mg)) * 4)   # (+ the scan's block sums)
 	_make_empty("mgf", (_mg.x * _mg.y + 1) * 4)
 	_make_empty("mgi", cap * 4)
-	_make_empty("sgs", (_sg.x * _sg.y + 1) * 4)
+	_make_empty("sgs", (_sg.x * _sg.y + 1 + _blocks(_sg)) * 4)
 	_make_empty("sgf", (_sg.x * _sg.y + 1) * 4)
 	_make_empty("sgi", cap * 4)
 	_make_empty("drawm", cap * 64)

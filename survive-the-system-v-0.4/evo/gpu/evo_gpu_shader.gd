@@ -292,6 +292,7 @@ layout(push_constant, std430) uniform PC {
 #define K_CLADE_COUNT 33
 #define K_JUMP_CHECK 34
 #define K_JUMP_UNDO 35
+#define K_GRID_SCAN3 36
 
 shared float red[64 * 16];
 
@@ -398,30 +399,77 @@ int grid_cell(int i, int which) {
 	if (which == 0) return cell_in(p, P[P_MG_CELL], PI[PI_MG_W], PI[PI_MG_H]);
 	return cell_in(p, P[P_SG_CELL], PI[PI_SG_W], PI[PI_SG_H]);
 }
+// Contact grids (counting sort): `which` 0 movers, 1 plants and corpses, 2 both at once
+// (fused: one dispatch for both grids; items or cells of grid 0 first, then grid 1's).
+// START holds cells + 1 starts, then one sum per block of GBLK cells (the scan's middle).
+#define GBLK 256
+int g_cells(int w) { return w == 0 ? PI[PI_MG_W] * PI[PI_MG_H] : PI[PI_SG_W] * PI[PI_SG_H]; }
+int g_blocks(int w) { return (g_cells(w) + GBLK - 1) / GBLK; }
+// Item o of a dispatch over `per(0)` then `per(1)` things (which 2), or of one grid: its grid
+// (o made relative to it), -1 past the end
+int g_split(inout int o, int which, int n0, int n1) {
+	if (which != 2) return o < (which == 0 ? n0 : n1) ? which : -1;
+	if (o < n0) return 0;
+	o -= n0;
+	return o < n1 ? 1 : -1;
+}
+int g_fill(int w, int c) { return w == 0 ? MG_FILL[c] : SG_FILL[c]; }
+int g_bsum(int w, int b) { return w == 0 ? MG_START[g_cells(0) + 1 + b] : SG_START[g_cells(1) + 1 + b]; }
+void g_set_bsum(int w, int b, int v) { if (w == 0) MG_START[g_cells(0) + 1 + b] = v; else SG_START[g_cells(1) + 1 + b] = v; }
 void k_grid_clear(int c, int which) {
-	int cells = which == 0 ? PI[PI_MG_W] * PI[PI_MG_H] : PI[PI_SG_W] * PI[PI_SG_H];
-	if (c > cells) return;
-	if (which == 0) { MG_START[c] = 0; if (c < cells) MG_FILL[c] = 0; }
+	int w = g_split(c, which, g_cells(0) + 1, g_cells(1) + 1);
+	if (w < 0) return;
+	int cells = g_cells(w);
+	if (w == 0) { MG_START[c] = 0; if (c < cells) MG_FILL[c] = 0; }
 	else { SG_START[c] = 0; if (c < cells) SG_FILL[c] = 0; }
 }
-void k_grid_count(int i, int which) {
-	if (i >= count() || !in_grid(i, which)) return;
-	int c = grid_cell(i, which);
-	if (which == 0) atomicAdd(MG_FILL[c], 1); else atomicAdd(SG_FILL[c], 1);
+// Its grid, if it is in one wanted (an agent is in one grid at most)
+int g_of(int i, int which) {
+	if (i >= count()) return -1;
+	if (which != 1 && in_grid(i, 0)) return 0;
+	if (which != 0 && in_grid(i, 1)) return 1;
+	return -1;
 }
-void k_grid_scan(int which) {   // one thread: start[c + 1] = start[c] + count[c]; fill = start
-	int cells = which == 0 ? PI[PI_MG_W] * PI[PI_MG_H] : PI[PI_SG_W] * PI[PI_SG_H];
+void k_grid_count(int i, int which) {
+	int w = g_of(i, which);
+	if (w < 0) return;
+	int c = grid_cell(i, w);
+	if (w == 0) atomicAdd(MG_FILL[c], 1); else atomicAdd(SG_FILL[c], 1);
+}
+// The scan (start[c] = the counts before c; fill = start), in 3 passes, the same sums as one
+// thread walking every cell: 1) per block of GBLK cells, its sum; 2) one thread: the block
+// sums into starts (and the total); 3) per block, its cells' starts.
+void k_grid_scan1(int b, int which) {
+	int w = g_split(b, which, g_blocks(0), g_blocks(1));
+	if (w < 0) return;
+	int c1 = min(g_cells(w), (b + 1) * GBLK);
 	int acc = 0;
-	for (int c = 0; c < cells; c++) {
-		if (which == 0) { int n = MG_FILL[c]; MG_START[c] = acc; MG_FILL[c] = acc; acc += n; }
+	for (int c = b * GBLK; c < c1; c++) acc += g_fill(w, c);
+	g_set_bsum(w, b, acc);
+}
+void k_grid_scan2(int t, int which) {
+	int w = g_split(t, which, 1, 1);
+	if (w < 0) return;
+	int acc = 0;
+	int nb = g_blocks(w);
+	for (int b = 0; b < nb; b++) { int n = g_bsum(w, b); g_set_bsum(w, b, acc); acc += n; }
+	if (w == 0) MG_START[g_cells(0)] = acc; else SG_START[g_cells(1)] = acc;
+}
+void k_grid_scan3(int b, int which) {
+	int w = g_split(b, which, g_blocks(0), g_blocks(1));
+	if (w < 0) return;
+	int c1 = min(g_cells(w), (b + 1) * GBLK);
+	int acc = g_bsum(w, b);
+	for (int c = b * GBLK; c < c1; c++) {
+		if (w == 0) { int n = MG_FILL[c]; MG_START[c] = acc; MG_FILL[c] = acc; acc += n; }
 		else { int n = SG_FILL[c]; SG_START[c] = acc; SG_FILL[c] = acc; acc += n; }
 	}
-	if (which == 0) MG_START[cells] = acc; else SG_START[cells] = acc;
 }
 void k_grid_scatter(int i, int which) {
-	if (i >= count() || !in_grid(i, which)) return;
-	int c = grid_cell(i, which);
-	if (which == 0) MG_ITEMS[atomicAdd(MG_FILL[c], 1)] = i;
+	int w = g_of(i, which);
+	if (w < 0) return;
+	int c = grid_cell(i, w);
+	if (w == 0) MG_ITEMS[atomicAdd(MG_FILL[c], 1)] = i;
 	else SG_ITEMS[atomicAdd(SG_FILL[c], 1)] = i;
 }
 // the idx-th cell of ring k around (cx, cz), in EvoSpatial.cells_around's order
@@ -2034,7 +2082,8 @@ void main() {
 	if (i >= pc.n) return;
 	if (k == K_GRID_CLEAR) k_grid_clear(i, pc.a0);
 	else if (k == K_GRID_COUNT) k_grid_count(i, pc.a0);
-	else if (k == K_GRID_SCAN) { if (i == 0) k_grid_scan(pc.a0); }
+	else if (k == K_GRID_SCAN) { if (pc.a1 == 0) k_grid_scan1(i, pc.a0); else k_grid_scan2(i, pc.a0); }
+	else if (k == K_GRID_SCAN3) k_grid_scan3(i, pc.a0);
 	else if (k == K_GRID_SCATTER) k_grid_scatter(i, pc.a0);
 	else if (k == K_LIGHT_CLEAR) k_light_clear(i);
 	else if (k == K_LIGHT_ADD) k_light_add(i);
