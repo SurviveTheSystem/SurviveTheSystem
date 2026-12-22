@@ -63,6 +63,7 @@ const H_SEED_FAIL := 16
 const H_SEED_DUD := 17
 const H_PLACE_ROOM := 18
 const H_SEED_SPACE := 24
+const H_ADULT_OUTER := 27                      # the widest adult's radius (float bits; rule adult_room)
 const H_PERTURB := 19                          # died in perturbations (EvoWorld.PERTURBED)
 const H_MOVERS := 20                           # movers alive in the last step
 const H_DLOG := 22                             # plants that died, in "dlog" (EvoWorld.death_log)
@@ -462,6 +463,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[64] = float(r.get("core_share", 0.2))
 	p[65] = float(r.get("size_step", 0.25))     # (a core is at least one size step wide)
 	p[66] = float(r.get("top_thickness", 0.5))
+	p[67] = float(r.get("adult_room", 1.0))
 	p[49] = float(r.get("branch_height_exp", 1.0))
 	p[37] = float(r.get("leaf_mass_exp", 0.5))
 	p[57] = float(r.get("aging_speed", 0.05))
@@ -638,6 +640,11 @@ func push_all(w: EvoWorld) -> void:
 	hdr.resize(HDR_SIZE)
 	hdr[H_COUNT] = count
 	hdr[H_FREE_N] = nf
+	var ao := 0.0
+	for i in count:
+		if p.state[i] == EvoPopulation.ALIVE:
+			ao = maxf(ao, w.adult_of(i).z)
+	hdr[H_ADULT_OUTER] = PackedFloat32Array([ao]).to_byte_array().to_int32_array()[0]
 	hdr[H_DLOG] = w.death_n
 	hdr[H_CLADES] = w.clade_parent.size()
 	_births0 = w.births
@@ -778,6 +785,7 @@ func pull_all(w: EvoWorld) -> void:
 	var l2 := life.slice(0, count * G * EvoRegistry.MAX_STAGES)
 	l2.resize(p.capacity * G * EvoRegistry.MAX_STAGES)
 	p.life = l2
+	w.adult_outer = -1.0                          # (the widest adult: found again)
 	w.pop = p
 	clades_sync(w)
 	w.death_log = dlog_read(w)                    # (the death record, back)

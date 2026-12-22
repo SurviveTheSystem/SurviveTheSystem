@@ -89,6 +89,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define H_GATHER 23       // living plants written in GATH
 #define H_SEED_SPACE 24   // seeds that would have sprouted inside another plant (rule exclusion)
 #define H_CLADES 26       // clades in CL (EvoWorld clades; may pass CLADE_MAX: full)
+#define H_ADULT_OUTER 27  // the widest adult's radius so far (float bits; rule adult_room: how far to look)
 #define H_OUTER 25        // the widest plant radius so far (float bits; exclusion: how far to look)
 #define DRAW_CHUNKS 4
 
@@ -208,6 +209,7 @@ layout(push_constant, std430) uniform PC {
 #define P_CORE 64                                // rule core_share: a plant's solid core, x its crown's width (EvoLight.solid_hit)
 #define P_CORE_MIN 65                            // rule size_step (m): a core is at least this wide
 #define P_TOPT 66                                // rule top_thickness (m): its crown's solid top
+#define P_AROOM 67                               // rule adult_room: a plant sprouts only where its adult body would fit (room_to_grow)
 #define P_EXCL 39                                // rule exclusion: plants take room (stems hard, crowns overlap: the lower gets no light)
 #define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
 #define P_GMASS 54                               // (unused: was rule germ_mass)
@@ -588,6 +590,42 @@ bool fits(int i, vec3 p, vec4 a, float step) {
 					sj = max(sj, size_of(mj + GEN[j * G + G_GROWTH] * P[P_GROW_RATE] * mj * step));
 				}
 				if (touches(a, body_of(j * G, sj), dx * dx + dz * dz, step <= 0.0)) return false;
+			}
+		}
+	}
+	return true;
+}
+// Rule adult_room (EvoWorld.room_to_grow): would the adult body a at p fit among its neighbours'
+// adult bodies? The adult body: its last life stage's, full size (w 0: it moves, flies or is
+// dormant: no limit). bi >= 0 (k_excl_cull): against older plants only (born before bi, or then
+// with a lower slot than i); seeds (k_jump_check): not against those that sprouted with it in a higher slot.
+vec4 adult_of(int i) {
+	int b = i * LG + (max(ai(i, I_NST), 1) - 1) * G;
+	if (LIFE[b + G_MOB] > 0.05 || LIFE[b + G_FLY] > 0.05 || LIFE[b + G_DORM] > 0.5) return vec4(0.0);
+	return vec4(0.0, 0.0, 0.5 * LIFE[b + G_WIDTH], LIFE[b + G_MAXS]);
+}
+bool room_to_grow(int i, vec3 p, vec4 a, int bi, bool seeds) {
+	if (P[P_AROOM] < 0.5 || a.w <= 0.0) return true;
+	int W = PI[PI_SG_W], H = PI[PI_SG_H];
+	float cell = P[P_SG_CELL];
+	float reach = a.z + intBitsToFloat(max(HDR[H_ADULT_OUTER], 0)) + 0.01;
+	int r = min(int(ceil(reach / cell)), (min(W, H) - 1) / 2);
+	int cx = clamp(int(p.x / cell), 0, W - 1), cz = clamp(int(p.z / cell), 0, H - 1);
+	for (int k = 0; k <= r; k++) {
+		int per = k == 0 ? 1 : 8 * k;
+		for (int idx = 0; idx < per; idx++) {
+			int c = ring_cell(cx, cz, k, idx, W, H);
+			for (int t = SG_START[c]; t < SG_START[c + 1]; t++) {
+				int j = SG_ITEMS[t];
+				if (j == i || ai(j, I_STATE) != ALIVE || ai(j, I_TIER) != 0) continue;
+				if (bi >= 0 && (ai(j, I_BORN) > bi || (ai(j, I_BORN) == bi && j > i))) continue;
+				if (seeds && j > i && af(j, F_STAGET) == -0.5) continue;   // (SPROUTED)
+				vec3 q = pos_of(j);
+				float dx = wrapd(q.x - p.x, P[P_WX]), dz = wrapd(q.z - p.z, P[P_WZ]);
+				float d2 = dx * dx + dz * dz;
+				if (d2 >= reach * reach) continue;
+				vec4 b = adult_of(j);
+				if (b.w > 0.0 && touches(a, b, d2, true)) return false;
 			}
 		}
 	}
@@ -1402,8 +1440,8 @@ void k_life(int i) {
 	float step = P[P_DT] * float(S);
 	float age = af(i, F_AGE) + step;
 	saf(i, F_AGE, age);
-	float st = af(i, F_STAGET) + step;
-	saf(i, F_STAGET, st);
+	float st = af(i, F_STAGET);
+	if (st >= 0.0) { st += step; saf(i, F_STAGET, st); }   // (below 0: sprouted in the last step, k_jump_check)
 	if (age * GEN[o + G_AGING] * P[P_AGESP] >= 1.0 && i != PI[PI_IMMORTAL]) { kill(i, D_OLD); return; }   // worn out
 	// Its next life stage (sys_lifecycle): after stage_time in this one; a bigger body once its
 	// building store holds the extra matter and it can pay it (grow_cost per unit) and keep
@@ -1422,7 +1460,7 @@ void k_life(int i) {
 		if (d > 1e-4) { kill_h(i, H_SEED_DUD); return; }   // its next body is heavier than itself: never
 		if (LIFE[b + G_DORM] <= 0.5 && LIFE[b + G_MOB] <= 0.05 && LIFE[b + G_FLY] <= 0.05) {
 			vec4 bd = body_v(LIFE[b + G_MAXS], LIFE[b + G_WIDTH], size_of(m2), leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]));
-			if ((solid_on() && !fits(i, pos_of(i), bd, 0.0))
+			if ((solid_on() && !(fits(i, pos_of(i), bd, 0.0) && room_to_grow(i, pos_of(i), adult_of(i), -1, false)))
 					|| (LIFE[b + G_PHOTO] > 0.05 && !light_ok(sprout_light(pos_of(i), bd.w), LIFE[b + G_LOPT]))) {
 				kill_h(i, H_SEED_DUD);            // no room, or light off its best: it dies (sys_lifecycle)
 				return;
@@ -1473,10 +1511,15 @@ void k_life(int i) {
 // other's old body: one whose new body now hits the solid parts (touches) of another that
 // jumped too, in a lower slot, undoes its jump (k_jump_undo) and tries again on its next turn
 // (the lowest slot of a group keeps its jump: each gets its turn). As the CPU, where plants
-// jump one after the other. Seeds germinating side by side too (what it took: 0; what a
-// seed dropped to grow into a lighter seedling stays dropped). Marked: F_STAGET -(what it took + 1); undone: I_STAGE -(stage + 1).
+// jump one after the other. Marked: F_STAGET -(what it took + 1); undone: I_STAGE -(stage + 1).
+// Seeds germinating side by side too, a step later: seeds aren't in the plant grid, so they
+// are checked once they are in it as plants (marked -1, then SPROUTED), against every plant
+// (the lowest slot among those that sprouted together stays; the others die, as on the CPU;
+// what a seed dropped to grow into a lighter seedling stays dropped).
+#define SPROUTED -0.5
 void k_jump_check(int i) {
-	if (i >= count() || ai(i, I_STATE) != ALIVE || af(i, F_STAGET) >= 0.0) return;
+	if (i >= count() || ai(i, I_STATE) != ALIVE || af(i, F_STAGET) >= 0.0 || af(i, F_STAGET) == -1.0) return;
+	bool seed = af(i, F_STAGET) == SPROUTED;
 	vec3 p = pos_of(i);
 	vec4 a = body_of(i * G, af(i, F_SIZE));
 	int W = PI[PI_SG_W], H = PI[PI_SG_H];
@@ -1484,13 +1527,18 @@ void k_jump_check(int i) {
 	float reach = max(a.x * 0.5, a.z) + intBitsToFloat(max(HDR[H_OUTER], 0)) + 0.01;
 	int r = min(int(ceil(reach / cell)), (min(W, H) - 1) / 2);
 	int cx = clamp(int(p.x / cell), 0, W - 1), cz = clamp(int(p.z / cell), 0, H - 1);
+	if (seed && !room_to_grow(i, p, adult_of(i), -1, true)) {   // (a seed: rule adult_room)
+		sai(i, I_STAGE, -ai(i, I_STAGE) - 1);
+		return;
+	}
 	for (int k = 0; k <= r; k++) {
 		int per = k == 0 ? 1 : 8 * k;
 		for (int idx = 0; idx < per; idx++) {
 			int c = ring_cell(cx, cz, k, idx, W, H);
 			for (int t = SG_START[c]; t < SG_START[c + 1]; t++) {
 				int j = SG_ITEMS[t];
-				if (j >= i || ai(j, I_STATE) != ALIVE || ai(j, I_TIER) != 0 || af(j, F_STAGET) >= 0.0) continue;
+				if (j == i || ai(j, I_STATE) != ALIVE || ai(j, I_TIER) != 0) continue;
+				if (seed ? (j > i && af(j, F_STAGET) == SPROUTED) : (j > i || af(j, F_STAGET) >= 0.0)) continue;
 				vec3 q = pos_of(j);
 				float dx = wrapd(q.x - p.x, P[P_WX]), dz = wrapd(q.z - p.z, P[P_WZ]);
 				if (touches(a, body_of(j * G, af(j, F_SIZE)), dx * dx + dz * dz, false)) {
@@ -1503,9 +1551,9 @@ void k_jump_check(int i) {
 }
 void k_jump_undo(int i) {
 	if (i >= count() || af(i, F_STAGET) >= 0.0) return;
-	float take = -af(i, F_STAGET) - 1.0;
+	float take = max(-af(i, F_STAGET) - 1.0, 0.0);
 	int s = ai(i, I_STAGE);
-	if (s >= 0) { saf(i, F_STAGET, 0.0); return; }   // it keeps its jump
+	if (s >= 0) { saf(i, F_STAGET, af(i, F_STAGET) == -1.0 ? SPROUTED : 0.0); return; }   // it keeps its jump (a seed: checked next step)
 	s = -s - 1;
 	int o = i * G;
 	int b = i * LG + (s - 1) * G;                 // back to its stage before
@@ -1675,7 +1723,7 @@ void k_excl_cull(int i) {
 	float reach = max(a.x * 0.5, a.z) + intBitsToFloat(max(HDR[H_OUTER], 0)) + 0.01;
 	int r = min(int(ceil(reach / cell)), (min(W, H) - 1) / 2);
 	int cx = clamp(int(p.x / cell), 0, W - 1), cz = clamp(int(p.z / cell), 0, H - 1);
-	bool hit = false;
+	bool hit = !room_to_grow(i, p, adult_of(i), born, false);
 	for (int k = 0; k <= r && !hit; k++) {
 		int per = k == 0 ? 1 : 8 * k;
 		for (int idx = 0; idx < per && !hit; idx++) {
@@ -1759,7 +1807,11 @@ void k_spawn(int q) {
 			atomicAdd(HDR[H_SEED_FAIL], 1);
 			return;
 		}
-		if (plant && solid_on() && !fits(-1, p, bd0, 0.0)) {   // it would sprout inside another plant
+		int qa = qg + (clamp(QI[q * QIS + 3], 1, MS) - 1) * G;   // its adult body (adult_of)
+		vec4 ad = QGEN[qa + G_MOB] > 0.05 || QGEN[qa + G_FLY] > 0.05 || QGEN[qa + G_DORM] > 0.5 ? vec4(0.0)
+				: vec4(0.0, 0.0, 0.5 * QGEN[qa + G_WIDTH], QGEN[qa + G_MAXS]);
+		// it would sprout inside another plant, or never have room to grow (rule adult_room)
+		if (plant && solid_on() && !(fits(-1, p, bd0, 0.0) && room_to_grow(-1, p, ad, -1, false))) {
 			if (born) {
 				int c = soil_cell(p);
 				for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
@@ -1809,6 +1861,7 @@ void k_spawn(int q) {
 	if (ai(i, I_TIER) == 1) atomicAdd(HDR[H_MOVERS_NOW], 1);
 	sai(i, I_STAGE, 0);
 	sai(i, I_NST, nst);
+	atomicMax(HDR[H_ADULT_OUTER], floatBitsToInt(adult_of(i).z));
 	sai(i, I_LINEAGE, QI[q * QIS]);
 	sai(i, I_PARENT, QI[q * QIS + 1]);
 	sai(i, I_CLADE, born ? clade_for_birth(i * G, QI[q * QIS + 2], QI[q * QIS]) : QI[q * QIS + 2]);

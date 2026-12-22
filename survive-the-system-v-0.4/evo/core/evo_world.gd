@@ -299,6 +299,7 @@ var rules := {
 	"crown_height_cost": 0.2, # a plant's crown costs this x its height² per second (holding a tall crown up)
 	"core_share": 0.2,        # a plant's core (solid, from the ground to its top): this x its crown's width, at least size_step, at most its crown (0: none); nothing sprouts or grows into another's core or top (EvoLight.solid_hit)
 	"top_thickness": 0.5,     # the top of its crown, this many m thick, is solid too (0: none); below it, its crown is open: plants live in its shade
+	"adult_room": 1.0,        # 1: a plant sprouts only where its adult body (its last life stage's) would fit among its neighbours' adult bodies (their cores and tops: EvoWorld.room_to_grow); 0: only its newborn body needs room
 	"exclusion": 0.0,         # 0 (default): crowns overlap; the same light layer shares, a lower one gets the shade of those above, seeds sprout under crowns. 1: overlapping crowns: the lower gets no light there; no seed sprouts in a crown
 	"crown_darkness": 1.5,    # how dark one crown is, whatever its size: light under n crowns = exp(-this x n) (1.5: 22%)
 	"light_falloff": 1.0,     # how fast photosynthesis falls in light stronger than a leaf's best light (EvoLight.response; higher: shade leaves do worse in sun)
@@ -682,6 +683,7 @@ func reset() -> void:
 ## After the agents were replaced (a world loaded: EvoWorldSave): the grids, the canopy
 ## and the plants' bodies rebuilt from them.
 func rebuild_caches() -> void:
+	adult_outer = -1.0
 	_born.clear()
 	_births.clear()
 	grid_movers.build_movers(pop)                 # (the grids first: the canopy reads them)
@@ -991,7 +993,8 @@ const SHADED_OUT := "shaded out"
 ## - Anything else born that lives on light (photo > 0.05) needs light near its best where
 ##   it's born (light_ok: light_opt / germ_window .. x germ_window). Placed agents (from < 0)
 ##   don't.
-## - A plant (doesn't move nor fly) doesn't sprout inside another plant's solid parts.
+## - A plant (doesn't move nor fly) doesn't sprout inside another plant's solid parts, nor
+##   where its adult body wouldn't fit among its neighbours' (rule adult_room).
 ## One that sprouts puts its leaves in the canopy at once.
 func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from: int) -> String:
 	if g[_gi_dorm] > 0.5:
@@ -1007,8 +1010,8 @@ func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from
 	var bd := EvoLight.body(g, 0, s, light.lme)
 	if from >= 0 and sunny and not light_ok(light.sprout_light(at, bd.w), g[_gi_lo]):
 		return SEED_FAIL
-	if plant and solid and not fits(-1, at, bd):
-		return SEED_SPACE                         # it would sprout inside another plant
+	if plant and solid and not (fits(-1, at, bd) and room_to_grow(-1, at, adult_body(g, 0, EvoGenome.stage_count(g)))):
+		return SEED_SPACE                         # it would sprout inside another plant, or never have room to grow
 	light.add_seedling(at, bd)
 	return ""
 
@@ -1090,7 +1093,9 @@ var solid := false                             # plants take room: exclusion, or
 var _cs := 0.0
 var _cm := 0.0
 var _tt := 0.0
+var _aroom := false
 func _body_rules() -> void:
+	_aroom = float(rules.get("adult_room", 1.0)) > 0.5
 	light.lme = float(rules.get("leaf_mass_exp", 0.5))     # (light_layer: _sync_layers)
 	_excl = float(rules.get("exclusion", 0.0)) > 0.5
 	light.excl = _excl
@@ -1144,6 +1149,64 @@ func _fits_with(j: int, at: Vector3, a: Vector4, crowns := true) -> bool:
 	if d2 >= far * far:
 		return true
 	return not EvoLight.solid_hit(a, b, d2, _excl, crowns, _cs, _cm, _tt)
+
+
+## Rule adult_room: the solid parts of the adult body `a` (adult_body) at `at` against those of
+## its neighbours' adult bodies (whatever their life stage now): would it have room once all are
+## grown? i: the plant itself (skipped; -1: a newborn). Adults of other heights still fit under
+## or over each other (solid_hit). The same on the GPU (room_to_grow).
+var adult_outer := -1.0                        # the widest adult's radius (-1: to be found again)
+func room_to_grow(i: int, at: Vector3, a: Vector4) -> bool:
+	if not _aroom or a.w <= 0.0:
+		return true
+	if adult_outer < 0.0:
+		adult_outer = 0.0
+		for j in pop.count:
+			if pop.state[j] == EvoPopulation.ALIVE:
+				adult_outer = maxf(adult_outer, adult_of(j).z)
+	var n := grid_still.cells_around(at, a.z + adult_outer + 0.01)
+	var cells := grid_still.around
+	var starts := grid_still.cell_start
+	var items := grid_still.items
+	for c in n:
+		var cl := cells[c]
+		for t in range(starts[cl], starts[cl + 1]):
+			var j := items[t]
+			if j != i and not _grows_with(j, at, a):
+				return false
+	for j in _born:
+		if j != i and not _grows_with(j, at, a):
+			return false
+	return true
+
+
+func _grows_with(j: int, at: Vector3, a: Vector4) -> bool:
+	if pop.state[j] != EvoPopulation.ALIVE or pop.tier[j] != 0:
+		return true
+	var q := pop.pos[j]
+	var dx := q.x - at.x
+	var dz := q.z - at.z
+	dx -= size.x * roundf(dx / size.x)
+	dz -= size.y * roundf(dz / size.y)
+	var d2 := dx * dx + dz * dz
+	var far := a.z + adult_outer
+	if d2 >= far * far:
+		return true
+	var b := adult_of(j)
+	return b.w <= 0.0 or not EvoLight.solid_hit(a, b, d2, _excl, true, _cs, _cm, _tt)
+
+
+## The adult body of a genome (at offset o, n life stages): its last stage's, full size (0:
+## that stage isn't a plant in place: it moves, flies or is dormant).
+func adult_body(g: PackedFloat32Array, o: int, n: int) -> Vector4:
+	var b := o + (n - 1) * pop.genes
+	if g[b + _gi_mob] > 0.05 or g[b + _gi_fly] > 0.05 or g[b + _gi_dorm] > 0.5:
+		return Vector4.ZERO
+	return Vector4(0.0, 0.0, 0.5 * g[b + _gi_w], g[b + _gi_h])
+
+
+func adult_of(i: int) -> Vector4:
+	return adult_body(pop.life, i * pop.genes * EvoRegistry.MAX_STAGES, pop.nstages[i])
 
 
 ## Plant i's body changed (it grew, or was born): its cached body (light.bodies).
@@ -1215,6 +1278,8 @@ func spawn(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, e: floa
 	var i := pop.spawn(g, at, body, e, line, from, tick, max_agents)
 	if i >= 0:
 		births += 1
+		if adult_outer >= 0.0:
+			adult_outer = maxf(adult_outer, adult_of(i).z)
 		if from >= 0:                             # (placed: place() sets it)
 			pop.clade[i] = clade_for_birth(pop.genome, i * pop.genes, pop.clade[from], line)
 		var cap := float(rules.energy_cap) * pop.biomass[i]   # what it can't hold: its reserve
@@ -1240,6 +1305,7 @@ func spawn(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, e: floa
 ## plant only takes a tile where it gets more light than the one rooted in it).
 func place(design: PackedFloat32Array, at: Vector3, count := 1, radius := 0.0, line := 0,
 		replace := false) -> int:
+	_body_rules()                                 # (the rules as they are now: changed since the last step?)
 	var pts := PackedVector3Array()
 	for k in count:
 		var a := rng.randf() * TAU
