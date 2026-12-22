@@ -3,7 +3,7 @@ extends Node3D
 ## placing designs and inspecting agents. Build the scene: a Node3D with this script, nothing
 ## else (everything is created here). Run it.
 ##
-## Camera: WASD move, mouse wheel zoom, right mouse drag turn.
+## Camera: WASD move, mouse wheel zoom, right mouse drag turn (down to the ground, then up).
 ## Left click: Place = the chosen design where you click (drag to paint, if Paint is on);
 ## Erase = the life under the brush (drag to keep erasing); Inspect = the agent there.
 
@@ -76,7 +76,9 @@ var _readout := Label.new()
 var _matter := 0.0
 var _matter_timer := 0.0
 var _yaw := 0.0
-var _pitch := -0.9
+var _pitch := -0.9                             # below 0: looks down; above: up, from the ground
+const EYE := 0.3                               # the camera's lowest height (m)
+const PITCH_UP := 1.2                          # how far up it can look (about 70 degrees)
 var _dist := 220.0
 var _target := Vector3(100, 0, 100)
 ## Play / control (EvoWorld.take_control): the world whose agent the keys drive (null: none)
@@ -302,9 +304,13 @@ func _move_camera(delta: float) -> void:
 		if Input.is_physical_key_pressed(KEY_D): dir += r
 	if dir != Vector3.ZERO:
 		_target += dir.normalized() * _dist * 0.6 * delta
-	var off := Vector3(sin(_yaw) * cos(_pitch), -sin(_pitch), cos(_yaw) * cos(_pitch)) * _dist
-	cam.global_position = _target + off
-	cam.look_at(_target)
+	# Around the target, looking at it; at the ground it goes no lower than EYE and looks along
+	# its tilt: level, then up
+	var down := minf(_pitch, 0.0)
+	var at := _target + Vector3(sin(_yaw) * cos(down), -sin(down), cos(_yaw) * cos(down)) * _dist
+	at.y = maxf(at.y, EYE)
+	cam.global_position = at
+	cam.look_at(at + Vector3(-sin(_yaw) * cos(_pitch), sin(_pitch), -cos(_yaw) * cos(_pitch)))
 
 
 # --- Play / control ------------------------------------------------------------------------
@@ -436,7 +442,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		if event.button_mask & MOUSE_BUTTON_MASK_RIGHT:
 			_yaw -= event.relative.x * 0.005
-			_pitch = clampf(_pitch - event.relative.y * 0.005, -1.55, -0.1)
+			_pitch = clampf(_pitch - event.relative.y * 0.005, -1.55, PITCH_UP)
 		if _dragging and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
 			_click(event.position)
 
