@@ -1361,7 +1361,8 @@ func _ginfo(w: EvoWorld) -> PackedFloat32Array:
 		ginfo[k * 4] = gd["min"]
 		ginfo[k * 4 + 1] = gd["max"]
 		ginfo[k * 4 + 2] = gd["mut"]
-		ginfo[k * 4 + 3] = (1 if gd.get("int", false) else 0) + (2 if mutable else 0) 				+ (4 if gd.get("log", false) else 0) + (8 if gd.has("step") else 0) + (16 if gd.get("whole", false) else 0)
+		ginfo[k * 4 + 3] = (1 if gd.get("int", false) else 0) + (2 if mutable else 0) 				+ (4 if gd.get("log", false) else 0) + (8 if gd.has("step") else 0) + (16 if gd.get("whole", false) else 0) \
+				+ (32 if gd.get("steps", false) else 0)
 	return ginfo
 
 

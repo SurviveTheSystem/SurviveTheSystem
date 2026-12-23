@@ -1636,11 +1636,17 @@ void k_repro(int i) {
 			if (n > 1 && (flags & 16) == 0 && rnd() >= P[P_LINKM]) {   // one stage only
 				t0 = min(int(rnd() * float(n)), n - 1);
 				t1 = t0 + 1;
-			}
+			} else if (n > 1 && (flags & 32) != 0) t0 = 1;   // a width or height, linked: the first stage keeps its size
 			for (int t = t0; t < t1; t++) {
 				float v = QGEN[qg + t * G + k];
 				float lo = GINFO[gb];
 				float hi = GINFO[gb + 1];
+				if ((flags & 32) != 0 && P[P_SSTEP] > 0.0) {   // by whole steps of size_step, at least one (EvoGenome._moved_size)
+					float ss = P[P_SSTEP];
+					float mv = max(floor(abs(z) * v / ss + 0.5), 1.0);
+					QGEN[qg + t * G + k] = min(max(floor(v / ss + 0.5) + (z >= 0.0 ? mv : -mv), 1.0) * ss, hi);
+					continue;
+				}
 				if ((flags & 4) != 0) v = clamp(v * exp(z), lo, hi);   // by a factor
 				else v = clamp(v + z * (hi - lo), lo, hi);
 				if ((flags & 1) != 0) v = (flags & 4) != 0 ? clamp(floor(v) + (rnd() < fract(v) ? 1.0 : 0.0), lo, hi) : round(v);   // (by a factor: random rounding, EvoGenome._moved)

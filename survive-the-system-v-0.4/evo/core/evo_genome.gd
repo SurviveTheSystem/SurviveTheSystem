@@ -119,8 +119,12 @@ static func make(overrides := {}) -> PackedFloat32Array:
 ## rng: the world's own random generator (each world is reproducible from its seed).
 ## locked: per gene, 1 = never mutates in this world (EvoWorld.locked; empty: none).
 ## A "whole" gene (aging speed) always changes in every stage.
+## Widths and heights ("steps" genes) move by whole steps of size_step m (rule size_step; 0:
+## by a factor, as other "log" genes), and a linked change moves every stage but the first:
+## what a child is born as (a seed's size, its cost) only changes by its own mutations.
 static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, rate: float,
-		linked := 0.5, locked := PackedByteArray(), stage_mut := 0.0) -> PackedFloat32Array:
+		linked := 0.5, locked := PackedByteArray(), stage_mut := 0.0,
+		size_step := 0.0) -> PackedFloat32Array:
 	var n := stage_count(g)
 	var G := EvoRegistry.gene_count()
 	var out := g.duplicate()
@@ -137,8 +141,13 @@ static func mutate(g: PackedFloat32Array, rng: RandomNumberGenerator, rate: floa
 			if n > 1 and not d.get("whole", false) and rng.randf() >= linked:   # one stage only
 				s0 = rng.randi_range(0, n - 1)
 				s1 = s0 + 1
+			elif n > 1 and d.get("steps", false):   # linked: the first stage keeps its size
+				s0 = 1
 			for s in range(s0, s1):
-				out[s * G + k] = _moved(d, out[s * G + k], z, rng)
+				if size_step > 0.0 and d.get("steps", false):
+					out[s * G + k] = _moved_size(d, out[s * G + k], z, size_step)
+				else:
+					out[s * G + k] = _moved(d, out[s * G + k], z, rng)
 	if stage_mut > 0.0 and rng.randf() < stage_mut:
 		if rng.randf() < 0.5:
 			out = add_stage(out, rng.randi_range(0, n - 1))
@@ -162,6 +171,14 @@ static func _moved(d: Dictionary, v: float, z: float, rng: RandomNumberGenerator
 	elif d.has("step"):
 		x = snappedf(x, d["step"])
 	return x
+
+
+## A width or height v moved by z (a share of v), in whole steps of `step` m: at least one,
+## up or down; never below one step.
+static func _moved_size(d: Dictionary, v: float, z: float, step: float) -> float:
+	var move := maxf(floorf(absf(z) * v / step + 0.5), 1.0)
+	var n := floorf(v / step + 0.5) + (move if z >= 0.0 else -move)
+	return minf(maxf(n, 1.0) * step, d["max"])
 
 
 ## Can what this genome makes differ from it? (A stage that makes seeds has a mutation rate.)

@@ -15,6 +15,8 @@ class_name EvoRegistry
 ##   step      its values go in steps of this (the GPU knows 0.1 only)
 ##   whole     true = one value for the whole plant: the same in every life stage
 ##   log       true = mutates by a factor (x e^N(0, mut)) instead of by a step
+##   steps     true = a width or a height: mutates by whole steps of the rule size_step, at least one
+##             (EvoGenome._moved_size); a change linked across life stages leaves the first one alone
 ##   label     shown in the UI
 ##   choices   (optional) labels of an int gene's values: shown as a drop-down
 
@@ -40,8 +42,8 @@ const BASE_GENES := [
 	# width (m), from the ground (no stem). Adult mass = height x width² (x leaf density:
 	# EvoLight.adult_mass).
 	# "log": mutation by a factor (small and big alike).
-	{"id": "max_size", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Adult height (m)"},
-	{"id": "width", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Adult width (m)"},
+	{"id": "max_size", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "steps": true, "label": "Adult height (m)"},
+	{"id": "width", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "steps": true, "label": "Adult width (m)"},
 	{"id": "mobility", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Mobility (speed)"},
 	{"id": "flight", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.03, "label": "Flight"},
 	{"id": "defence", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Defence"},
