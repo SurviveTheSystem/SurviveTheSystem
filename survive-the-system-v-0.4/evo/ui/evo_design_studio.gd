@@ -493,7 +493,7 @@ func _refresh_stages() -> void:
 			else:
 				lab.text = "germinates in light\n%.2f .. %.2f + room\nelse the seed dies" % [gr.x, minf(gr.y, 1.0)]
 			lab.tooltip_text = ("A seed: after its min time it grows into stage %d where it lies if that stage has room and the light " +
-					"there is near its best (best light %.2f / x germ_window); if not, the seed dies there. It builds " +
+					"there is near its best (best light %.2f, within its sprouting window); if not, the seed dies there. It builds " +
 					"nothing: the next body must be no heavier (the rest drops to the soil); its energy goes with it (what the new store " +
 					"can't hold: its reserve).") % [s + 2, EvoCosts.gene(gn, "light_opt")]
 			continue
@@ -1440,8 +1440,9 @@ func _update_costs() -> void:
 		_resp_chart.data = lr
 		_resp_chart.light = _env_light.value
 		_resp_chart.tooltip_text = ("An adult's leaves: energy they make (less their light damage) by light. Best light %.2f: their capacity, " +
-				"they make at most photo_rate x it, half of it at light %.2f; sun leaves make more but cost more to keep, shade leaves are " +
-				"cheap. Its curve peaks at its best light and falls again in stronger light") % [lr["opt"], lr["opt"]]
+				"sun leaves make more but cost more to keep, shade leaves are cheap. Its curve peaks at its best light, as high as its " +
+				"specialisation (%.2f), and falls in weaker and stronger light: the more specialised, the faster. The light axis is in ratios (half and " +
+				"double the light are as far from the peak); shaded: more than full sun. The top of the chart is fixed: the most leaves of this size can make in full sun") % [lr["opt"], EvoCosts.gene(genome, "specialisation")]
 		_resp_chart.queue_redraw()
 		var comp: float = lr["comp"]
 		var g2 := GridContainer.new()
@@ -2092,36 +2093,51 @@ class CurvePreview extends Control:
 
 
 ## Light response: gross energy vs light (yellow), what it burns (red line), the
-## compensation point (tick) and the light set above (white dashes).
+## compensation point (tick) and the light set above (white dashes). Light on a ratio (log)
+## axis, past full sun (shaded: no such light here): the curve is a Gaussian on it. The y axis
+## is fixed: its top is the most leaves of this size can make in full sun (photosynthesis, best
+## light and specialisation all 1), so the genes move the curve, not the axis.
 class ResponseChart extends Control:
+	const L_LO := 0.03
+	const L_HI := 4.0
 	var data := {}
 	var light := 1.0
 
 	func _ready() -> void:
-		custom_minimum_size = Vector2(0, 80)
+		custom_minimum_size = Vector2(0, 130)
+
+	func _x(l: float) -> float:
+		return log(clampf(l, L_LO, L_HI) / L_LO) / log(L_HI / L_LO) * size.x
 
 	func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.3))
 		if data.is_empty():
 			return
-		var cv: PackedFloat32Array = data["curve"]
 		var rd: float = data["rd"]
-		var top := maxf(maxf(data["pmax"], rd) * 1.1, 1e-4)
-		var h := size.y - 16
-		var y_of := func(v: float) -> float: return 4 + h - v / top * h
+		var top := maxf(float(data["unit"]), 1e-4)
+		var y0 := 14.0
+		var h := size.y - y0 - 16.0
+		var y_of := func(v: float) -> float: return y0 + h - clampf(v / top, 0.0, 1.0) * h
+		var font := get_theme_default_font()
+		var dim := Color(1, 1, 1, 0.5)
+		draw_rect(Rect2(_x(1.0), y0, size.x - _x(1.0), h), Color(1, 1, 1, 0.05))
+		for f in [0.5, 1.0]:
+			draw_line(Vector2(0, y_of.call(f * top)), Vector2(size.x, y_of.call(f * top)), Color(1, 1, 1, 0.12), 1.0)
+			draw_string(font, Vector2(4, y_of.call(f * top) - 2), "%.2f / s" % (f * top), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, dim)
+		for t in [[0.05, "0.05"], [0.1, "0.1"], [0.22, "0.22"], [0.5, "0.5"], [1.0, "full sun"], [2.0, "2"]]:
+			draw_line(Vector2(_x(t[0]), y0), Vector2(_x(t[0]), y0 + h), Color(1, 1, 1, 0.08), 1.0)
+			draw_string(font, Vector2(_x(t[0]) - 30, size.y - 3), t[1], HORIZONTAL_ALIGNMENT_CENTER, 60, 10, dim)
 		var pts := PackedVector2Array()
-		for k in cv.size():
-			pts.append(Vector2(k / float(cv.size() - 1) * size.x, y_of.call(cv[k])))
+		for k in 121:
+			var l := L_LO * pow(L_HI / L_LO, k / 120.0)
+			pts.append(Vector2(_x(l), y_of.call(float(data["amp"]) * EvoLight.response(l, data["opt"], data["spec"]))))
 		draw_polyline(pts, Color(1.0, 0.9, 0.35), 2.0, true)
 		draw_line(Vector2(0, y_of.call(rd)), Vector2(size.x, y_of.call(rd)), Color(0.95, 0.4, 0.35, 0.8), 1.0)
 		var comp: float = data["comp"]
 		if comp >= 0.0:
-			draw_line(Vector2(comp * size.x, y_of.call(rd) - 6), Vector2(comp * size.x, y_of.call(rd) + 6), Color.WHITE, 2.0)
-		draw_dashed_line(Vector2(light * size.x, 4), Vector2(light * size.x, 4 + h), Color(1, 1, 1, 0.5), 1.0, 4.0)
-		var font := get_theme_default_font()
-		draw_string(font, Vector2(4, size.y - 2), "dark", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
-		draw_string(font, Vector2(size.x - 50, size.y - 2), "full sun", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.5))
-		draw_string(font, Vector2(size.x - 80, y_of.call(rd) - 3), "burns", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.95, 0.5, 0.45))
+			draw_line(Vector2(_x(comp), y_of.call(rd) - 6), Vector2(_x(comp), y_of.call(rd) + 6), Color.WHITE, 2.0)
+		draw_dashed_line(Vector2(_x(light), y0), Vector2(_x(light), y0 + h), dim, 1.0, 4.0)
+		draw_string(font, Vector2(size.x - 34, y_of.call(rd) - 3), "burns", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.95, 0.5, 0.45))
 
 
 ## One life (EvoCosts.life): mass and energy over time, a tick per birth.

@@ -281,7 +281,7 @@ var systems: Array[EvoSystem] = []
 
 ## The physics of this world: change them per world to compare runs (EvoRunner sweeps).
 var rules := {
-	"photo_rate": 1.2,        # energy per second per unit of leaf: x light_opt x 0.5 x x exp((1 - x^light_falloff) / light_falloff), x = L / light_opt (EvoLight.response: peaks at its best light)
+	"photo_rate": 1.2,        # energy per second per unit of leaf: x light_opt x its light curve (EvoLight.response: a Gaussian on the log of light, peak at light_opt, as high as its specialisation)
 	"upkeep_base": 0.25,      # energy per second per unit of mass
 	"move_cost": 0.6,         # extra upkeep per unit of mass at mobility 1 (x how fast it goes)
 	"flight_cost": 1.2,       # extra upkeep per unit of mass at flight 1
@@ -311,7 +311,6 @@ var rules := {
 	"adult_room": 1.0,        # 1: a plant sprouts only where its adult body (its last life stage's) would fit among its neighbours' adult bodies (their cores and tops: EvoWorld.room_to_grow); 0: only its newborn body needs room
 	"exclusion": 0.0,         # 0 (default): crowns overlap; the same light layer shares, a lower one gets the shade of those above, seeds sprout under crowns. 1: overlapping crowns: the lower gets no light there; no seed sprouts in a crown
 	"crown_darkness": 1.5,    # how dark one crown is, whatever its size: light under n crowns = exp(-this x n) (1.5: 22%)
-	"light_falloff": 1.0,     # how fast photosynthesis falls in light stronger than a leaf's best light (EvoLight.response; higher: shade leaves do worse in sun)
 	"leaf_cost_exp": 0.5,     # leaf costs (photo_cost, growth_upkeep) x best light^this; income x best light (below 1: shade plants stay small)
 	"size_step": 0.25,        # widths and heights in steps of this many m, at least one step (0: off)
 	"side_light": 1.0,        # its sides make energy too: working area = top area + this x side area (π width x height), in the light at its top (0: top only)
@@ -322,7 +321,7 @@ var rules := {
 	"max_age": 2000.0,        # the lifespan (s) at aging speed 0.1 (gene age_speed; 0: immortal) ...
 	"min_age": 200.0,         # ... and at aging speed 1 (between: a straight line)
 	"aging_max_saving": 0.5,  # a plant's upkeep x (1 - this x its aging speed): 0 pays 100 %, 1 pays 1 - this (0.5: half)
-	"germ_window": 1.5,       # a plant sprouts (born, or out of a seed) only where the light is between its best light (light_opt) / this and x this
+	"germ_window": 1.5,       # a plant sprouts (born, or out of a seed) only where the light is between its best light (light_opt) / this and x this, at specialisation 0.5 (EvoLight.germ_factor: specialists closer, generalists further)
 	"mutation_scale": 1.0,    # x every agent's mutation gene (0 = no mutation)
 	"linked_mutation": 0.5,   # chance that a gene that mutates changes alike in every life stage; else in one stage only (EvoGenome.mutate)
 	"stage_mutation": 0.02,   # chance per child (x mutation_scale) that its genome gains a life stage (a copy of one) or loses one (EvoGenome.mutate)
@@ -1030,7 +1029,7 @@ const SHADED_OUT := "shaded out"
 ## Does this child sprout? "" = yes, else why not (a death cause). No dice: where it lands.
 ## - A seed (its first stage dormant) lands anywhere: it waits there (sys_lifecycle).
 ## - Anything else born that lives on light (photo > 0.05) needs light near its best where
-##   it's born (light_ok: light_opt / germ_window .. x germ_window). Placed agents (from < 0)
+##   it's born (light_ok: its best light, rule germ_window, its specialisation). Placed agents (from < 0)
 ##   don't.
 ## - A plant (doesn't move nor fly) doesn't sprout inside another plant's solid parts, nor
 ##   where its adult body wouldn't fit among its neighbours' (rule adult_room).
@@ -1047,7 +1046,7 @@ func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from
 		m += v
 	var s := EvoPopulation.size_of(m)
 	var bd := EvoLight.body(g, 0, s, light.lme)
-	if from >= 0 and sunny and not light_ok(light.sprout_light(at, bd.w), g[_gi_lo]):
+	if from >= 0 and sunny and not light_ok(light.sprout_light(at, bd.w), g[_gi_lo], g[_gi_spec]):
 		return SEED_FAIL
 	if plant and solid and not (fits(-1, at, bd) and room_to_grow(-1, at, adult_body(g, 0, EvoGenome.stage_count(g)))):
 		return SEED_SPACE                         # it would sprout inside another plant, or never have room to grow
@@ -1300,11 +1299,12 @@ var _gi_dorm := EvoRegistry.index_of("dormant")
 
 
 ## Germination (rule germ_window): light L (0..1, EvoLight.sprout_light) near best light lo:
-## lo / germ_window <= L <= lo x germ_window (as the GPU's light_ok, EvoCosts).
-func light_ok(l: float, lo: float) -> bool:
-	var wdw := maxf(float(rules.get("germ_window", 1.5)), 1.0)
+## lo / w <= L <= lo x w, w from its specialisation s (EvoLight.germ_factor; as the GPU's light_ok, EvoCosts).
+func light_ok(l: float, lo: float, s: float) -> bool:
+	var wdw := EvoLight.germ_factor(s, float(rules.get("germ_window", 1.5)))
 	return l >= lo / wdw - 1e-6 and l <= lo * wdw + 1e-6
 var _gi_lo := EvoRegistry.index_of("light_opt")
+var _gi_spec := EvoRegistry.index_of("specialisation")
 var _gi_h := EvoRegistry.index_of("max_size")
 var _gi_w := EvoRegistry.index_of("width")
 var _gi_mob := EvoRegistry.index_of("mobility")

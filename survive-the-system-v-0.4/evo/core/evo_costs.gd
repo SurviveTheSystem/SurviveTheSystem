@@ -111,7 +111,7 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 	var lo := gene(g, "light_opt")                # its leaves' capacity: they make x lo
 	var lc := pow(maxf(lo, 1e-3), float(rules.get("leaf_cost_exp", 0.5)))   # ... and cost x lo^leaf_cost_exp
 	var photo_in := photo * work * lo * float(rules.photo_rate) * float(env.get("share", 1.0)) \
-			* EvoLight.response(light, lo, float(rules.get("light_falloff", 1.0)))
+			* EvoLight.response(light, lo, gene(g, "specialisation"))
 	var leaf_cost := photo * leaf * lc * float(rules.photo_cost)
 	var burn := 0.0                               # (too much light: in the curve itself, EvoLight.response)
 	var bite := gene(g, "bite") * float(rules.bite_rate) * maxf(s, 0.2) * eating   # mass / s
@@ -216,7 +216,9 @@ static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 ## what its leaves make less their light damage): pmax = its best, at light `best`, alpha =
 ## initial slope, half = light at half of pmax,
 ## rd = what it burns in the dark (leaves + body + defence + motion), comp = light where
-## gross = rd (-1: never), opt = light where the net is best (1: always full sun).
+## gross = rd (-1: never), opt = its best light (gene), spec = its specialisation, amp = what its
+## leaves make x their curve (EvoLight.response), unit = the most leaves of this size can make in
+## full sun (photo, best light and specialisation all 1): the chart's fixed scale.
 static func light_response(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dictionary:
 	var m := adult_mass(g, rules)
 	var e := env.duplicate()
@@ -253,7 +255,10 @@ static func light_response(g: PackedFloat32Array, rules: Dictionary, env := {}) 
 			else:
 				lo = e["light"]
 		return hi
-	return {"pmax": pmax, "best": best, "full": full, "alpha": alpha, "half": reach.call(pmax * 0.5),
+	var sp := gene(g, "specialisation")
+	e["light"] = maxf(t, 1e-3)                    # (at its peak: response = sp)
+	var amp: float = energy_at(g, m, rules, e)["light_in"] / maxf(sp, 1e-3)
+	return {"amp": amp, "unit": amp / maxf(gene(g, "photo") * t, 1e-6), "spec": sp, "pmax": pmax, "best": best, "full": full, "alpha": alpha, "half": reach.call(pmax * 0.5),
 			"rd": rd, "comp": reach.call(rd), "curve": curve, "opt": t}
 
 
@@ -483,7 +488,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 				var ns: PackedFloat32Array = stages[stage + 1]
 				var l := float(env.get("light", float(rules.light))) / maxf(float(rules.light), 1e-6)
 				go = dm <= 1e-4 and (gene(ns, "dormant") > 0.5 or not is_plant(ns) or gene(ns, "photo") <= 0.05
-						or light_ok(l, gene(ns, "light_opt"), rules))
+						or light_ok(l, gene(ns, "light_opt"), gene(ns, "specialisation"), rules))
 				if not go:
 					end = "seed dies at %.0f s: can't germinate here (%s)" % [t, "its next body is heavier" if dm > 1e-4 else "light off its best"]
 					break
@@ -558,15 +563,15 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			"stage_masses": masses, "stage_budgets": _per_stage(by), "jumps": jumps, "stages_reached": stage + 1}
 
 
-## Germination (EvoWorld.light_ok): light l (0..1 of the sky) near best light lo.
-static func light_ok(l: float, lo: float, rules: Dictionary) -> bool:
-	var wdw := maxf(float(rules.get("germ_window", 1.5)), 1.0)
+## Germination (EvoWorld.light_ok): light l (0..1 of the sky) near best light lo, for specialisation s.
+static func light_ok(l: float, lo: float, s: float, rules: Dictionary) -> bool:
+	var wdw := EvoLight.germ_factor(s, float(rules.get("germ_window", 1.5)))
 	return l >= lo / wdw - 1e-6 and l <= lo * wdw + 1e-6
 
 
-## The light window where a stage sprouts (rule germ_window): [lo / w, lo x w].
+## The light window where a stage sprouts (EvoLight.germ_factor): [lo / w, lo x w].
 static func germ_range(g: PackedFloat32Array, rules: Dictionary) -> Vector2:
-	var wdw := maxf(float(rules.get("germ_window", 1.5)), 1.0)
+	var wdw := EvoLight.germ_factor(gene(g, "specialisation"), float(rules.get("germ_window", 1.5)))
 	var lo := gene(g, "light_opt")
 	return Vector2(lo / wdw, lo * wdw)
 
@@ -622,8 +627,8 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 		var under := exp(-float(rules.get("crown_darkness", 1.5)))
 		var gr := germ_range(sprouter, rules)
 		var out_frac := reach / maxf(crown + reach, 1e-6)   # (beyond its crown: the last `reach` of the spread)
-		if not light_ok(under, gene(sprouter, "light_opt"), rules) and out_frac < 0.3:
-			out.append("Only %d%% of its seeds land beyond its own crown (up to %.1f m beyond its edge, %.1f m from its centre); under it the light (%.2f) is off what they sprout in (%.2f .. %.2f, best light / x germ_window). Lighter seeds spread further; or a narrower crown, or a best light for its first stage that fits its own shade." % [
+		if not light_ok(under, gene(sprouter, "light_opt"), gene(sprouter, "specialisation"), rules) and out_frac < 0.3:
+			out.append("Only %d%% of its seeds land beyond its own crown (up to %.1f m beyond its edge, %.1f m from its centre); under it the light (%.2f) is off what they sprout in (%.2f .. %.2f, around its best light). Lighter seeds spread further; or a narrower crown, or a best light for its first stage that fits its own shade." % [
 					roundi(100.0 * out_frac), reach, crown + reach, under, gr.x, gr.y])
 		if gr.y < 1.0 and gr.x > under * under:
 			out.append("Its seedlings sprout only in light %.2f .. %.2f: neither in the open (1) nor under two crowns (%.2f)." % [gr.x, gr.y, under * under])

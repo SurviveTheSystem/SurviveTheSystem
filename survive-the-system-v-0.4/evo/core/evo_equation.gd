@@ -54,7 +54,7 @@ static func values(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 		var gs := EvoGenome.stage(g, k)
 		if EvoCosts.gene(gs, "dormant") > 0.5:
 			continue
-		if EvoCosts.is_plant(gs) and EvoCosts.gene(gs, "photo") > 0.05 and not EvoCosts.light_ok(light, EvoCosts.gene(gs, "light_opt"), rules):
+		if EvoCosts.is_plant(gs) and EvoCosts.gene(gs, "photo") > 0.05 and not EvoCosts.light_ok(light, EvoCosts.gene(gs, "light_opt"), EvoCosts.gene(gs, "specialisation"), rules):
 			var w := EvoCosts.germ_range(gs, rules)
 			out.why = "Its seeds don't sprout in this light (%.2f): they need %.2f to %.2f." % [light, w.x, minf(w.y, 1.0)]
 			return out

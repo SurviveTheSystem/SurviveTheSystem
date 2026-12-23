@@ -556,18 +556,29 @@ func _fill_exp() -> void:
 		_exp[i] = exp(-EXP_MAX * (i + 0.5) / EXP_N)
 
 
-## Its leaves' light curve, one gene (lo: light_opt, their best light). Per unit of leaf and
-## of photo, at light L (sky x the leaves above), x = L / lo, k = rule light_falloff:
-##     energy in  = photo_rate x lo x 0.5 x x x exp((1 - x^k) / k)   (response)
+## Its leaves' light curve: a Gaussian on the log of light (half its best light and twice it
+## count the same; no light: nothing). Per unit of leaf and of photo, at light L (sky x the
+## leaves above), lo = gene light_opt, s = gene specialisation:
+##     energy in  = photo_rate x lo x s x exp(-(ln(L / lo) / width)² / 2)     (response)
+##     width      = SPREAD / s
 ##     costs      = photo_cost x lo^leaf_cost_exp      (and the other leaf upkeep)
-## It peaks exactly at L = lo (photo_rate x lo / 2), and falls on both sides: too little light
-## for its leaves, or too much (shade leaves in full sun), the faster the higher k.
-static func response(L: float, lo: float, k: float) -> float:
+## It peaks at L = lo, s high: a specialist (s 1) makes the most there and little elsewhere, a
+## generalist less, but in more lights. (0.52: s 0.5 is close to the curve used before.)
+const SPREAD := 0.52
+
+
+static func response(L: float, lo: float, s: float) -> float:
 	if L <= 0.0:
 		return 0.0
-	var x := L / maxf(lo, 1e-3)
-	k = maxf(k, 0.05)
-	return 0.5 * x * exp((1.0 - pow(x, k)) / k)
+	var z := log(L / maxf(lo, 1e-3)) * s / SPREAD
+	return s * exp(-0.5 * z * z)
+
+
+## How far from its best light a plant sprouts (x or /): rule germ_window at specialisation
+## 0.5, wider for generalists, narrower for specialists (as its curve: always down to the same
+## share of its peak).
+static func germ_factor(s: float, germ_window: float) -> float:
+	return pow(maxf(germ_window, 1.0), 0.5 / maxf(s, 1e-3))
 
 
 ## Shade (0..1) at p for a body this tall (movers: they get the leaves above them).

@@ -22,6 +22,7 @@ const PARAMS := [
 	["width", "Width W (m)", 0.25, 40.0, true, "gene", "Gene width: the adult's width"],
 	["max_size", "Height H (m)", 0.25, 40.0, true, "gene", "Gene max_size: the adult's height (from the ground, no stem)"],
 	["light_opt", "Best light", 0.05, 3.0, true, "gene", "Its leaves' capacity (gene light_opt)"],
+	["specialisation", "Specialisation", 0.05, 1.0, true, "gene", "Gene specialisation: how high its light curve peaks at its best light; higher = narrower"],
 	["photo", "Photosynthesis", 0.0, 1.0, false, "gene", "Gene photo"],
 	["growth", "Growth", 0.01, 1.0, true, "gene", "Gene growth (growth_upkeep is paid on it)"],
 	["age_speed", "Aging speed", 0.0, 1.0, false, "gene", "Gene age_speed (steps of 0.1): higher = shorter life, cheaper upkeep (rule aging_max_saving)"],
@@ -29,7 +30,6 @@ const PARAMS := [
 	["canopy", "Canopy top (m)", 0.0, 50.0, false, "light", "Height of the canopy around it (0: none, it is in the open)"],
 	["below", "Light below", 0.0, 1.0, false, "light", "Light 4 m or more under the canopy top"],
 	["photo_rate", "photo_rate", 0.0, 3.0, false, "rule", ""],
-	["light_falloff", "light_falloff", 0.1, 4.0, true, "rule", ""],
 	["leaf_cost_exp", "leaf_cost_exp", 0.0, 1.5, false, "rule", ""],
 	["photo_cost", "photo_cost", 0.0, 1.0, false, "rule", ""],
 	["leaf_mass_exp", "leaf_mass_exp", 0.0, 1.0, false, "rule", ""],
@@ -40,10 +40,10 @@ const PARAMS := [
 	["branch_height_exp", "branch_height_exp", 0.0, 3.0, false, "rule", ""],
 	["crown_height_cost", "crown_height_cost", 0.0, 1.0, false, "rule", ""],
 ]
-const GENE_START := {"width": 5.0, "max_size": 4.0, "light_opt": 0.8, "photo": 1.0,
+const GENE_START := {"width": 5.0, "max_size": 4.0, "light_opt": 0.8, "specialisation": 0.5, "photo": 1.0,
 		"growth": 0.1, "age_speed": 0.6}
 const LIGHT_START := {"sky": 1.0, "canopy": 0.0, "below": 0.2}
-const GENE_KEYS := ["width", "max_size", "light_opt", "photo", "growth", "age_speed"]
+const GENE_KEYS := ["width", "max_size", "light_opt", "specialisation", "photo", "growth", "age_speed"]
 
 var world: EvoWorld                            # its rules: the starting point ("World rules")
 var v := {}                                    # every slider's value

@@ -54,9 +54,11 @@ const BASE_GENES := [
 	{"id": "comp_3", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.1, "mut": 0.05, "label": "Body δ"},
 	# METABOLISM
 	{"id": "photo", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.8, "mut": 0.04, "label": "Photosynthesis"},
-	# Its leaves' light curve (EvoLight.response): their capacity, and the light at which they
-	# make half of it (low: shade leaves, cheap, scorched in full sun; high: sun leaves)
+	# Its leaves' light curve (EvoLight.response), a Gaussian on the log of light: where it
+	# peaks (also their capacity: low: shade leaves, cheap, scorched in full sun; high: sun leaves)
 	{"id": "light_opt", "group": "metabolism", "min": 0.05, "max": 3.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Best light for its leaves (1 = full sun)"},
+	# ... and its peak's height (at most 1); its width follows: twice as high, half as wide
+	{"id": "specialisation", "group": "metabolism", "min": 0.05, "max": 1.0, "default": 0.5, "mut": 0.06, "log": true, "label": "Specialisation to its best light (peak height; higher = narrower)"},
 	{"id": "uptake", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Root uptake (soil)"},
 	{"id": "bite", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Bite (eating others)"},
 	{"id": "digest", "group": "metabolism", "min": 0.05, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Digestion efficiency"},

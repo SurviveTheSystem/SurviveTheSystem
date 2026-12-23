@@ -479,7 +479,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[58] = float(r.get("min_age", EvoRegistry.MIN_AGE))
 	p[60] = float(r.get("branch_support", 0.08))
 	p[61] = float(r.get("crown_height_cost", 0.2))
-	p[34] = float(r.get("light_falloff", 1.0))
+	p[34] = 0.0                                   # (unused: was light_falloff)
 	p[35] = float(r.get("leaf_cost_exp", 0.5))
 	p[36] = float(r.get("size_step", 0.25))
 	p[32] = float(r.get("side_light", 1.0))
@@ -545,7 +545,8 @@ static func _defines() -> String:
 	d.append("#define NI %d" % EvoPopulation.NI)
 	d.append("#define NA %d" % EvoBrainDefs.ACTIONS.size())
 	d.append("#define NCONS %d" % EvoBrainDefs.CONSIDERATIONS)
-	var genes := {"G_PHOTO": "photo", "G_LOPT": "light_opt", "G_UPTAKE": "uptake", "G_BITE": "bite",
+	d.append("#define LSPREAD %f" % EvoLight.SPREAD)
+	var genes := {"G_PHOTO": "photo", "G_LOPT": "light_opt", "G_SPEC": "specialisation", "G_UPTAKE": "uptake", "G_BITE": "bite",
 			"G_DIGEST": "digest", "G_DIET": "diet_0", "G_SCAV": "scavenge", "G_RANGE": "sense_range",
 			"G_SMELL": "smell", "G_GROWTH": "growth",
 			"G_SEEDS": "seeds", "G_DORM": "dormant", "G_STIME": "stage_time", "G_SRES": "stage_reserve", "G_LITTER": "litter",

@@ -200,9 +200,8 @@ layout(push_constant, std430) uniform PC {
 #define P_SPREAD 29
 #define P_MG_CELL 30
 #define P_SG_CELL 31
-#define P_GWIN 33                                // rule germ_window: sprouts where light is within best light / this .. x this (light_ok)
+#define P_GWIN 33                                // rule germ_window: sprouts where light is within best light / this .. x this, at specialisation 0.5 (light_ok)
 #define P_SIDE 32                                // rule side_light: working area = top + this x side area
-#define P_FALL 34                                // rule light_falloff: how fast the light curve falls past its best light
 #define P_LCEXP 35                               // rule leaf_cost_exp: leaf costs x best light^this
 #define P_SSTEP 36                               // rule size_step: width and height in steps of this (and at least this)
 #define P_LAYERH 38                              // rule light_layer: height layers this thick (m)
@@ -709,9 +708,10 @@ bool in_canopy(int i) {
 	int t = ai(i, I_TIER);
 	return ai(i, I_STATE) == ALIVE && t != 2 && (t == 0 || GEN[i * G + G_PHOTO] > 0.05);
 }
-// Germination (EvoWorld.light_ok): light L near best light lo, lo / germ_window .. x germ_window
-bool light_ok(float L, float lo) {
-	float wdw = max(P[P_GWIN], 1.0);
+// Germination (EvoWorld.light_ok): light L near best light lo, further for a low
+// specialisation s (EvoLight.germ_factor)
+bool light_ok(float L, float lo, float s) {
+	float wdw = pow(max(P[P_GWIN], 1.0), 0.5 / max(s, 1e-3));
 	return L >= lo / wdw - 1e-6 && L <= lo * wdw + 1e-6;
 }
 // Its tier from its genes at o (EvoPopulation._tier_of): 2 dormant, 1 moves, 0 not
@@ -807,11 +807,12 @@ float sprout_light(vec3 p, float h) {
 	return exp(-(LABOVE[o] + float(LDARK[o]) / LS));
 }
 float shade_at(vec3 p, float h) { return exp(-LABOVE[light_slot(p, h)]); }
-// Its leaves' light curve (EvoLight.response): energy in per unit of leaf x lo: x / (1 + x²),
-// x = L / lo (peaks at L = lo)
-float response(float L, float lo) {
-	float x = L / max(lo, 1e-3), k = max(P[P_FALL], 0.05);
-	return L > 0.0 ? 0.5 * x * exp((1.0 - pow(x, k)) / k) : 0.0;
+// Its leaves' light curve (EvoLight.response): energy in per unit of leaf x lo: a Gaussian on
+// the log of light, peak at L = lo, s (its specialisation) high, LSPREAD / s wide
+float response(float L, float lo, float s) {
+	if (L <= 0.0) return 0.0;
+	float z = log(L / max(lo, 1e-3)) * s / LSPREAD;
+	return s * exp(-0.5 * z * z);
 }
 
 // ---- scent (EvoScent)
@@ -1302,7 +1303,7 @@ void k_metab_request(int i) {
 	float e = af(i, F_ENERGY);
 	if (ai(i, I_TIER) == 0) {
 		float Lt = P[P_SKY] * af(i, F_LIGHT);
-		float pr = response(Lt, lo) * af(i, F_SHARE);
+		float pr = response(Lt, lo, GEN[o + G_SPEC]) * af(i, F_SHARE);
 		float lc = pow(max(lo, 1e-3), P[P_LCEXP]);           // its leaves cost x best light^leaf_cost_exp
 		float side = P[P_GUP] * GEN[o + G_GROWTH] * leaf    // its growth capacity (rule growth_upkeep)
 				* lc                                         // x best light^leaf_cost_exp
@@ -1318,7 +1319,7 @@ void k_metab_request(int i) {
 		if (photo > 0.0) {                        // in the canopy (photo > 0.05): its shade from there
 			float sh = af(i, F_LIGHT);
 			if (photo <= 0.05) { sh = shade_at(pos_of(i), bd.w); saf(i, F_LIGHT, sh); saf(i, F_SHARE, 1.0); }
-			pr = response(P[P_SKY] * sh, lo) * af(i, F_SHARE);
+			pr = response(P[P_SKY] * sh, lo, GEN[o + G_SPEC]) * af(i, F_SHARE);
 		}
 		e += photo * (work * lo * pr * P[P_PHOTO_RATE] - leaf * pow(max(lo, 1e-3), P[P_LCEXP]) * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step
 				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
@@ -1469,7 +1470,7 @@ void k_life(int i) {
 		if (LIFE[b + G_DORM] <= 0.5 && LIFE[b + G_MOB] <= 0.05 && LIFE[b + G_FLY] <= 0.05) {
 			vec4 bd = body_v(LIFE[b + G_MAXS], LIFE[b + G_WIDTH], size_of(m2), leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]));
 			if ((solid_on() && !(fits(i, pos_of(i), bd, 0.0) && room_to_grow(i, pos_of(i), adult_of(i), -1, false)))
-					|| (LIFE[b + G_PHOTO] > 0.05 && !light_ok(sprout_light(pos_of(i), bd.w), LIFE[b + G_LOPT]))) {
+					|| (LIFE[b + G_PHOTO] > 0.05 && !light_ok(sprout_light(pos_of(i), bd.w), LIFE[b + G_LOPT], LIFE[b + G_SPEC]))) {
 				kill_h(i, H_SEED_DUD);            // no room, or light off its best: it dies (sys_lifecycle)
 				return;
 			}
@@ -1819,7 +1820,7 @@ void k_spawn(int q) {
 		float s0 = size_of(body.x + body.y + body.z + body.w);
 		vec4 bd0 = body_q(qg, s0);
 		float sl = sprout_light(p, bd0.w);
-		if (born && sunny && !light_ok(sl, QGEN[qg + G_LOPT])) {
+		if (born && sunny && !light_ok(sl, QGEN[qg + G_LOPT], QGEN[qg + G_SPEC])) {
 			int c = soil_cell(p);
 			for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
 			atomicAdd(HDR[H_SEED_FAIL], 1);

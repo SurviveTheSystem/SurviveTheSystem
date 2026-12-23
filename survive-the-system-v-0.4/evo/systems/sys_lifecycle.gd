@@ -19,6 +19,7 @@ var _sres := EvoRegistry.index_of("stage_reserve")
 var _dorm := EvoRegistry.index_of("dormant")
 var _photo := EvoRegistry.index_of("photo")
 var _lo := EvoRegistry.index_of("light_opt")
+var _spec := EvoRegistry.index_of("specialisation")
 var _mob := EvoRegistry.index_of("mobility")
 var _fly := EvoRegistry.index_of("flight")
 
@@ -71,7 +72,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 				if not nd and nplant:
 					var bd := EvoLight.body(p.life, b, EvoPopulation.size_of(m2), lme)
 					if (w.solid and not (w.fits(i, p.pos[i], bd, true) and w.room_to_grow(i, p.pos[i], w.adult_of(i)))) or (p.life[b + _photo] > 0.05
-							and not w.light_ok(w.light.sprout_light(p.pos[i], bd.w), p.life[b + _lo])):
+							and not w.light_ok(w.light.sprout_light(p.pos[i], bd.w), p.life[b + _lo], p.life[b + _spec])):
 						w.kill(i, EvoWorld.SEED_DUD)  # no room, or light off its best: it dies
 						continue
 				w.change_stage(i, s)

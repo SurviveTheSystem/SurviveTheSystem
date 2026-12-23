@@ -84,8 +84,8 @@ func _process(_delta: float) -> void:
 	if p.gene(i, "photo") > 0.0:
 		var lo := p.gene(i, "light_opt")
 		var L: float = world.soil.light * p.light[i]
-		lines.append("light %.2f (sky %.2f x shade %.2f)   best light %.2f   share %.2f   photosynthesis x%.2f" % [
-				L, world.soil.light, p.light[i], lo, p.share[i], lo * EvoLight.response(L, lo, float(world.rules.get("light_falloff", 1.0))) * p.share[i]])
+		lines.append("light %.2f (sky %.2f x shade %.2f)   best light %.2f   specialisation %.2f   share %.2f   photosynthesis x%.2f" % [
+				L, world.soil.light, p.light[i], lo, p.gene(i, "specialisation"), p.share[i], lo * EvoLight.response(L, lo, p.gene(i, "specialisation")) * p.share[i]])
 	_text.text = "\n".join(lines)
 	if _genes.visible:
 		_genes.text = _gene_list(i)

@@ -62,12 +62,13 @@ func setup(designs: Array, p_rules: Dictionary, env := {}) -> void:
 			s.classes.append({"g": gs, "mass": m, "R": bd.z, "A": PI * bd.z * bd.z, "h": bd.w, "low": maxf(bd.w - top, 0.0),
 					"layer": EvoLight.layer_of(bd.w, lh), "life": life if life > 0.0 else 1e9, "n": 0.0})
 		s.lo = EvoCosts.gene(s.classes[0].g, "light_opt")
+		s.spec = EvoCosts.gene(s.classes[0].g, "specialisation")
 		s.adult = s.classes[-1]
 		s.K = 1.0 / (s.adult.A / EvoEquation.PACK + 1.0 / maxf(EvoEquation.soil_adults(last, s.adult.mass, soil), 1e-9))
 		sp.append(s)
 	for i in sp.size():                           # the stands (their T: in the light they do best in)
 		if sp[i].ok:
-			var v := _life(i, clampf(sp[i].lo, 0.02, 1.0) if not EvoCosts.light_ok(light, sp[i].lo, rules) else light)
+			var v := _life(i, clampf(sp[i].lo, 0.02, 1.0) if not EvoCosts.light_ok(light, sp[i].lo, sp[i].spec, rules) else light)
 			sp[i].T = v.T if v.T > 0.0 else 100.0
 			for k in sp[i].classes.size():
 				var c: Dictionary = sp[i].classes[k]
@@ -148,11 +149,11 @@ func among(i: int, N: PackedFloat64Array) -> Dictionary:
 		if dk[b] <= 1e-9:
 			continue
 		var l := light * exp(-b * BIN)
-		if EvoCosts.light_ok(l, s.lo, rules):
+		if EvoCosts.light_ok(l, s.lo, s.spec, rules):
 			hit += dk[b]
 			lsum += dk[b] * l
 			for j in sp.size():
-				if j != i and sp[j].ok and EvoCosts.light_ok(l, sp[j].lo, rules):
+				if j != i and sp[j].ok and EvoCosts.light_ok(l, sp[j].lo, sp[j].spec, rules):
 					shared[j] += dk[b]
 	if hit <= 1e-6:
 		return {"r": -0.05, "K": s.K * 1e-3, "w": 0.0}
