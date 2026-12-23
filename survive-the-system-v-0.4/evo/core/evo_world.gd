@@ -31,39 +31,42 @@ var strategies := {}
 ## at sowing. GPU engine: kept there (lineage_stats() reads it).
 const LIN_MAX := 4096
 ## Individuals (the strategy analysis): every plant that dies is written in death_log, a
-## ring of the last DLOG_MAX deaths, DLS floats each: the DLOG_GENES genes as it had them,
+## ring of the last DLOG_MAX deaths, DLS floats each: the DLOG_GENES traits of its last life stage,
 ## then lineage, offspring established, age, mass, size, time of death, height, 0.
-## sample_living(): living plants, the same layout but ... size, light, height, crown.
+## sample_living(): living plants, the same layout but ... size, light, height, crown,
+## and the traits of the life stage analysed (ana_stage).
 const DLOG_MAX := 32768
 const DLS := 28
-const DLOG_NG := 20                            # genes per record (EvoStrategies.RANDOM_GENES)
+const DLOG_NG := 20                            # traits per record (EvoStrategies.TRAITS)
 static var DLOG_GENES := _dlog_genes()
 var death_log := PackedFloat32Array()          # (sized at the first death)
 var death_n := 0                               # deaths written so far (the ring: death_n % DLOG_MAX)
 var sow_time := 0.0                            # the last sowing (reset_lineage_stats)
 var lin_base := -1
 var lin_stats := {}
-## Clades (descent): every agent carries one, inherited at birth. A child whose genes
-## drifted more than CLADE_R (the sown genes, DLOG_GENES, each scaled to its sowing range as
-## the genetic groups: EvoStats) from its clade's founder founds a new clade, a branch of its
-## parent's. A placed design starts a root clade (one per lineage and genome). Per clade:
-## its parent (-1: a root), when it was founded, its founder's scaled genes (CLADE_NG).
+## Clades (descent): every agent carries one, inherited at birth. A child whose genes, in any
+## life stage, drifted more than CLADE_R (the DLOG_GENES traits, each scaled to its sowing range
+## as the genetic groups: EvoStats) from its clade's founder founds a new clade, a branch of its
+## parent's. Another number of life stages: always a new clade. A placed design starts a root clade (one per lineage and genome). Per clade:
+## its parent (-1: a root), when it was founded, its founder's scaled genes (CLADE_NF:
+## CLADE_NG per life stage, 0 past its last).
 ## GPU engine: the table is kept there too (EvoGpu: "clade"), read back by clades_sync().
 const CLADE_MAX := 8192
 const CLADE_NG := DLOG_NG
+const CLADE_NF := CLADE_NG * EvoRegistry.MAX_STAGES
 const CLADE_R := 0.2
 static var CLADE_SCALE := _clade_scale()      # per gene: log (1/0), 1 / span (0: unused slot)
 var clade_parent := PackedInt32Array()
 var clade_born := PackedFloat32Array()
 var clade_line := PackedInt32Array()           # the lineage it descends from (its root's)
-var clade_found := PackedFloat32Array()        # CLADE_NG per clade
+var clade_found := PackedFloat32Array()        # CLADE_NF per clade
 
 
 static func _clade_scale() -> PackedFloat32Array:
 	var out := PackedFloat32Array()
 	out.resize(CLADE_NG * 2)
-	for g in mini(CLADE_NG, EvoStrategies.RANDOM_GENES.size()):
-		var r: Array = EvoStrategies.RANDOM_GENES[g]
+	for g in mini(CLADE_NG, EvoStrategies.TRAITS.size()):
+		var r: Array = EvoStrategies.TRAITS[g]
 		var lg: bool = r[3] == "log"
 		var lo := float(r[1])
 		var hi := float(r[2])
@@ -72,22 +75,27 @@ static func _clade_scale() -> PackedFloat32Array:
 	return out
 
 
-## Genome g (at offset o) scaled as clades compare genes.
-static func clade_genes(g: PackedFloat32Array, o: int) -> PackedFloat32Array:
+## Genome g (at offset o, n life stages) scaled as clades compare genes (CLADE_NF).
+static func clade_genes(g: PackedFloat32Array, o: int, n: int) -> PackedFloat32Array:
 	var x := PackedFloat32Array()
-	x.resize(CLADE_NG)
-	for k in CLADE_NG:
-		var v := g[o + DLOG_GENES[k]]
-		x[k] = (log(maxf(v, 1e-4)) if CLADE_SCALE[2 * k] > 0.5 else v) * CLADE_SCALE[2 * k + 1]
+	x.resize(CLADE_NF)
+	var G := EvoRegistry.gene_count()
+	for s in n:
+		for k in EvoStrategies.TRAITS.size():
+			var gi := DLOG_GENES[k]
+			var v := g[o + s * G + gi] if gi < G else float(n)
+			x[s * CLADE_NG + k] = (log(maxf(v, 1e-4)) if CLADE_SCALE[2 * k] > 0.5 else v) * CLADE_SCALE[2 * k + 1]
 	return x
 
 
-## Most a scaled gene of g differs from clade c's founder.
-func clade_dist(x: PackedFloat32Array, c: int) -> float:
+## Most a scaled gene of x (n life stages) differs from clade c's founder, in any stage (another
+## number of stages: that trait differs already in the first).
+func clade_dist(x: PackedFloat32Array, n: int, c: int) -> float:
 	var d := 0.0
-	var b := c * CLADE_NG
-	for k in CLADE_NG:
-		d = maxf(d, absf(x[k] - clade_found[b + k]))
+	var b := c * CLADE_NF
+	for s in n:
+		for k in EvoStrategies.TRAITS.size():
+			d = maxf(d, absf(x[s * CLADE_NG + k] - clade_found[b + s * CLADE_NG + k]))
 	return d
 
 
@@ -102,20 +110,21 @@ func _clade_new(x: PackedFloat32Array, parent_clade: int, line: int) -> int:
 
 
 ## A child's clade: its parent's, or a new branch of it if it drifted far from its founder.
-func clade_for_birth(g: PackedFloat32Array, o: int, parent_clade: int, line: int) -> int:
-	var x := clade_genes(g, o)
+func clade_for_birth(g: PackedFloat32Array, o: int, n: int, parent_clade: int, line: int) -> int:
+	var x := clade_genes(g, o, n)
 	if parent_clade < 0 or parent_clade >= clade_parent.size():
 		return _clade_new(x, -1, line)
-	if clade_dist(x, parent_clade) <= CLADE_R:
+	if clade_dist(x, n, parent_clade) <= CLADE_R:
 		return parent_clade
 	return _clade_new(x, parent_clade, line)
 
 
 ## A placed design's clade: a root of this lineage as alike, or a new root.
 func clade_for_place(design: PackedFloat32Array, line: int) -> int:
-	var x := clade_genes(design, 0)
+	var n := EvoGenome.stage_count(design)
+	var x := clade_genes(design, 0, n)
 	for c in clade_parent.size():
-		if clade_parent[c] < 0 and clade_line[c] == line and clade_dist(x, c) <= 1e-4:
+		if clade_parent[c] < 0 and clade_line[c] == line and clade_dist(x, n, c) <= 1e-4:
 			return c
 	return _clade_new(x, -1, line)
 
@@ -162,7 +171,7 @@ func clades_keep(keep: PackedByteArray) -> PackedInt32Array:
 			np.append(map[pa] if pa >= 0 else -1)
 			nb.append(clade_born[c])
 			nl.append(clade_line[c])
-			nf.append_array(clade_found.slice(c * CLADE_NG, (c + 1) * CLADE_NG))
+			nf.append_array(clade_found.slice(c * CLADE_NF, (c + 1) * CLADE_NF))
 	clade_parent = np
 	clade_born = nb
 	clade_line = nl
@@ -202,7 +211,7 @@ func clades_compact() -> void:
 			np.append(-1)
 			nb.append(0.0)
 			nl.append(clade_line[c])
-			nf.append_array(clade_found.slice(c * CLADE_NG, (c + 1) * CLADE_NG))
+			nf.append_array(clade_found.slice(c * CLADE_NF, (c + 1) * CLADE_NF))
 		pop.clade[i] = map[c]
 	clade_parent = np
 	clade_born = nb
@@ -420,7 +429,8 @@ func soil_level() -> PackedFloat32Array:
 
 
 ## Changes rules then rebuilds the soil (before any agent is placed).
-## Per lineage of the living: [count, biomass, then the sum of each gene in `genes`]
+## Per lineage of the living: [count, biomass, then the sum of each trait in `genes`
+## (trait_index), in the life stage analysed (ana_stage)]
 ## (PackedFloat64Array). Reads the GPU when on it (not the whole state).
 func lineage_summary(genes: PackedInt32Array) -> Dictionary:
 	if engine != null:
@@ -428,7 +438,6 @@ func lineage_summary(genes: PackedInt32Array) -> Dictionary:
 	var out := {}
 	var p := pop
 	var ng := genes.size()
-	var G := p.genes
 	for i in p.count:
 		if p.state[i] != EvoPopulation.ALIVE:
 			continue
@@ -439,16 +448,48 @@ func lineage_summary(genes: PackedInt32Array) -> Dictionary:
 		r[0] += 1.0
 		r[1] += p.biomass[i]
 		for k in ng:
-			r[2 + k] += p.genome[i * G + genes[k]]
+			r[2 + k] += trait_of(i, genes[k], ana_stage)
 		out[ln] = r
 	return out
 
 
+## The life stage whose genes the analysis reads (the Analyser and Strategies panel's Stage
+## menu, every world): 0 the first..., -1 the last (adult). The same for every plant, whatever
+## its age: what differs is then genetic. One with fewer stages: its last. Only for show:
+## nothing that lives reads it.
+static var ana_stage := -1
+
+
+static func ana_name() -> String:
+	return "adult" if ana_stage < 0 else "stage %d" % (ana_stage + 1)
+
+
+## Index of an EvoStrategies.TRAITS id: its gene's, or gene_count() for the number of stages.
+static func trait_index(id: String) -> int:
+	return EvoRegistry.gene_count() if id == "stages" else EvoRegistry.index_of(id)
+
+
+## Trait gi (trait_index) of a whole genome, in the life stage analysed.
+static func trait_in(g: PackedFloat32Array, gi: int, s := ana_stage) -> float:
+	var n := EvoGenome.stage_count(g)
+	var G := EvoRegistry.gene_count()
+	return float(n) if gi >= G else g[(n - 1 if s < 0 else mini(s, n - 1)) * G + gi]
+
+
+## The same of agent i (as the GPU's trait).
+func trait_of(i: int, gi: int, s: int) -> float:
+	var n := maxi(pop.nstages[i], 1)
+	var G := pop.genes
+	if gi >= G:
+		return float(n)
+	return pop.life[(i * EvoRegistry.MAX_STAGES + (n - 1 if s < 0 else mini(s, n - 1))) * G + gi]
+
+
 static func _dlog_genes() -> PackedInt32Array:
 	var out := PackedInt32Array()
-	for r in EvoStrategies.RANDOM_GENES:
-		out.append(EvoRegistry.index_of(r[0]))
-	assert(out.size() <= DLOG_NG, "more sown genes than DLOG_NG")
+	for r in EvoStrategies.TRAITS:
+		out.append(trait_index(r[0]))
+	assert(out.size() <= DLOG_NG, "more traits than DLOG_NG")
 	out.resize(DLOG_NG)                         # (spare slots: gene 0, never read as a gene)
 	return out
 
@@ -458,9 +499,8 @@ func _log_death(i: int) -> void:
 		death_log.resize(DLOG_MAX * DLS)
 	var b := (death_n % DLOG_MAX) * DLS
 	death_n += 1
-	var o := i * pop.genes
-	for g in DLOG_NG:
-		death_log[b + g] = pop.genome[o + DLOG_GENES[g]]
+	for g in EvoStrategies.TRAITS.size():
+		death_log[b + g] = trait_of(i, DLOG_GENES[g], -1)
 	b += DLOG_NG
 	death_log[b] = pop.lineage[i]
 	death_log[b + 1] = pop.kids[i]
@@ -501,11 +541,10 @@ func sample_living(n: int) -> PackedFloat32Array:
 	for i in p.count:
 		if p.state[i] != EvoPopulation.ALIVE or p.tier[i] != 0 or r.randf() >= chance:
 			continue
-		var o := i * p.genes
 		var b := out.size()
 		out.resize(b + DLS)
-		for g in DLOG_NG:
-			out[b + g] = p.genome[o + DLOG_GENES[g]]
+		for g in EvoStrategies.TRAITS.size():
+			out[b + g] = trait_of(i, DLOG_GENES[g], ana_stage)
 		var bd := body_of(i)
 		b += DLOG_NG
 		out[b] = p.lineage[i]
@@ -1281,7 +1320,8 @@ func spawn(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, e: floa
 		if adult_outer >= 0.0:
 			adult_outer = maxf(adult_outer, adult_of(i).z)
 		if from >= 0:                             # (placed: place() sets it)
-			pop.clade[i] = clade_for_birth(pop.genome, i * pop.genes, pop.clade[from], line)
+			pop.clade[i] = clade_for_birth(pop.life, i * pop.genes * EvoRegistry.MAX_STAGES, pop.nstages[i],
+					pop.clade[from], line)
 		var cap := float(rules.energy_cap) * pop.biomass[i]   # what it can't hold: its reserve
 		if e > cap:
 			pop.energy[i] = cap

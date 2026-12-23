@@ -45,7 +45,7 @@ const I_CLADE := 12
 const I_NST := 13                               # how many life stages its genome has (EvoPopulation.nstages)
 const H_CLADES := 26                           # clades in "clade" (may pass CLADE_MAX: full)
 const CLH := 40                                # "clade": header floats, then CLS per clade
-const CLS := 23
+const CLS := 3 + EvoWorld.CLADE_NF
 const LINS := 4                                # per strategy in "lin": births, deaths, kids of the dead, light x100
 
 const H_COUNT := 0
@@ -360,7 +360,11 @@ func _k(cl: int, kernel: int, n: int, a0 := 0, a1 := 0, f0 := 0.0, f1 := 0.0, f2
 
 
 ## Runs some kernels now (outside a step): [[kernel, n, a0, a1, f0, f1, f2], ...]
+var _ana_sent := -1                            # the life stage analysed the GPU knows (EvoWorld.ana_stage)
 func _run(list: Array) -> void:
+	if _ana_sent != EvoWorld.ana_stage:            # (changed while paused)
+		_ana_sent = EvoWorld.ana_stage
+		rd.buffer_update(_buf["pi"], 62 * 4, 4, PackedInt32Array([_ana_sent]).to_byte_array())
 	var cl := rd.compute_list_begin()
 	rd.compute_list_bind_compute_pipeline(cl, _pipeline)
 	rd.compute_list_bind_uniform_set(cl, _uset, 0)
@@ -516,6 +520,8 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	pi[41] = w.immortal
 	for g in EvoWorld.DLOG_NG:
 		pi[42 + g] = EvoWorld.DLOG_GENES[g]
+	pi[62] = EvoWorld.ana_stage
+	_ana_sent = EvoWorld.ana_stage
 	var pb := p.to_byte_array()
 	var ib := pi.to_byte_array()
 	rd.buffer_update(_buf["p"], 0, pb.size(), pb)
@@ -867,8 +873,11 @@ func lineage_summary(genes: PackedInt32Array) -> Dictionary:
 	var af := _read("af", 0, n * AFS * 4).to_float32_array()
 	var ai := _read("ai", 0, n * AIS * 4).to_int32_array()
 	var ng := genes.size()
-	var gen := _read("gen", 0, n * G * 4).to_float32_array() if ng > 0 else PackedFloat32Array()
+	var L := G * EvoRegistry.MAX_STAGES
+	var life := PackedFloat32Array()              # (every life stage's genes: read a part at a time)
 	for i in n:
+		if ng > 0 and i % 65536 == 0:
+			life = _read("life", i * L * 4, mini(65536, n - i) * L * 4).to_float32_array()
 		if ai[i * AIS + I_STATE] != EvoPopulation.ALIVE:
 			continue
 		var ln := ai[i * AIS + I_LINEAGE]
@@ -877,8 +886,10 @@ func lineage_summary(genes: PackedInt32Array) -> Dictionary:
 			r.resize(2 + ng)
 		r[0] += 1.0
 		r[1] += af[i * AFS + F_BIOMASS]
+		var ns := maxi(ai[i * AIS + I_NST], 1)
+		var o := (i % 65536) * L + (ns - 1 if EvoWorld.ana_stage < 0 else mini(EvoWorld.ana_stage, ns - 1)) * G
 		for k in ng:
-			r[2 + k] += gen[i * G + genes[k]]
+			r[2 + k] += life[o + genes[k]] if genes[k] < G else float(ns)
 		out[ln] = r
 	return out
 
@@ -1443,7 +1454,7 @@ func _clade_bytes(w: EvoWorld) -> PackedByteArray:
 		a[cd + c] = _clade_codes[c] if c < _clade_codes.size() else -1.0
 	for k in EvoWorld.CLADE_SCALE.size():
 		a[k] = EvoWorld.CLADE_SCALE[k]
-	var NG := EvoWorld.CLADE_NG
+	var NG := EvoWorld.CLADE_NF
 	for c in w.clade_parent.size():
 		var b := CLH + c * CLS
 		a[b] = w.clade_parent[c]
@@ -1464,7 +1475,7 @@ func clades_sync(w: EvoWorld) -> void:
 	var n := mini(hb[H_CLADES], EvoWorld.CLADE_MAX)
 	if n <= _cl_read:
 		return
-	var NG := EvoWorld.CLADE_NG
+	var NG := EvoWorld.CLADE_NF
 	var a := _read("clade", (CLH + _cl_read * CLS) * 4, (n - _cl_read) * CLS * 4).to_float32_array()
 	for j in n - _cl_read:
 		var b := j * CLS

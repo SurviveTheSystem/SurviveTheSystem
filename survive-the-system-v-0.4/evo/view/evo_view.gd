@@ -354,7 +354,7 @@ func _scheme_color(i: int, gen: PackedFloat32Array, G: int) -> Color:
 			var d := 0.0
 			var c: PackedFloat32Array = cen[q]
 			for g in genes.size():
-				var v := gen[i * G + int(genes[g])]
+				var v := world.trait_of(i, int(genes[g]), EvoWorld.ana_stage)
 				var x: float = (log(maxf(v, 1e-4)) if _scheme["log"][g] else v) / _scheme["span"][g]
 				d = maxf(d, absf(x - c[g]))
 			if d < bd:
@@ -549,7 +549,7 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 			g = c.g
 			b = c.b
 		elif st == EvoPopulation.ALIVE and color_gene >= 0:   # by a gene (as the GPU's k_draw)
-			var v := clampf(gen[i * G + color_gene], color_lo, color_hi)
+			var v := clampf(world.trait_of(i, color_gene, EvoWorld.ana_stage), color_lo, color_hi)
 			var f := (log(v) - log(color_lo)) / maxf(log(color_hi) - log(color_lo), 1e-6) if color_log 					else (v - color_lo) / maxf(color_hi - color_lo, 1e-6)
 			var c := Color(1.0, 0.8, 0.25).lerp(Color(0.35, 0.55, 1.0), f)
 			r = c.r

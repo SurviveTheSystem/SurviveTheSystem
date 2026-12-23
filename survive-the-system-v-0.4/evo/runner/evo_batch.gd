@@ -155,7 +155,7 @@ static func result_of(w: EvoWorld, run: int, sd: int, why: String) -> Dictionary
 		var gi := EvoRegistry.index_of(r[0])
 		var sown := 0.0
 		for ln in w.strategies:
-			sown += w.strategies[ln]["genome"][gi]
+			sown += EvoWorld.trait_in(w.strategies[ln]["genome"], gi, -1)   # (adult, as the means)
 		sown /= maxi(w.strategies.size(), 1)
 		var m: PackedFloat32Array = st.gene_mean[gi]
 		var b: PackedFloat32Array = st.gene_bmean[gi]

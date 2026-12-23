@@ -38,6 +38,8 @@ const GENO_MIN := 0.02                         # a new group: at least this shar
 const GENO_MAX := 40
 var gt := PackedFloat32Array()                 # time of each genetic sample
 var _geno_next := 0                            # the next group's number (merged ones are not reused)
+var geno_stage := -1                           # the life stage they are of (geno_use)
+var _geno_by := {}                             # other stages' groups: stage -> [geno, gt, _geno_next]
 var geno: Array = []                           # per group: {"c": centre, "n": plants, "m": biomass, "id": k}                          # lineage -> its share of the light the strategies' plants intercept
 
 
@@ -87,6 +89,8 @@ func maybe_sample(w: EvoWorld) -> void:
 	var biomass := p.biomass
 	var mode := p.mode
 	var gen := p.genome
+	var life := p.life                            # (gene means: every one's last life stage, so ages don't show as change)
+	var nst := p.nstages
 	# Gene means: from at most ~gene_sample agents (every k-th slot), the rest: everyone
 	var stride := maxi(p.count / gene_sample, 1)
 	var gn := 0
@@ -109,8 +113,9 @@ func maybe_sample(w: EvoWorld) -> void:
 			gn += 1
 			var bm := biomass[i]
 			wtot += bm
+			var lo := (i * EvoRegistry.MAX_STAGES + maxi(nst[i], 1) - 1) * G
 			for k in G:
-				var v := gen[o + k]
+				var v := life[lo + k]
 				sum[k] += v
 				sum2[k] += v * v
 				wsum[k] += bm * v
@@ -255,8 +260,34 @@ func _clades_prune(w: EvoWorld, cn: PackedInt32Array) -> void:
 
 func record_genotypes(w: EvoWorld) -> void:
 	record_clades(w)
+	record_groups(w)
+
+
+## The genetic groups are those of one life stage (EvoWorld.ana_stage): another one chosen, its
+## own groups (kept apart: those of a stage chosen before come back, with a gap in their past).
+func geno_use(stage: int) -> void:
+	if stage == geno_stage:
+		return
+	_geno_by[geno_stage] = [geno, gt, _geno_next]
+	var g: Array = _geno_by.get(stage, [[], PackedFloat32Array(), 0])
+	_geno_by.erase(stage)
+	geno = g[0]
+	gt = g[1]
+	_geno_next = g[2]
+	geno_stage = stage
+
+
+## The stage chosen just now: a first sample at once (not two at the same time).
+func groups_now(w: EvoWorld) -> void:
+	geno_use(EvoWorld.ana_stage)
+	if t.size() > 0 and (gt.is_empty() or gt[gt.size() - 1] < w.time):
+		record_groups(w)
+
+
+func record_groups(w: EvoWorld) -> void:
+	geno_use(EvoWorld.ana_stage)
 	var D := EvoWorld.DLS
-	var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.RANDOM_GENES.size())
+	var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.TRAITS.size())
 	var rec := w.sample_living(GENO_SAMPLE)
 	var m := rec.size() / D
 	var k0 := gt.size()
@@ -274,7 +305,7 @@ func record_genotypes(w: EvoWorld) -> void:
 	var x := PackedFloat32Array()                 # m x NG, scaled
 	x.resize(m * NG)
 	for g in NG:
-		var r: Array = EvoStrategies.RANDOM_GENES[g]
+		var r: Array = EvoStrategies.TRAITS[g]
 		var lg: bool = r[3] == "log"
 		var lo := float(r[1])
 		var hi := float(r[2])
@@ -371,7 +402,7 @@ func record_genotypes(w: EvoWorld) -> void:
 ## Groups whose centres came within GENO_R of each other (a plant of one would join the
 ## other): one group, the older one (its number), the other's history added into it.
 func _geno_merge() -> void:
-	var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.RANDOM_GENES.size())
+	var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.TRAITS.size())
 	var again := true
 	while again:
 		again = false
@@ -426,7 +457,7 @@ func _geno_trim() -> void:
 
 ## A genetic group's name: its genes furthest from the other groups' mean (values as genes).
 func geno_name(q: int, parts := 2) -> String:
-	var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.RANDOM_GENES.size())
+	var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.TRAITS.size())
 	var mean := PackedFloat32Array()
 	mean.resize(NG)
 	for gp in geno:
@@ -439,7 +470,7 @@ func geno_name(q: int, parts := 2) -> String:
 	var out := PackedStringArray()
 	for k in mini(parts, NG):
 		var g: int = by[k][1]
-		var r: Array = EvoStrategies.RANDOM_GENES[g]
+		var r: Array = EvoStrategies.TRAITS[g]
 		var lg: bool = r[3] == "log"
 		var span := maxf(log(maxf(float(r[2]), 1e-4)) - log(maxf(float(r[1]), 1e-4)) if lg else float(r[2]) - float(r[1]), 1e-6)
 		var v: float = geno[q]["c"][g] * span

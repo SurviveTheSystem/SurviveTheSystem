@@ -112,6 +112,7 @@ var _graph_mode := OptionButton.new()
 var _graph_gene := OptionButton.new()
 var _pool := CheckBox.new()
 var _sample := SpinBox.new()
+var _stage := OptionButton.new()               # the life stage whose genes are compared (EvoWorld.ana_stage)
 var _group_by := OptionButton.new()            # population: colour by strategy, or by genetic groups
 var _window := SpinBox.new()                   # growth rate and light share: over the last N s
 var _window_box := HBoxContainer.new()
@@ -167,6 +168,10 @@ func _ready() -> void:
 	var wrow := HBoxContainer.new()
 	wrow.add_theme_constant_override("separation", 8)
 	col.add_child(wrow)
+	wrow.add_child(_dim("Genes of:", 14))
+	EvoStrategies.fill_stage_menu(_stage)
+	_stage.item_selected.connect(func(k: int): set_stage(k - 1))
+	wrow.add_child(_stage)
 	wrow.add_child(_dim("World colours (3D view):", 14))
 	for t in ["Elements (body make-up)", "Species", "Genetic groups", "Clades (ancestry)", "A gene"]:
 		_wcol.add_item(t)
@@ -179,7 +184,7 @@ func _ready() -> void:
 		_wcol_scale.visible = _wcol.selected == 4
 		apply_world_colours())
 	wrow.add_child(_wcol)
-	for r in EvoStrategies.RANDOM_GENES:
+	for r in EvoStrategies.TRAITS:
 		_wcol_gene.add_item(EvoStrategies._short(r[0]))
 	_wcol_gene.visible = false
 	_wcol_gene.item_selected.connect(func(_k): apply_world_colours())
@@ -279,8 +284,8 @@ func _ready() -> void:
 	anc.add_theme_color_override("font_pressed_color", EvoTheme.ACCENT)
 	anc.tooltip_text = "Show or hide the ancestry tree"
 	body.add_child(anc)
-	var ha := _dim("Each clade: a line of descent. A new clade starts when a child's genes drift more than 0.2 of " +
-			"a gene's sowing range (log for sizes) from its clade's founder; it branches off its parent clade " +
+	var ha := _dim("Each clade: a line of descent. A new clade starts when a child's genes, in any life stage, drift more than 0.2 of " +
+			"a gene's sowing range (log for sizes) from its clade's founder, or it has another number of life stages; it branches off its parent clade " +
 			"there. Band: its share of the plants alive over time (full lane: the biggest share any clade had; square-root scale, so a small clade still shows); its line ends when it died out. Shown: clades that once had 2% of the " +
 			"living; a smaller one counts in its nearest shown ancestor. Hover: its founder's genes (and how they " +
 			"differ from its parent's). Click: colour the 3D view by clade, only it and its descendants in colour; " +
@@ -362,8 +367,11 @@ func _ready() -> void:
 			return
 		# (a plant: its own genes as recorded, the sown ones; the rest as its strategy was sown)
 		var g: PackedFloat32Array = w.strategies[ln]["genome"].duplicate() if w.strategies.has(ln) else EvoGenome.make({})
-		for k in mini(EvoWorld.DLOG_NG, EvoStrategies.RANDOM_GENES.size()):
-			g[EvoWorld.DLOG_GENES[k]] = _rec[sel * EvoWorld.DLS + k]
+		var ns := EvoGenome.stage_count(g)         # (the record: one life stage's genes)
+		var at := ns - 1 if EvoWorld.ana_stage < 0 else mini(EvoWorld.ana_stage, ns - 1)
+		for k in EvoStrategies.RANDOM_GENES.size():
+			g[at * EvoRegistry.gene_count() + EvoWorld.DLOG_GENES[k]] = _rec[sel * EvoWorld.DLS + k]
+		g = EvoGenome.share_whole(g, at)
 		var who: String = w.strategies[ln]["name"] if w.strategies.has(ln) else "lineage %d" % ln
 		open_design.emit(who + " (a plant)", g))
 	right.add_child(_open_btn)
@@ -479,6 +487,18 @@ func select(k: int) -> void:
 # --- data ----------------------------------------------------------------------------------
 
 ## The worlds read: the one shown, or all of them (replicates pooled).
+## The life stage whose genes are compared (-1: each one's last, adult), everywhere.
+func set_stage(s: int) -> void:
+	if runner != null:
+		runner.set_ana_stage(s)
+	else:
+		EvoWorld.ana_stage = s
+	markers.clear()                               # (means of the other stage's genes)
+	_show_markers()
+	refresh()
+	apply_world_colours()
+
+
 func _sources() -> Array[EvoWorld]:
 	var out: Array[EvoWorld] = []
 	if _pool.button_pressed and runner != null and runner.worlds.size() > 1:
@@ -550,13 +570,13 @@ func apply_world_colours() -> void:
 				world_view.set_color_scheme(0)
 				world_view.set_color_gene(-1)
 				return
-			var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.RANDOM_GENES.size())
+			var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.TRAITS.size())
 			var genes: Array = []
 			var lg: Array = []
 			var span: Array = []
 			for g in NG:
-				var r: Array = EvoStrategies.RANDOM_GENES[g]
-				genes.append(EvoRegistry.index_of(r[0]))
+				var r: Array = EvoStrategies.TRAITS[g]
+				genes.append(EvoWorld.trait_index(r[0]))
 				lg.append(r[3] == "log")
 				span.append(maxf(log(maxf(float(r[2]), 1e-4)) - log(maxf(float(r[1]), 1e-4)) if lg[g] else float(r[2]) - float(r[1]), 1e-6))
 			var key := "m" if by_mass else "n"
@@ -580,7 +600,7 @@ func apply_world_colours() -> void:
 			world_view.set_color_scheme(3, {"codes": clade_codes(w)})
 		4:                                        # a gene, over its whole range
 			var gi := _wcol_gene.selected
-			var r: Array = EvoStrategies.RANDOM_GENES[gi]
+			var r: Array = EvoStrategies.TRAITS[gi]
 			var lo := float(r[1])                 # (same colour, same value, whatever lives)
 			var hi := float(r[2])
 			if _wcol_scale.selected == 1:         # (or: the living's lowest to highest, from a sample)
@@ -601,7 +621,7 @@ func apply_world_colours() -> void:
 					elif hi - lo < 1e-6 * maxf(absf(hi), 1.0):
 						hi = lo + maxf(absf(lo) * 0.01, 1e-4)   # (all alike: one colour)
 			world_view.set_color_scheme(0)
-			world_view.set_color_gene(EvoRegistry.index_of(r[0]), lo, hi, r[3] == "log")
+			world_view.set_color_gene(EvoWorld.trait_index(r[0]), lo, hi, r[3] == "log")
 
 
 ## Per clade of world w: its colour code, the clade it shows as (EvoStats.clade_display),
@@ -631,6 +651,7 @@ func refresh() -> void:
 	if runner != null:
 		runner.sync()
 	_worlds = _sources()
+	_stage.select(EvoWorld.ana_stage + 1)          # (the Strategies panel's menu sets it too)
 	var pooled := _worlds.size() > 1
 	_head.text = "Analysis: " + ("%d worlds pooled" % _worlds.size() if pooled else world.name)
 	_clear()
@@ -698,20 +719,20 @@ func refresh() -> void:
 		_nothing("This world has fewer than 5 sown strategies (Strategies panel). The Population view works on any world.")
 		return
 	# The genes that differ between the strategies
-	for r in EvoStrategies.RANDOM_GENES:
-		var gi := EvoRegistry.index_of(r[0])
+	for r in EvoStrategies.TRAITS:
+		var gi := EvoWorld.trait_index(r[0])
 		var lo := INF
 		var hi := -INF
 		for gn in genomes:
-			lo = minf(lo, gn[gi])
-			hi = maxf(hi, gn[gi])
+			lo = minf(lo, EvoWorld.trait_in(gn, gi))
+			hi = maxf(hi, EvoWorld.trait_in(gn, gi))
 		if hi - lo > 1e-6 * maxf(absf(hi), 1.0):
 			genes.append([r[0], gi, r[3] == "log", EvoStrategies._short(r[0])])
 	for g in genes:
 		var rv := PackedFloat32Array()
 		var xv := PackedFloat32Array()
 		for gn in genomes:
-			var v: float = gn[g[1]]
+			var v := EvoWorld.trait_in(gn, g[1])
 			rv.append(v)
 			xv.append(log(maxf(v, 1e-9)) if g[2] else v)
 		raw.append(rv)
@@ -725,8 +746,8 @@ func refresh() -> void:
 		zoom = Vector2i(0, mini(1, genes.size() - 1))
 	if sel >= n:
 		sel = -1
-	_summary.text = "t %d s · %d strategies, %d alive, %d with success · %d genes differ (the fixed ones left out)%s" % [
-			int(world.time), n, n_alive, n_success, genes.size(),
+	_summary.text = "t %d s · genes: %s · %d strategies, %d alive, %d with success · %d genes differ (the fixed ones left out)%s" % [
+			int(world.time), EvoWorld.ana_name(), n, n_alive, n_success, genes.size(),
 			" · success relative to each world's mean" if pooled else ""]
 	_rebuild_minis()
 	_show_detail()
@@ -764,14 +785,14 @@ func _load_individuals() -> void:
 	# genes that differ among them, and the genes free to evolve (even before any mutation:
 	# a bar at the sown value)
 	var lk := _worlds[0].locked
-	for g in mini(EvoWorld.DLOG_NG, EvoStrategies.RANDOM_GENES.size()):   # (the record's spare slots: unused)
-		var r: Array = EvoStrategies.RANDOM_GENES[g]
+	for g in mini(EvoWorld.DLOG_NG, EvoStrategies.TRAITS.size()):   # (the record's spare slots: unused)
+		var r: Array = EvoStrategies.TRAITS[g]
 		var lo := INF
 		var hi := -INF
 		for i in n:
 			lo = minf(lo, _rec[i * D + g])
 			hi = maxf(hi, _rec[i * D + g])
-		var gi := EvoRegistry.index_of(r[0])
+		var gi := EvoWorld.trait_index(r[0])
 		var free := gi < lk.size() and lk[gi] == 0
 		if hi - lo > 1e-6 * maxf(absf(hi), 1.0) or free:
 			genes.append([r[0], g, r[3] == "log", EvoStrategies._short(r[0])])
@@ -798,7 +819,7 @@ func _load_individuals() -> void:
 	_densities()
 	if zoom.x >= genes.size() or zoom.y >= genes.size() or zoom.x == zoom.y:
 		zoom = Vector2i(0, mini(1, genes.size() - 1))
-	_summary.text = "t %d s · %d plants (a sample of the living) · %s%s%s" % [int(world.time), n,
+	_summary.text = "t %d s · %d plants (a sample of the living), genes: %s · %s%s%s" % [int(world.time), n, EvoWorld.ana_name(),
 			"%d genes shown (differ or free to evolve)" % n_genes if n_genes > 0
 			else "no gene differs and none is free to evolve (tick genes under \"evolves\" in the Strategies panel): nothing to plot",
 			" · from %d worlds, each world weighted the same" % _worlds.size() if pooled else "",
@@ -851,7 +872,7 @@ func _groups() -> void:
 func _tracked_groups() -> void:
 	var st := _worlds[0].stats
 	var D := EvoWorld.DLS
-	var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.RANDOM_GENES.size())
+	var NG := mini(EvoWorld.DLOG_NG, EvoStrategies.TRAITS.size())
 	var key := "m" if _measure.selected == 1 else "n"
 	var rank: Array = []
 	for q in st.geno.size():
@@ -866,7 +887,7 @@ func _tracked_groups() -> void:
 	var span := PackedFloat32Array()
 	var lg := []
 	for g in NG:
-		var r: Array = EvoStrategies.RANDOM_GENES[g]
+		var r: Array = EvoStrategies.TRAITS[g]
 		lg.append(r[3] == "log")
 		span.append(maxf(log(maxf(float(r[2]), 1e-4)) - log(maxf(float(r[1]), 1e-4)) if lg[g] else float(r[2]) - float(r[1]), 1e-6))
 	var x := PackedFloat32Array()
@@ -908,7 +929,7 @@ func _genetic_groups() -> void:
 	var span := PackedFloat32Array()
 	for q in G:
 		var g := gl[q]
-		var r: Array = EvoStrategies.RANDOM_GENES[genes[g][1]]
+		var r: Array = EvoStrategies.TRAITS[genes[g][1]]
 		var lo := float(r[1])
 		var hi := float(r[2])
 		span.append(maxf(log(maxf(hi, 1e-4)) - log(maxf(lo, 1e-4)) if genes[g][2] else hi - lo, 1e-6))
@@ -1137,10 +1158,10 @@ func _load_sown() -> void:
 		if String(g[0]).begins_with("@"):          # a state: nothing sown
 			sown_x.append(xv)
 			continue
-		var gi := EvoRegistry.index_of(g[0])
+		var gi := EvoWorld.trait_index(g[0])
 		for w in _worlds:
 			for ln in w.strategies:
-				var v: float = w.strategies[ln]["genome"][gi]
+				var v := EvoWorld.trait_in(w.strategies[ln]["genome"], gi)
 				xv.append(log(maxf(v, 1e-4)) if g[2] else v)
 		sown_x.append(xv)
 
@@ -2272,22 +2293,32 @@ class AncestryTree extends Control:
 		var t := "Clade #%d: founded at %.0f s%s, lineage %d. Alive now: %d (with its small sub-clades); at most %.0f%% of the living." % [
 				c, w.clade_born[c], (", from #%d" % p) if p >= 0 else " (placed)", w.clade_line[c], int(now),
 				100.0 * float(st.clade_peak.get(c, 0.0))]
-		var NG := mini(EvoWorld.CLADE_NG, EvoStrategies.RANDOM_GENES.size())
-		var diff: Array = []
-		for k in NG:
-			var dv := absf(w.clade_found[c * EvoWorld.CLADE_NG + k] - w.clade_found[p * EvoWorld.CLADE_NG + k]) if p >= 0 else 0.0
-			diff.append([dv, k])
-		diff.sort_custom(func(x, y): return x[0] > y[0])
-		var parts := PackedStringArray()
-		for e in diff:
-			var k: int = e[1]
-			var v := _gene(w, c, k)
-			var txt := "%s %s" % [EvoStrategies._short(EvoStrategies.RANDOM_GENES[k][0]), EvoGraph._fmt(v)]
-			if p >= 0 and float(e[0]) > 0.05:
-				txt += " (was %s)" % EvoGraph._fmt(_gene(w, p, k))
-			parts.append(txt)
-		return t + "\nFounder: " + ", ".join(parts)
+		var last := EvoStrategies.TRAITS.size() - 1    # (the number of life stages)
+		var n := clampi(roundi(_gene(w, c, 0, last)), 1, EvoRegistry.MAX_STAGES)
+		var np := clampi(roundi(_gene(w, p, 0, last)), 1, EvoRegistry.MAX_STAGES) if p >= 0 else 0
+		t += "\nFounder: %d life stage%s" % [n, "" if n == 1 else "s"]
+		if p >= 0 and np != n:
+			t += " (was %d)" % np
+		for sg in n:                                # (the adult whole; the younger: what changed)
+			var ps := np - 1 if sg == n - 1 else mini(sg, np - 1)
+			var diff: Array = []
+			for k in last:
+				var dv := absf(w.clade_found[c * EvoWorld.CLADE_NF + sg * EvoWorld.CLADE_NG + k]
+						- w.clade_found[p * EvoWorld.CLADE_NF + ps * EvoWorld.CLADE_NG + k]) if p >= 0 else 0.0
+				if sg == n - 1 or dv > 0.05:
+					diff.append([dv, k])
+			diff.sort_custom(func(x, y): return x[0] > y[0])
+			var parts := PackedStringArray()
+			for e in diff:
+				var k: int = e[1]
+				var txt := "%s %s" % [EvoStrategies._short(EvoStrategies.TRAITS[k][0]), EvoGraph._fmt(_gene(w, c, sg, k))]
+				if p >= 0 and float(e[0]) > 0.05:
+					txt += " (was %s)" % EvoGraph._fmt(_gene(w, p, ps, k))
+				parts.append(txt)
+			if not parts.is_empty():
+				t += "\n%s: %s" % ["Adult" if sg == n - 1 else "Stage %d" % (sg + 1), ", ".join(parts)]
+		return t
 
-	static func _gene(w: EvoWorld, c: int, k: int) -> float:
-		var x := w.clade_found[c * EvoWorld.CLADE_NG + k] / maxf(EvoWorld.CLADE_SCALE[2 * k + 1], 1e-9)
+	static func _gene(w: EvoWorld, c: int, s: int, k: int) -> float:
+		var x := w.clade_found[c * EvoWorld.CLADE_NF + s * EvoWorld.CLADE_NG + k] / maxf(EvoWorld.CLADE_SCALE[2 * k + 1], 1e-9)
 		return exp(x) if EvoWorld.CLADE_SCALE[2 * k] > 0.5 else x

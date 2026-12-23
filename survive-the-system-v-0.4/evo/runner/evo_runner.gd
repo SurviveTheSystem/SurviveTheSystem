@@ -42,6 +42,13 @@ func _ready() -> void:
 	process_priority = 100
 
 
+## The life stage whose genes the analysis compares (EvoWorld.ana_stage), in every world.
+func set_ana_stage(s: int) -> void:
+	EvoWorld.ana_stage = s
+	for w in worlds:
+		w.stats.groups_now(w)
+
+
 ## Waits for the worlds' current steps: call before reading or changing a world.
 func sync() -> void:
 	_wait()

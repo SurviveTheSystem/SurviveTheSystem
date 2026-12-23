@@ -25,10 +25,14 @@ const RANDOM_GENES := [
 	["comp_0", 0.05, 1.0, "lin"], ["comp_1", 0.05, 1.0, "lin"], ["comp_2", 0.05, 1.0, "lin"],
 	["comp_3", 0.05, 1.0, "lin"],
 ]
-## Shown in the ranking. Every gene of RANDOM_GENES is summed per lineage (means when
+## What the analysis compares: those genes, and how many life stages the genome has (not a
+## gene: EvoWorld.trait_index). Same rows: the range scales the differences (one stage more
+## or less is over EvoWorld.CLADE_R and EvoStats.GENO_R: another clade, another group).
+const TRAITS := RANDOM_GENES + [["stages", 1.0, 5.0, "lin"]]
+## Shown in the ranking. Every one of TRAITS is summed per lineage (means when
 ## some genes evolve): any of them can be a map axis.
-const SHOWN := ["max_size", "width", "light_opt", "litter", "growth", "age_speed"]
-const HEADS := ["height", "width", "best light", "litter", "growth", "aging"]
+const SHOWN := ["max_size", "width", "light_opt", "litter", "growth", "age_speed", "stages"]
+const HEADS := ["height", "width", "best light", "litter", "growth", "aging", "stages"]
 const TOP := 14
 
 var runner: EvoRunner
@@ -58,14 +62,15 @@ var _open_btn := Button.new()
 var _timer := 0.0
 var _selected := -1                            # lineage
 var _stats := {}                               # last lineage_summary
-var _sum_idx := PackedInt32Array()             # gene index of each RANDOM_GENES entry
+var _sum_idx := PackedInt32Array()             # EvoWorld.trait_index of each of TRAITS
 var _axis := [OptionButton.new(), OptionButton.new(), OptionButton.new()]   # x, y, colour
+var _stage := OptionButton.new()               # the life stage whose genes are shown (EvoWorld.ana_stage)
 var _paint := CheckBox.new()                   # the world's agents coloured as the map
 
 
 func _ready() -> void:
-	for r in RANDOM_GENES:
-		_sum_idx.append(EvoRegistry.index_of(r[0]))
+	for r in TRAITS:
+		_sum_idx.append(EvoWorld.trait_index(r[0]))
 	visibility_changed.connect(func():           # (designs saved or deleted since: listed)
 		if is_visible_in_tree() and _design_flow != null:
 			refresh_designs())
@@ -134,12 +139,23 @@ func _ready() -> void:
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_summary.add_theme_font_size_override("font_size", 12)
 	col.add_child(_summary)
+	var srow := HBoxContainer.new()
+	col.add_child(srow)
+	srow.add_child(_dim("genes of"))
+	fill_stage_menu(_stage)
+	_stage.add_theme_font_size_override("font_size", 12)
+	_stage.item_selected.connect(func(k: int):
+		if runner != null:
+			runner.set_ana_stage(k - 1)
+		_refresh()
+		_apply_colour())
+	srow.add_child(_stage)
 	var arow := HBoxContainer.new()
 	col.add_child(arow)
 	for a in 3:
 		arow.add_child(_dim(["x", "y", "colour"][a]))
 		var ob: OptionButton = _axis[a]
-		for r in RANDOM_GENES:
+		for r in TRAITS:
 			ob.add_item(_short(r[0]))
 		ob.select([0, 1, 2][a])                    # height, width, shade tolerance
 		ob.fit_to_longest_item = false
@@ -276,6 +292,7 @@ static func sow_with(plan: Dictionary, w: EvoWorld, rng: RandomNumberGenerator) 
 
 func _refresh() -> void:
 	runner.sync()
+	_stage.select(EvoWorld.ana_stage + 1)          # (the Analyser's menu sets it too)
 	_stats = world.lineage_summary(_sum_idx)
 	_clear_children(_table)
 	var total := world.strategies.size()
@@ -330,17 +347,28 @@ func _apply_colour() -> void:
 		view.set_color_gene(-1)
 		return
 	var gi: int = _axis[2].selected
-	var r: Array = RANDOM_GENES[gi]
+	var r: Array = TRAITS[gi]
 	var lo := float(r[1])                         # (the gene's whole range: same colour, same value)
 	var hi := float(r[2])
 	view.set_color_scheme(0)
-	view.set_color_gene(EvoRegistry.index_of(r[0]), lo, hi, r[3] == "log")
+	view.set_color_gene(EvoWorld.trait_index(r[0]), lo, hi, r[3] == "log")
 
 
-## Position of a gene in RANDOM_GENES (= in the lineage sums, after count and biomass).
+## The menu of the life stage compared (EvoWorld.ana_stage + 1: the item), here and in the Analyser.
+static func fill_stage_menu(ob: OptionButton) -> void:
+	ob.add_item("Adult (last stage)")
+	for s in EvoRegistry.MAX_STAGES:
+		ob.add_item("Stage %d" % (s + 1))
+	ob.select(EvoWorld.ana_stage + 1)
+	ob.tooltip_text = ("The life stage whose genes are compared: the same one for every plant, whatever its " +
+			"age (a young one: the genes it will have there). A plant with fewer stages: its last one. " +
+			"The same choice in the Strategies panel and the Analyser; it changes only what is shown")
+
+
+## Position of a gene in TRAITS (= in the lineage sums, after count and biomass).
 static func _col_of(id: String) -> int:
-	for k in RANDOM_GENES.size():
-		if RANDOM_GENES[k][0] == id:
+	for k in TRAITS.size():
+		if TRAITS[k][0] == id:
 			return k
 	return -1
 
@@ -359,13 +387,13 @@ func _show_detail() -> void:
 	var s: Dictionary = world.strategies[_selected]
 	var g: PackedFloat32Array = s["genome"]
 	var parts := PackedStringArray()
-	for r in RANDOM_GENES:
-		parts.append("%s %.2f" % [_short(r[0]), g[EvoRegistry.index_of(r[0])]])
+	for r in TRAITS:
+		parts.append("%s %.2f" % [_short(r[0]), EvoWorld.trait_in(g, EvoWorld.trait_index(r[0]))])
 	var st: PackedFloat64Array = _stats.get(_selected, PackedFloat64Array())
 	var now := "died out" if st.is_empty() else "%d plants, biomass %.0f" % [int(st[0]), st[1]]
 	var en := EvoCosts.energy(g, world.rules)
-	_detail.text = "%s (%s), as sown: %s.  Adult: net %+.2f /s in full sun, breaks even from light %s." % [
-			s["name"], now, ", ".join(parts), en["net"],
+	_detail.text = "%s (%s), as sown (%s): %s.  Adult: net %+.2f /s in full sun, breaks even from light %s." % [
+			s["name"], now, EvoWorld.ana_name(), ", ".join(parts), en["net"],
 			("%.2f" % en["break_even"]) if en["break_even"] >= 0.0 else "never"]
 
 
@@ -648,7 +676,7 @@ func _ticked_designs() -> Array:
 static func _short(id: String) -> String:
 	return {"max_size": "height", "width": "width", "light_opt": "best light", "photo": "photo",
 			"uptake": "roots", "growth": "growth", "litter": "litter",
-			"age_speed": "aging speed", "comp_0": "body α", "comp_1": "body β", "comp_2": "body γ", "comp_3": "body δ"}.get(id, id)
+			"age_speed": "aging speed", "comp_0": "body α", "comp_1": "body β", "comp_2": "body γ", "comp_3": "body δ", "stages": "life stages"}.get(id, id)
 
 
 func _title(t: String) -> Label:
@@ -695,7 +723,7 @@ class StrategyMap extends Control:
 
 	## 0..1 along a gene's range (log for log genes)
 	static func _frac(r: int, v: float) -> float:
-		var g: Array = EvoStrategies.RANDOM_GENES[r]
+		var g: Array = EvoStrategies.TRAITS[r]
 		var lo: float = g[1]
 		var hi: float = g[2]
 		v = clampf(v, lo, hi)
@@ -725,8 +753,8 @@ class StrategyMap extends Control:
 		var live := []
 		for ln in w.strategies:
 			var g: PackedFloat32Array = w.strategies[ln]["genome"]
-			var vx := g[ix]
-			var vy := g[iy]
+			var vx := EvoWorld.trait_in(g, ix)
+			var vy := EvoWorld.trait_in(g, iy)
 			if panel._stats.has(ln):
 				var st: PackedFloat64Array = panel._stats[ln]
 				vx = st[2 + gx] / st[0]
@@ -741,7 +769,7 @@ class StrategyMap extends Control:
 
 	## A few round values along a gene's range, for the grid.
 	static func _ticks(r: int) -> Array:
-		var g: Array = EvoStrategies.RANDOM_GENES[r]
+		var g: Array = EvoStrategies.TRAITS[r]
 		var lo: float = g[1]
 		var hi: float = g[2]
 		var out := []
@@ -765,8 +793,8 @@ class StrategyMap extends Control:
 		var dim := Color(1, 1, 1, 0.45)
 		var gx := _gene(0)
 		var gy := _gene(1)
-		var lo_y: float = EvoStrategies.RANDOM_GENES[gy][1]
-		var lo_x: float = EvoStrategies.RANDOM_GENES[gx][1]
+		var lo_y: float = EvoStrategies.TRAITS[gy][1]
+		var lo_x: float = EvoStrategies.TRAITS[gx][1]
 		for v in _ticks(gx):
 			var x := _xy(v, lo_y).x
 			draw_line(Vector2(x, 4), Vector2(x, size.y - 18), Color(1, 1, 1, 0.06))
@@ -775,8 +803,8 @@ class StrategyMap extends Control:
 			var y := _xy(lo_x, v).y
 			draw_line(Vector2(28, y), Vector2(size.x, y), Color(1, 1, 1, 0.06))
 			draw_string(font, Vector2(2, y + 4), _fmt(v), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, dim)
-		var nx := EvoStrategies._short(EvoStrategies.RANDOM_GENES[gx][0])
-		var ny := EvoStrategies._short(EvoStrategies.RANDOM_GENES[gy][0])
+		var nx := EvoStrategies._short(EvoStrategies.TRAITS[gx][0])
+		var ny := EvoStrategies._short(EvoStrategies.TRAITS[gy][0])
 		draw_string(font, Vector2(size.x - 8 - nx.length() * 6, size.y - 22), nx, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, dim)
 		draw_string(font, Vector2(32, 14), ny, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, dim)
 		for d in _dots():

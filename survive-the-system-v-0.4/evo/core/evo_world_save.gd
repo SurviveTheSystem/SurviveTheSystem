@@ -92,6 +92,32 @@ static func _update(d: Dictionary) -> void:
 		d["strategies"][ln]["genome"] = fix.call(d["strategies"][ln]["genome"], true)
 
 
+## A save whose clades kept only the founder's first life stage: the founder is taken as one of
+## its living (whole genome: every stage), none living: the first stage, all its life.
+static func _old_clades(w: EvoWorld) -> void:
+	var n := w.clade_parent.size()
+	var old := w.clade_found
+	var ng := EvoWorld.CLADE_NG
+	var out := PackedFloat32Array()
+	out.resize(n * EvoWorld.CLADE_NF)
+	if old.size() == n * ng:
+		var k := EvoStrategies.TRAITS.size() - 1       # (the number of stages: one)
+		for c in n:
+			for g in ng:
+				out[c * EvoWorld.CLADE_NF + g] = old[c * ng + g] if g != k else EvoWorld.CLADE_SCALE[2 * k + 1]
+	var seen := {}
+	var L := w.pop.genes * EvoRegistry.MAX_STAGES
+	for i in w.pop.count:
+		var c := w.pop.clade[i]
+		if w.pop.state[i] != EvoPopulation.ALIVE or c < 0 or c >= n or seen.has(c):
+			continue
+		seen[c] = true
+		var x := EvoWorld.clade_genes(w.pop.life, i * L, w.pop.nstages[i])
+		for g in EvoWorld.CLADE_NF:
+			out[c * EvoWorld.CLADE_NF + g] = x[g]
+	w.clade_found = out
+
+
 ## Loads a save into world w (it becomes that world). Returns "" or what went wrong.
 static func load_into(w: EvoWorld, save_name: String) -> String:
 	var f := FileAccess.open(path_of(save_name), FileAccess.READ)
@@ -153,6 +179,8 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		w.clade_born = cl[1]
 		w.clade_line = cl[2]
 		w.clade_found = cl[3]
+		if w.clade_found.size() != w.clade_parent.size() * EvoWorld.CLADE_NF:
+			_old_clades(w)
 	var st := EvoStats.new()
 	var sd: Dictionary = d["stats"]
 	for k in sd:
@@ -164,6 +192,9 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 	if not sd.has("_geno_next"):                  # (saved before groups merged: their next number)
 		for gp in st.geno:
 			st._geno_next = maxi(st._geno_next, int(gp["id"]) + 1)
+	if not sd.has("geno_stage"):                  # (groups of the genes of each plant's age: from now on)
+		st.geno.clear()
+		st.gt = PackedFloat32Array()
 	w.stats = st
 	w.rebuild_caches()
 	w.set_locked(d["locked"])

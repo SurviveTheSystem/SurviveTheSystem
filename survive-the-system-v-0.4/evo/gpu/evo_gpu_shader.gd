@@ -154,11 +154,11 @@ layout(set = 0, binding = 34, std430) restrict buffer BCL { float CL[]; };      
 layout(set = 0, binding = 35, std430) restrict buffer BCLN { int CLN[]; };      // agents alive per clade (K_CLADE_COUNT)
 layout(set = 0, binding = 36, std430) restrict buffer BLIFE { float LIFE[]; };  // every life stage's genes, LG per agent (EvoPopulation.life); GEN: its current stage's
 // Clades (EvoWorld): the table's header, per sown gene: log (1/0), 1 / span; per clade:
-// parent (-1: root), founded (s), lineage, its founder's scaled genes
+// parent (-1: root), founded (s), lineage, its founder's scaled genes (CLADE_NG per life stage)
 #define CLADE_MAX 8192
 #define CLADE_NG 20
 #define CLH 40
-#define CLS 23
+#define CLS 103                                  // 3 + CLADE_NG x MS
 #define CLADE_R 0.2
 #define CLD (CLH + CLADE_MAX * CLS)              // then per clade: its colour code (EvoView: -1 grey)
 
@@ -255,7 +255,8 @@ layout(push_constant, std430) uniform PC {
 #define PI_NL 24          // height layers in use: EvoLight.nb
 #define PI_CTRL 40        // the agent the player drives (-1: none)
 #define PI_IMMORTAL 41    // the one that can't starve or die of old age (-1: none)
-#define PI_DLG 42         // 42..61: the genes written per plant in DLOG / GATH
+#define PI_DLG 42         // 42..61: the traits written per plant in DLOG / GATH (G: its number of life stages)
+#define PI_ANA 62         // the life stage the analysis reads (-1: each one's last): EvoWorld.ana_stage
 
 // ---- kernels
 #define K_GRID_CLEAR 0
@@ -352,6 +353,12 @@ int lin_idx(int i) {
 	int k = ai(i, I_LINEAGE) - b;
 	return (k >= 0 && k < LIN_MAX) ? k : -1;
 }
+// (EvoWorld.trait_of) trait g of agent i in life stage s (-1, or past its last: its last);
+// g = G: how many stages it has
+float trait(int i, int s, int g) {
+	int n = max(ai(i, I_NST), 1);
+	return g >= G ? float(n) : LIFE[i * LG + (s < 0 ? n - 1 : min(s, n - 1)) * G + g];
+}
 void kill_h(int i, int h) {
 	if (ai(i, I_STATE) != ALIVE) return;
 	int lk = lin_idx(i);
@@ -359,7 +366,7 @@ void kill_h(int i, int h) {
 	if (ai(i, I_TIER) == 0) {                            // a plant: its life, in the death record
 		int b = (atomicAdd(HDR[H_DLOG], 1) % DLOG_MAX) * DLS;
 		int o = i * G;
-		for (int g = 0; g < DLOG_NG; g++) DLOG[b + g] = GEN[o + PI[PI_DLG + g]];
+		for (int g = 0; g < DLOG_NG; g++) DLOG[b + g] = trait(i, -1, PI[PI_DLG + g]);
 		float s = af(i, F_SIZE);
 		b += DLOG_NG;
 		DLOG[b] = float(ai(i, I_LINEAGE));
@@ -1758,23 +1765,28 @@ void k_excl_cull(int i) {
 }
 
 // ---- clades (EvoWorld.clade_for_birth): a child's clade, its parent's or a new branch
-int clade_for_birth(int o, int pc, int line) {
-	float x[CLADE_NG];
-	float d = pc >= 0 ? 0.0 : 1e9;
-	int pb = CLH + max(pc, 0) * CLS + 3;
-	for (int k = 0; k < CLADE_NG; k++) {
-		float v = GEN[o + PI[PI_DLG + k]];
-		x[k] = (CL[2 * k] > 0.5 ? log(max(v, 1e-4)) : v) * CL[2 * k + 1];
-		if (pc >= 0) d = max(d, abs(x[k] - CL[pb + k]));
+float clade_val(int i, int s, int k) {
+	float v = trait(i, s, PI[PI_DLG + k]);
+	return (CL[2 * k] > 0.5 ? log(max(v, 1e-4)) : v) * CL[2 * k + 1];
+}
+int clade_for_birth(int i, int pc, int line) {
+	int n = max(ai(i, I_NST), 1);
+	if (pc >= 0) {                                 // how far from its founder, in any life stage
+		float d = 0.0;
+		int pb = CLH + pc * CLS + 3;
+		for (int s = 0; s < n; s++)
+			for (int k = 0; k < CLADE_NG; k++)
+				if (CL[2 * k + 1] > 0.0) d = max(d, abs(clade_val(i, s, k) - CL[pb + s * CLADE_NG + k]));
+		if (d <= CLADE_R) return pc;
 	}
-	if (d <= CLADE_R) return pc;
 	int c = atomicAdd(HDR[H_CLADES], 1);
 	if (c >= CLADE_MAX) return pc;                 // (table full: it stays in its parent's)
 	int b = CLH + c * CLS;
 	CL[b] = float(pc);
 	CL[b + 1] = P[P_TIME];
 	CL[b + 2] = float(line);
-	for (int k = 0; k < CLADE_NG; k++) CL[b + 3 + k] = x[k];
+	for (int s = 0; s < MS; s++)
+		for (int k = 0; k < CLADE_NG; k++) CL[b + 3 + s * CLADE_NG + k] = s < n ? clade_val(i, s, k) : 0.0;
 	return c;
 }
 void k_clade_count(int i) {
@@ -1864,7 +1876,7 @@ void k_spawn(int q) {
 	atomicMax(HDR[H_ADULT_OUTER], floatBitsToInt(adult_of(i).z));
 	sai(i, I_LINEAGE, QI[q * QIS]);
 	sai(i, I_PARENT, QI[q * QIS + 1]);
-	sai(i, I_CLADE, born ? clade_for_birth(i * G, QI[q * QIS + 2], QI[q * QIS]) : QI[q * QIS + 2]);
+	sai(i, I_CLADE, born ? clade_for_birth(i, QI[q * QIS + 2], QI[q * QIS]) : QI[q * QIS + 2]);
 	sai(i, I_KIDS, 0);
 	{
 		int par = QI[q * QIS + 1];
@@ -1917,7 +1929,7 @@ vec3 dt_color(int i, bool groups) {
 	for (int q = 0; q < nq; q++) {
 		float d = 0.0;
 		for (int g = 0; g < ng; g++) {
-			float v = GEN[i * G + int(GINFO[DT + 4 + g])];
+			float v = trait(i, PI[PI_ANA], int(GINFO[DT + 4 + g]));
 			float x = (GINFO[DT + 24 + g] > 0.5 ? log(max(v, 1e-4)) : v) / GINFO[DT + 44 + g];
 			d = max(d, abs(x - GINFO[DT + 104 + q * 17 + g]));
 		}
@@ -1958,7 +1970,7 @@ void k_draw(int i, int still) {
 	} else if (st == ALIVE && pc.f0 < -1.5) {       // by species (-2) or genetic group (-3)
 		col = dt_color(i, pc.f0 < -2.5);
 	} else if (st == ALIVE && pc.f0 >= 0.0) {       // by a gene: gold (low) to blue (high)
-		float v = GEN[i * G + int(pc.f0)];
+		float v = trait(i, PI[PI_ANA], int(pc.f0));
 		float lo = abs(pc.f1), hi = pc.f2;
 		float f = pc.f1 < 0.0
 				? (log(clamp(v, lo, hi)) - log(lo)) / max(log(hi) - log(lo), 1e-6)
@@ -2018,7 +2030,7 @@ void k_sample(int i) {
 	if (i % max(PI[PI_SAMPLE_STRIDE], 1) != 0) return;
 	int k = atomicAdd(HDR[H_SAMPLE_N], 1);
 	if (k >= PI[PI_SAMPLE_MAX]) return;
-	for (int g = 0; g < G; g++) SAMP[k * (G + 1) + g] = GEN[i * G + g];
+	for (int g = 0; g < G; g++) SAMP[k * (G + 1) + g] = trait(i, -1, g);   // (its last life stage)
 	SAMP[k * (G + 1) + G] = af(i, F_BIOMASS);         // (biomass-weighted gene means)
 }
 
@@ -2048,7 +2060,7 @@ void k_gather(int i) {
 	int k = atomicAdd(HDR[H_GATHER], 1);
 	if (k >= GATH_MAX) return;
 	int b = k * DLS, o = i * G;
-	for (int g = 0; g < DLOG_NG; g++) GATH[b + g] = GEN[o + PI[PI_DLG + g]];
+	for (int g = 0; g < DLOG_NG; g++) GATH[b + g] = trait(i, PI[PI_ANA], PI[PI_DLG + g]);
 	float s = af(i, F_SIZE);
 	vec4 bd = body_of(o, s);
 	b += DLOG_NG;
