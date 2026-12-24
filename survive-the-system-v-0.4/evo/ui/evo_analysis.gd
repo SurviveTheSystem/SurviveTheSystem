@@ -87,6 +87,8 @@ var _rec_time := PackedFloat64Array()          # ... and when each world was sam
 var _rec := PackedFloat32Array()               # individuals: their records (EvoWorld.DLS floats each)
 var _lo := PackedFloat32Array()                # per variable: range of the values used (frac())
 var _hi := PackedFloat32Array()
+var _step := PackedFloat32Array()              # per variable: the step its values move by (0: any value, a smooth axis)
+const STEPS_MAX := 32                          # more steps than this between lowest and highest: a smooth axis
 var sown_x: Array[PackedFloat32Array] = []    # population view: per gene, the sown strategies' values (as used)
 var grp := PackedInt32Array()                 # population: each plant's group (its strategy among the
 											   # biggest: EvoGraph colours; -1: the others)
@@ -1259,6 +1261,7 @@ func _lineage_of(k: int) -> int:
 func _ranges() -> void:
 	_lo.resize(genes.size())
 	_hi.resize(genes.size())
+	_step.resize(genes.size())
 	for g in genes.size():
 		var lo := INF
 		var hi := -INF
@@ -1275,12 +1278,48 @@ func _ranges() -> void:
 				if not is_nan(mv):
 					lo = minf(lo, mv)
 					hi = maxf(hi, mv)
+		# A gene that moves by steps (sizes: rule size_step; whole numbers): an even axis, one
+		# slot per step, from half a step below its lowest to half a step above its highest
+		_step[g] = 0.0
+		var st := _step_of(String(genes[g][0]))
+		if st > 0.0 and lo < INF and _on_steps(g, st):
+			var v0 := roundf((exp(lo) if genes[g][2] else lo) / st) * st
+			var v1 := roundf((exp(hi) if genes[g][2] else hi) / st) * st
+			if roundi((v1 - v0) / st) < STEPS_MAX:
+				_step[g] = st
+				_lo[g] = v0 - 0.5 * st
+				_hi[g] = v1 + 0.5 * st
+				continue
 		if hi - lo < 1e-6 * maxf(absf(hi), 1.0):     # (all the same: a range around it)
 			var pad := 0.1 if genes[g][2] else maxf(absf(lo) * 0.1, 0.05)
 			lo -= pad
 			hi += pad
 		_lo[g] = lo
 		_hi[g] = hi
+
+
+## The smallest change of a gene (as EvoGenome.mutate moves it); 0: any.
+func _step_of(id: String) -> float:
+	var k := EvoRegistry.index_of(id)
+	if k < 0:
+		return 1.0 if id == "stages" else 0.0
+	var d: Dictionary = EvoRegistry.GENES[k]
+	if d.get("steps", false):
+		return float(world.rules.get("size_step", 0.25)) if world != null else 0.0
+	return 1.0 if d.get("int", false) else float(d.get("step", 0.0))
+
+
+## Are all of gene g's values on its steps? (Strategies sown before a rule change may not be.)
+func _on_steps(g: int, st: float) -> bool:
+	for v in raw[g]:
+		if absf(v / st - roundf(v / st)) > 0.02:
+			return false
+	return true
+
+
+## How many slots gene g's axis has: one per step, else `smooth`.
+func slots(g: int, smooth: int) -> int:
+	return maxi(roundi((_hi[g] - _lo[g]) / _step[g]), 1) if _step[g] > 0.0 else smooth
 
 
 ## Individuals: per pair below the diagonal, how many plants and how much success per bin.
@@ -1292,20 +1331,22 @@ func _densities() -> void:
 		var b := PackedInt32Array()
 		b.resize(n)
 		for i in n:
-			b[i] = clampi(int(frac(g, xs[g][i]) * BINS), 0, BINS - 1)
+			b[i] = clampi(int(frac(g, xs[g][i]) * slots(g, BINS)), 0, slots(g, BINS) - 1)
 		bins.append(b)
 	for row in G:
 		for col in row:
 			var cnt := PackedFloat32Array()
 			var suc := PackedFloat32Array()
 			var col_r := PackedColorArray()           # success-weighted colour of its groups
-			cnt.resize(BINS * BINS)
-			suc.resize(BINS * BINS)
-			col_r.resize(BINS * BINS)
+			var nx := slots(col, BINS)
+			var ny := slots(row, BINS)
+			cnt.resize(nx * ny)
+			suc.resize(nx * ny)
+			col_r.resize(nx * ny)
 			var bx := bins[col]
 			var by := bins[row]
 			for i in n:
-				var k := by[i] * BINS + bx[i]
+				var k := by[i] * nx + bx[i]
 				cnt[k] += 1.0
 				suc[k] += success[i]
 				col_r[k] += group_color(grp[i] if i < grp.size() else -1) * success[i]
@@ -1664,8 +1705,10 @@ func max_success() -> float:
 	return m
 
 
-## 0..1 along gene g (its values as used, min to max over the strategies).
+## 0..1 along gene g (its values as used, min to max over the strategies; by steps: evenly).
 func frac(g: int, x: float) -> float:
+	if _step[g] > 0.0 and genes[g][2]:
+		x = exp(x)
 	return (x - _lo[g]) / maxf(_hi[g] - _lo[g], 1e-9)
 
 
@@ -1677,6 +1720,17 @@ func ticks(g: int) -> Array:
 		lo = minf(lo, v)
 		hi = maxf(hi, v)
 	var out := []
+	if _step[g] > 0.0:                            # its steps (every one, or every 2nd, 5th...)
+		var n := slots(g, 1)
+		var every := 1
+		for e in [1, 2, 4, 5, 8]:
+			every = e
+			if n <= 9 * e:
+				break
+		for k in range(0, n, every):
+			var v := _lo[g] + (k + 0.5) * _step[g]
+			out.append([log(maxf(v, 1e-4)) if genes[g][2] else v, _fmt(v)])
+		return out
 	if genes[g][2]:
 		for v in LOG_TICKS:
 			if v >= lo and v <= hi:
@@ -1777,7 +1831,7 @@ func _dim(t: String, font := 12) -> Label:
 
 ## One gene: sown spread (outline) and success (filled), beta and gamma.
 class GenePlot extends Control:
-	const BINS := 10
+	const BINS := 10                              # (a smooth gene; else one bar per step)
 	var a: EvoAnalysis
 	var g := 0
 
@@ -1800,22 +1854,23 @@ class GenePlot extends Control:
 		var font := get_theme_default_font()
 		draw_string(font, Vector2(4, 12), String(a.genes[g][3]), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, EvoTheme.ACCENT)
 		var n := a.lines.size()
+		var nb := a.slots(g, BINS)
 		var sown := PackedFloat32Array()
 		var won := PackedFloat32Array()
-		sown.resize(BINS)
-		won.resize(BINS)
+		sown.resize(nb)
+		won.resize(nb)
 		var tot := 0.0
 		var pop := a.view == EvoAnalysis.V_POP
 		if pop:                                   # outline: as sown
 			var sx: PackedFloat32Array = a.sown_x[g] if g < a.sown_x.size() else PackedFloat32Array()
 			for v in sx:
-				sown[clampi(int(a.frac(g, v) * BINS), 0, BINS - 1)] += 1.0 / sx.size()
+				sown[clampi(int(a.frac(g, v) * nb), 0, nb - 1)] += 1.0 / sx.size()
 		var NG := a.grp_names.size() + 1          # population: per group (the last: the others)
 		var part := PackedFloat32Array()
 		if pop:
-			part.resize(BINS * NG)
+			part.resize(nb * NG)
 		for i in n:
-			var b := clampi(int(a.frac(g, a.xs[g][i]) * BINS), 0, BINS - 1)
+			var b := clampi(int(a.frac(g, a.xs[g][i]) * nb), 0, nb - 1)
 			if not pop:
 				sown[b] += 1.0 / n
 			else:
@@ -1824,13 +1879,13 @@ class GenePlot extends Control:
 			won[b] += a.success[i]
 			tot += a.success[i]
 		var top := 0.0
-		for b in BINS:
+		for b in nb:
 			if tot > 0.0:
 				won[b] /= tot
 			top = maxf(top, maxf(sown[b], won[b]))
 		var area := Rect2(4, 16, size.x - 8, size.y - 44)
-		var bw := area.size.x / BINS
-		for b in BINS:
+		var bw := area.size.x / nb
+		for b in nb:
 			var hw := area.size.y * won[b] / maxf(top, 1e-9)
 			var hs := area.size.y * sown[b] / maxf(top, 1e-9)
 			var x := area.position.x + b * bw
@@ -1855,6 +1910,9 @@ class GenePlot extends Control:
 		if pop:                                   # (the range spans the sown values too)
 			lo = exp(a._lo[g]) if a.genes[g][2] else a._lo[g]
 			hi = exp(a._hi[g]) if a.genes[g][2] else a._hi[g]
+		if a._step[g] > 0.0:                      # (by steps: its first and last)
+			lo = a._lo[g] + 0.5 * a._step[g]
+			hi = a._hi[g] - 0.5 * a._step[g]
 		var s_lo := EvoAnalysis._fmt(lo)
 		var s_hi := EvoAnalysis._fmt(hi)
 		draw_string(font, Vector2(4, area.end.y + 11), s_lo, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, EvoTheme.DIM)
@@ -1963,11 +2021,13 @@ class PairMatrix extends Control:
 					for k in cnt.size():
 						mc = maxf(mc, cnt[k])
 						ms = maxf(ms, suc[k])
-					var bw := r.size.x / EvoAnalysis.BINS
-					var bh := r.size.y / EvoAnalysis.BINS
-					for by in EvoAnalysis.BINS:
-						for bx in EvoAnalysis.BINS:
-							var k := by * EvoAnalysis.BINS + bx
+					var nx := a.slots(col, EvoAnalysis.BINS)
+					var ny := a.slots(row, EvoAnalysis.BINS)
+					var bw := r.size.x / nx
+					var bh := r.size.y / ny
+					for by in ny:
+						for bx in nx:
+							var k := by * nx + bx
 							if cnt[k] <= 0.0:
 								continue
 							var q := Rect2(r.position.x + bx * bw, r.end.y - (by + 1) * bh, bw, bh)
@@ -2016,6 +2076,12 @@ class PairZoom extends Control:
 	func _rad(i: int, big: float) -> float:
 		return 2.5 + 8.0 * sqrt(a.success[i] / maxf(big, 1e-9)) if a.alive[i] == 1 else 2.0
 
+	## Population: the radius of the biggest dot: it fills its slot when both genes move by steps.
+	func _big() -> float:
+		if a._step[a.zoom.x] <= 0.0 or a._step[a.zoom.y] <= 0.0:
+			return 19.0
+		return clampf(0.5 * minf((size.x - M.x - 10) / a.slots(a.zoom.x, 1), (size.y - M.y - 26) / a.slots(a.zoom.y, 1)), 5.0, 45.0)
+
 	## Population: the plants on the same spot (clones), one dot: [position, weight summed,
 	## a plant of it, its group], the biggest first.
 	func _clumps() -> Array:
@@ -2041,7 +2107,7 @@ class PairZoom extends Control:
 				var pick := -1
 				var pd := 10.0
 				for c in cl:
-					var d: float = (c[0] as Vector2).distance_to(e.position) - (3.0 + 16.0 * sqrt(c[1] / maxf(top, 1e-9)))
+					var d: float = (c[0] as Vector2).distance_to(e.position) - (3.0 + (_big() - 3.0) * sqrt(c[1] / maxf(top, 1e-9)))
 					if d < pd:
 						pd = d
 						pick = c[2]
@@ -2091,7 +2157,7 @@ class PairZoom extends Control:
 			for c in cl:
 				tot += c[1]
 			for c in cl:
-				var rad := 3.0 + 16.0 * sqrt(c[1] / maxf(top, 1e-9))
+				var rad := 3.0 + (_big() - 3.0) * sqrt(c[1] / maxf(top, 1e-9))
 				var col := EvoAnalysis.group_color(c[3]) if not a.grp_names.is_empty() else EvoAnalysis.WIN
 				draw_circle(c[0], rad, Color(col, 0.75))
 				draw_arc(c[0], rad, 0.0, TAU, 24, Color(0, 0, 0, 0.5), 1.0)
