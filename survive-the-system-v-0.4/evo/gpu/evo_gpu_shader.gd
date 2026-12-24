@@ -709,7 +709,7 @@ float crown_per(vec3 q, float d, out int m) {
 			for (int dx = -R; dx <= R; dx++)
 				if (in_crown(dx, dz, cx, cz, fx, fz, r * r)) m++;
 	}
-	return float(int(min(leaf / float(m), m > 1 ? 1.0 : leaf) * LS)) / LS;   // (one crown's worth per cell at most, as EvoLight)
+	return float(int(min(leaf / float(m), 1.0) * LS)) / LS;   // (one crown's worth per cell at most, as EvoLight)
 }
 // In the canopy: plants, and movers that live on light (photo > 0.05)
 bool in_canopy(int i) {
