@@ -41,7 +41,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define F_BUILD 49         // its building store: matter for its next life stage, its elements in F_ELEM (EvoPopulation.build)
 #define F_STAGET 50        // time in its life stage (EvoPopulation.stage_t)
 #define F_BREQ 51          // building matter it asks the soil for this step (K_METAB_APPLY gathers it)
-#define AIS 14
+#define AIS 16
 #define I_STATE 0
 #define I_TIER 1
 #define I_STAGE 2
@@ -55,6 +55,8 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define I_DEMAND 10
 #define I_CLADE 12         // its clade (EvoWorld clades: descent)
 #define I_KIDS 11          // offspring it had that established
+#define I_BROOD 14         // children made so far: picks her next child's mutations (EvoPopulation.brood)
+#define I_NEED 15          // what the child she saves for weighs (float bits; 0: not known): no place in the queue before
 #define I_NST 13           // how many life stages its genome has (EvoPopulation.nstages)
 #define LIN_MAX 4096
 #define LINS 4
@@ -91,6 +93,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define H_CLADES 26       // clades in CL (EvoWorld clades; may pass CLADE_MAX: full)
 #define H_ADULT_OUTER 27  // the widest adult's radius so far (float bits; rule adult_room: how far to look)
 #define H_OUTER 25        // the widest plant radius so far (float bits; exclusion: how far to look)
+#define H_SEED_HEAVY 28   // children too heavy for their mother: more than her seed store can hold (EvoWorld.SEED_HEAVY)
 #define DRAW_CHUNKS 4
 
 // death causes (H_DEATH + cause)
@@ -336,6 +339,10 @@ uint pcg(uint v) {
 uint rng_state;
 void rng_seed(int i, int salt) {
 	rng_state = pcg(uint(i) ^ pcg(uint(PI[PI_TICK]) * 7919u ^ pcg(uint(salt) * 104729u ^ uint(PI[PI_SEED]))));
+}
+// the dice of agent i's child number k: the same child until she can pay for it
+void rng_child(int i, int k) {
+	rng_state = pcg(uint(i) ^ pcg(uint(ai(i, I_BORN)) * 7919u ^ pcg(uint(k) * 104729u ^ uint(PI[PI_SEED]))));
 }
 float rnd() { rng_state = pcg(rng_state); return float(rng_state) / 4294967296.0; }
 float rndn() {
@@ -1590,34 +1597,25 @@ void k_repro(int i) {
 	if (ai(i, I_TIER) == 2) return;               // (dormant: makes nothing)
 	float child_mass = stage_mass(i, 0);          // (a child: born with its first stage's body)
 	float mass_cost = child_mass * float(litter);
-	float energy_cost = mass_cost * P[P_CHILD_E];
 	float biomass = af(i, F_BIOMASS);
 	bool plant = ai(i, I_TIER) == 0;
 	float store = af(i, F_STORE);
 	if (store < mass_cost - 1e-4) return;         // its litter store holds a litter? (paid as it filled)
 	// every whole litter it holds (a plant's store can hold more than one: seeds from spare energy)
 	int litters = plant ? max(int(floor((store + 1e-4) / mass_cost)), 1) : 1;
-	rng_seed(i, 2);
-	float share = child_mass / biomass;
-	float disp = body_of(o, af(i, F_SIZE)).z + P[P_REACH] / pow(child_mass, 1.0 / 3.0);   // 0 .. its crown's radius + reach (rule seed_reach)
+	float can_hold = (plant ? 20.0 : 2.0) * mass_cost * 0.99;   // her store never holds more (K_METAB)
+	float crown = body_of(o, af(i, F_SIZE)).z;
+	int brood = ai(i, I_BROOD);
+	if (store < intBitsToFloat(ai(i, I_NEED)) - 1e-4) return;   // still saving for a heavier child
+	float need = 0.0;
 	vec4 el = elem_of(i);
 	vec3 p = pos_of(i);
 	int made = 0;
 	for (int c = 0; c < litter * litters; c++) {
 		int q = atomicAdd(HDR[H_QUEUE_N], 1);
 		if (q >= PI[PI_QCAP]) break;              // queue full: no birth, nothing moved
-		share = child_mass / max(biomass + store + af(i, F_BUILD), 1e-6);   // (from its store; its body stays)
-		vec4 body = el * share;
-		el -= body;
-		store = max(store - child_mass, 0.0);
-		float a = rnd() * 6.2831853;
-		float d = rnd() * disp;
-		vec3 at = p + vec3(cos(a) * d, 0.0, sin(a) * d);
-		at.y = 0.0;
-		at = wrap_pos(at);
-		int qb = q * QFS;
-		QF[qb] = at.x; QF[qb + 1] = at.y; QF[qb + 2] = at.z; QF[qb + 3] = energy_cost / float(litter);
-		QF[qb + 4] = body.x; QF[qb + 5] = body.y; QF[qb + 6] = body.z; QF[qb + 7] = body.w;
+		QI[q * QIS + 3] = 0;                      // (no child in this place of the queue yet)
+		rng_child(i, brood);                      // (the same child until she can pay for it)
 		QI[q * QIS] = ai(i, I_LINEAGE);
 		QI[q * QIS + 1] = i;
 		QI[q * QIS + 2] = ai(i, I_CLADE);
@@ -1671,7 +1669,6 @@ void k_repro(int i) {
 				n--;
 			}
 		}
-		QI[q * QIS + 3] = n;
 		// its width and height in steps of size_step, every stage, at least one step
 		// (EvoGenome.snap_size: random rounding, so small changes still move it on average)
 		if (P[P_SSTEP] > 0.0) {
@@ -1683,8 +1680,35 @@ void k_repro(int i) {
 				QGEN[x] = min(v, GINFO[k * 4 + 1]);
 			}
 		}
+		// She pays what this child's own first body weighs (sys_reproduction)
+		float W0 = QGEN[qg + G_WIDTH];
+		float own = max(QGEN[qg + G_MAXS] * W0 * W0 * leaf_density(QGEN[qg + G_LOPT], QGEN[qg + G_PHOTO]), 1e-6);
+		if (own > can_hold) {                     // more than her store can ever hold: never born
+			atomicAdd(HDR[H_SEED_HEAVY], 1);
+			brood++;
+			continue;
+		}
+		if (store < own - 1e-4) {                 // not enough yet: she goes on saving for it
+			need = own;
+			break;
+		}
+		vec4 body = el * (own / max(biomass + store + af(i, F_BUILD), 1e-6));   // (from her store; her body stays)
+		el -= body;
+		store = max(store - own, 0.0);
+		float a = rnd() * 6.2831853;
+		float d = rnd() * (crown + P[P_REACH] / pow(own, 1.0 / 3.0));   // 0 .. her crown's radius + reach (rule seed_reach)
+		vec3 at = p + vec3(cos(a) * d, 0.0, sin(a) * d);
+		at.y = 0.0;
+		at = wrap_pos(at);
+		int qb = q * QFS;
+		QF[qb] = at.x; QF[qb + 1] = at.y; QF[qb + 2] = at.z; QF[qb + 3] = own * P[P_CHILD_E];
+		QF[qb + 4] = body.x; QF[qb + 5] = body.y; QF[qb + 6] = body.z; QF[qb + 7] = body.w;
+		QI[q * QIS + 3] = n;
+		brood++;
 		made++;
 	}
+	sai(i, I_BROOD, brood);
+	sai(i, I_NEED, floatBitsToInt(need));
 	if (made > 0) {
 		set_elem(i, el);
 		saf(i, F_STORE, store);                   // (its body stays: it paid its litter's energy as it filled)
@@ -1805,7 +1829,7 @@ void k_clade_count(int i) {
 
 // ---- births and placements: a free slot (or a new one) per queued child
 void k_spawn(int q) {
-	if (q >= min(HDR[H_QUEUE_N], PI[PI_QCAP])) return;
+	if (q >= min(HDR[H_QUEUE_N], PI[PI_QCAP]) || QI[q * QIS + 3] < 1) return;   // (< 1: a child its mother still saves for)
 	int qb = q * QFS;
 	vec3 p = vec3(QF[qb], QF[qb + 1], QF[qb + 2]);
 	vec4 body = vec4(QF[qb + 4], QF[qb + 5], QF[qb + 6], QF[qb + 7]);
@@ -1886,6 +1910,8 @@ void k_spawn(int q) {
 	sai(i, I_PARENT, QI[q * QIS + 1]);
 	sai(i, I_CLADE, born ? clade_for_birth(i, QI[q * QIS + 2], QI[q * QIS]) : QI[q * QIS + 2]);
 	sai(i, I_KIDS, 0);
+	sai(i, I_BROOD, 0);
+	sai(i, I_NEED, 0);
 	{
 		int par = QI[q * QIS + 1];
 		int lk = lin_idx(i);

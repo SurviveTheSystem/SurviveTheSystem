@@ -1055,6 +1055,7 @@ func _flush_births() -> void:
 const SEED_FAIL := "seed: light off its best"
 const SEED_DUD := "seed: didn't germinate"     # a seed (dormant stage) with no room or light off its best when its time was over
 const SEED_SPACE := "seed: no room"
+const SEED_HEAVY := "seed: too heavy for its mother"   # more than her seed store can ever hold (sys_reproduction)
 const SHADED_OUT := "shaded out"
 
 ## Does this child sprout? "" = yes, else why not (a death cause). No dice: where it lands.

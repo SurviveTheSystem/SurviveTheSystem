@@ -56,6 +56,7 @@ var seed_store: Array[float] = []         # its litter store: offspring mass bui
 var share: Array[float] = []              # its share of what its layer makes (1: alone; 1/n: n crowns as tall)
 var build: Array[float] = []              # its building store: matter gathered for its next life stage's body (a plant: from the soil, a mover: from food); its elements are in elem
 var stage_t: Array[float] = []            # time (s) in its current life stage
+var brood: Array[int] = []                # children made so far: picks its next child's mutations, the same until it can pay for it
 
 ## The alive movers' slots, as one list (systems for movers loop over it, not over every
 ## slot: with 100k plants, that's most of the saving). Kept up to date by spawn() and die().
@@ -71,7 +72,7 @@ const PER_AGENT := [
 	["mode", 1, 0], ["food", 1, -1], ["threat", 1, -1], ["wander", 1, 0.0],
 	["kin_off", 1, Vector3.ZERO], ["scent_dir", 1, Vector3.ZERO], ["inputs", NI, 0.0],
 	["light", 1, 1.0], ["share", 1, 1.0], ["reserve", 1, 0.0], ["seed_store", 1, 0.0], ["_mover_at", 1, -1],
-	["build", 1, 0.0], ["stage_t", 1, 0.0],
+	["build", 1, 0.0], ["stage_t", 1, 0.0], ["brood", 1, 0],
 ]
 
 var _free := PackedInt32Array()                # reusable slots
@@ -176,6 +177,7 @@ func _reset(i: int) -> void:
 	build[i] = 0.0
 	stage_t[i] = 0.0
 	kids[i] = 0
+	brood[i] = 0
 	for k in NI:
 		inputs[i * NI + k] = 0.0
 

@@ -11,7 +11,7 @@ extends RefCounted
 ## only after EvoRunner.sync() (never both at once).
 
 const AFS := 52
-const AIS := 14
+const AIS := 16
 const F_POS := 0
 const F_VEL := 4
 const F_ELEM := 8
@@ -42,6 +42,7 @@ const I_FOOD := 7
 const I_THREAT := 8
 const I_KIDS := 11
 const I_CLADE := 12
+const I_BROOD := 14                             # children made so far (EvoPopulation.brood)
 const I_NST := 13                               # how many life stages its genome has (EvoPopulation.nstages)
 const H_CLADES := 26                           # clades in "clade" (may pass CLADE_MAX: full)
 const CLH := 40                                # "clade": header floats, then CLS per clade
@@ -63,6 +64,7 @@ const H_SEED_FAIL := 16
 const H_SEED_DUD := 17
 const H_PLACE_ROOM := 18
 const H_SEED_SPACE := 24
+const H_SEED_HEAVY := 28
 const H_ADULT_OUTER := 27                      # the widest adult's radius (float bits; rule adult_room)
 const H_PERTURB := 19                          # died in perturbations (EvoWorld.PERTURBED)
 const H_MOVERS := 20                           # movers alive in the last step
@@ -397,6 +399,9 @@ func _read_header(w: EvoWorld) -> void:
 	var sp: int = _deaths0.get(EvoWorld.SEED_SPACE, 0) + _hdr[H_SEED_SPACE]
 	if sp > 0:
 		w.deaths[EvoWorld.SEED_SPACE] = sp
+	var sh: int = _deaths0.get(EvoWorld.SEED_HEAVY, 0) + _hdr[H_SEED_HEAVY]
+	if sh > 0:
+		w.deaths[EvoWorld.SEED_HEAVY] = sh
 	var pd: int = _deaths0.get(EvoWorld.PERTURBED, 0) + _hdr[H_PERTURB]
 	if pd > 0:
 		w.deaths[EvoWorld.PERTURBED] = pd
@@ -630,6 +635,7 @@ func push_all(w: EvoWorld) -> void:
 		ai[bi + I_FOOD] = p.food[i]
 		ai[bi + I_THREAT] = p.threat[i]
 		ai[bi + I_KIDS] = p.kids[i]
+		ai[bi + I_BROOD] = p.brood[i]
 		ai[bi + I_CLADE] = p.clade[i]
 	var gen := p.genome.slice(0, count * G)
 	gen.resize(cap * G)
@@ -780,6 +786,7 @@ func pull_all(w: EvoWorld) -> void:
 		p.food[i] = ai[bi + I_FOOD]
 		p.threat[i] = ai[bi + I_THREAT]
 		p.kids[i] = ai[bi + I_KIDS]
+		p.brood[i] = ai[bi + I_BROOD]
 		p.clade[i] = ai[bi + I_CLADE]
 		p._mover_at[i] = -1
 		if st == EvoPopulation.ALIVE and t == 1:
