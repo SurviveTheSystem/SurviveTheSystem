@@ -1363,7 +1363,7 @@ func _update_costs() -> void:
 				"its growth capacity (rule growth_upkeep x growth gene), per m³ of plant, always. All x its aging speed's saving (rule aging_max_saving). " +
 				"All x its best light: shade leaves are thin and cheap. And light damage on the leaves that work " +
 				"(none apart: its light curve falls by itself above its best light). " +
-				"And its shape: its crown's side branches (rule branch_support x width³ / total height^branch_height_exp) and its height (rule crown_height_cost x height²)")
+				"And its shape: its working leaves x rule shape_strictness x ln(height / best height)², the best height = shape_height x width^shape_slope")
 		var l := _text("Leaf costs")
 		l.custom_minimum_size.x = 150
 		l.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -1682,7 +1682,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 		for r in [["leaves", "up_leaves", "Its leaves' upkeep (rule photo_cost)"],
 				["body", "up_body", "Its body's upkeep (rule upkeep_base; a plant pays none)"],
 				["growth upkeep", "up_growth", "Its growth capacity, always (rule growth_upkeep x growth gene x leaf area x best light)"],
-				["shape", "up_shape", "Its branches and its height (rules branch_support x width³ / height^branch_height_exp, crown_height_cost x height²)"],
+				["shape", "up_shape", "How far it is from the best height for its width (working leaves x shape_strictness x ln(height / best height)²; best height = shape_height x width^shape_slope)"],
 				["defence, moving", "up_other", "Defence, moving and flying"]]:
 			var v: float = b[r[1]]
 			if v > 1e-6:

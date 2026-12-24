@@ -37,9 +37,9 @@ const PARAMS := [
 	["growth_upkeep", "growth_upkeep", 0.0, 1.0, false, "rule", ""],
 	["aging_max_saving", "aging_max_saving", 0.0, 1.0, false, "rule", ""],
 	["upkeep_base", "upkeep_base", 0.0, 1.0, false, "rule", ""],
-	["branch_support", "branch_support", 0.0, 1.0, false, "rule", ""],
-	["branch_height_exp", "branch_height_exp", 0.0, 3.0, false, "rule", ""],
-	["crown_height_cost", "crown_height_cost", 0.0, 1.0, false, "rule", ""],
+	["shape_height", "shape_height", 0.1, 5.0, true, "rule", ""],
+	["shape_slope", "shape_slope", 0.0, 1.5, false, "rule", ""],
+	["shape_strictness", "shape_strictness", 0.0, 5.0, false, "rule", ""],
 ]
 const GENE_START := {"width": 5.0, "max_size": 4.0, "light_opt": 0.8, "specialisation": 0.5, "photo": 1.0,
 		"growth": 0.1, "age_speed": 0.6}
@@ -409,7 +409,7 @@ func show_info(i: int, j: int, prefix: String) -> void:
 			spec_of(x_key)[1], fmt(over[x_key]), spec_of(y_key)[1], fmt(over[y_key]),
 			fmt(vals.width), fmt(vals.max_size), fmt(d.light), fmt(d.mass)]) \
 			+ "Net %s /s  (per kg %s, per m³ %s)\n" % [fmt(d.net), fmt(d.net / maxf(d.mass, 1e-9)), fmt(d.net / maxf(d.leaf_m3, 1e-9))] \
-			+ "In %s  |  out: leaves %s, light damage %s, growth upkeep %s, body %s, shape (branches, height) %s" % [
+			+ "In %s  |  out: leaves %s, light damage %s, growth upkeep %s, body %s, shape %s" % [
 			fmt(d.light_in), fmt(d.leaves), fmt(d.damage), fmt(d.growth_upkeep), fmt(d.body), fmt(d.side)]
 
 

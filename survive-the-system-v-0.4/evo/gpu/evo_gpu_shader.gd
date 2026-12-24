@@ -215,14 +215,14 @@ layout(push_constant, std430) uniform PC {
 #define P_LINKM 68                               // rule linked_mutation: chance that a mutation is the same in every life stage
 #define P_AROOM 67                               // rule adult_room: a plant sprouts only where its adult body would fit (room_to_grow)
 #define P_EXCL 39                                // rule exclusion: plants take room (stems hard, crowns overlap: the lower gets no light)
-#define P_BEXP 49                                 // rule branch_height_exp: branches cost / (total height)^this
+#define P_SHSLOPE 49                              // rule shape_slope: the best height = P_SHH x width^this
 #define P_GMASS 54                               // (unused: was rule germ_mass)
 #define P_GUP 55                                 // rule growth_upkeep: x growth gene x leaf area, per s
 #define P_AGESAVE 56                             // rule aging_max_saving: a plant's upkeep x (1 - this x its aging speed)
 #define P_MINAGE 58                              // rule min_age: the lifespan at aging speed 1
 #define P_REACH 53                               // rule seed_reach: seeds land at most this / seed size beyond its crown
-#define P_BSUP 60                                // rule branch_support: a crown costs this x its width³ / top^P_BEXP per s
-#define P_HCOST 61                               // rule crown_height_cost: a crown costs this x its height² per s
+#define P_SHH 60                                 // rule shape_height: the best height of a plant 1 m wide
+#define P_SHK 61                                 // rule shape_strictness: what a plant off its best height costs
 #define P_KEEP 62                                // rule seed_keep: an adult plant keeps this share of its energy store; the rest goes into seeds
 #define P_SMUT 52                                // rule stage_mutation: chance per child that it gains or loses a life stage
 #define P_MAXAGE 57                              // rule max_age: the lifespan at aging speed 0.1 (0: immortal)
@@ -1313,9 +1313,10 @@ void k_metab_request(int i) {
 		float Lt = P[P_SKY] * af(i, F_LIGHT);
 		float pr = response(Lt, lo, GEN[o + G_SPEC]) * af(i, F_SHARE);
 		float lc = pow(max(lo, 1e-3), P[P_LCEXP]);           // its leaves cost x best light^leaf_cost_exp
+		float off = log(max(hc, 1e-3) / (P[P_SHH] * pow(max(2.0 * bd.z, 1e-3), P[P_SHSLOPE])));   // off the best height for its width
 		float side = P[P_GUP] * GEN[o + G_GROWTH] * leaf    // its growth capacity (rule growth_upkeep)
 				* lc                                         // x best light^leaf_cost_exp
-				+ (P[P_BSUP] * 8.0 * bd.z * bd.z * bd.z / pow(max(bd.w, 0.01), P[P_BEXP]) + P[P_HCOST] * hc * hc) * lo;  // its shape (EvoCosts.shape_cost), x best light
+				+ work * P[P_SHK] * off * off * lo;           // its shape (EvoCosts.shape_cost), x best light
 		// (all its upkeep x its aging speed's saving: EvoCosts.age_cost)
 		e += photo * work * lo * pr * P[P_PHOTO_RATE] * step - (1.0 - P[P_AGESAVE] * GEN[o + G_AGING])
 				* (photo * leaf * lc * P[P_PHOTO_C] + um * P[P_UPKEEP] + side

@@ -303,9 +303,9 @@ var rules := {
 	"light": 1.0,             # sunlight at noon (0..1)
 	"day_length": 0.0,        # seconds of a day / night cycle (0 = always noon)
 	"night_light": 0.1,       # sunlight at midnight (0..1), with a day / night cycle
-	"branch_support": 0.08,   # a plant costs this x its width³ / its height^branch_height_exp per second (side branches: longer ones need more wood; a tall plant holds them more cheaply)
-	"branch_height_exp": 1.0, # how much height eases its branches' cost (1: cost / its height; per kg about branch_support x width / height²: wide for its height loses, at any size)
-	"crown_height_cost": 0.2, # a plant's crown costs this x its height² per second (holding a tall crown up)
+	"shape_height": 0.9,      # the best height (m) of a plant 1 m wide: its shape costs nothing there (EvoCosts.shape_cost)
+	"shape_slope": 0.8,       # ... and of any width: shape_height x width^this (1: the same proportions at every size; below: big plants are flatter)
+	"shape_strictness": 1.2,  # a plant off its best height costs its working leaves x this x ln(height / best height)² per second: higher = fewer shapes live
 	"core_share": 0.2,        # a plant's core (solid, from the ground to its top): this x its crown's width, at least size_step, at most its crown (0: none); nothing sprouts or grows into another's core or top (EvoLight.solid_hit)
 	"top_thickness": 0.5,     # the top of its crown, this many m thick, is solid too (0: none); below it, its crown is open: plants live in its shade
 	"adult_room": 1.0,        # 1: a plant sprouts only where its adult body (its last life stage's) would fit among its neighbours' adult bodies (their cores and tops: EvoWorld.room_to_grow); 0: only its newborn body needs room

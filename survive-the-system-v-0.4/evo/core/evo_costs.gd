@@ -82,18 +82,16 @@ static func food_value(g: PackedFloat32Array, food: PackedFloat32Array, rules: D
 
 
 ## A plant's shape costs per second (bd: its body now, EvoLight.body), the same on the CPU and
-## GPU (sys_metabolism, evo_gpu_shader): its crown's side branches, rule branch_support x
-## width³ / height^branch_height_exp (any height, 1 cm or more: a plant wide for its height pays,
-## at every size; exp 1: per kg about branch_support x width / height²); its height, rule crown_height_cost x
-## height² (its height: from the ground, no stem). (energy_at: x its best light, like its leaves'
-## other costs.)
+## GPU (sys_metabolism, evo_gpu_shader): its working leaves (as what they make) x rule
+## shape_strictness x ln(its height / the best height for its width)²; the best height: rule
+## shape_height (1 m wide) x width^shape_slope. Nothing at its best shape; twice too tall costs
+## as twice too flat, at every size. (energy_at: x its best light, like its leaves' other costs.)
 static func shape_cost(bd: Vector4, rules: Dictionary) -> float:
-	var cw := 2.0 * bd.z
-	var ch := maxf(bd.w - bd.y, 0.0)
-	var c := float(rules.get("branch_support", 0.08)) * cw * cw * cw \
-			/ pow(maxf(bd.w, 0.01), float(rules.get("branch_height_exp", 1.0))) \
-			+ float(rules.get("crown_height_cost", 0.2)) * ch * ch
-	return c
+	var cw := maxf(2.0 * bd.z, 1e-3)
+	var ch := maxf(bd.w - bd.y, 1e-3)
+	var off := log(ch / (maxf(float(rules.get("shape_height", 0.9)), 1e-3) * pow(cw, float(rules.get("shape_slope", 0.8)))))
+	return EvoLight.leaf_volume(bd, float(rules.get("side_light", 1.0))).y \
+			* float(rules.get("shape_strictness", 1.2)) * off * off
 
 
 ## Energy per second of a body of mass m (energy in, out, by part).
@@ -118,7 +116,7 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 	var food_in := bite * food_value(g, food, rules) if bite > 0.0 else 0.0
 	var base := EvoLight.upkeep_mass(m, photo) * float(rules.upkeep_base)
 	# (growth upkeep: x its leaves' capacity, best light, like their upkeep)
-	# its shape: its crown's branches and height (shape_cost)
+	# its shape: how far from the best height for its width (shape_cost)
 	var side := shape_cost(bd, rules) * lo if is_plant(g) else 0.0   # (x best light: shade plants are thin, cheap to build)
 	var gup := float(rules.get("growth_upkeep", 0.3)) * gene(g, "growth") * leaf * lc if is_plant(g) else 0.0
 	var defence := m * float(rules.defence_cost) * gene(g, "defence")

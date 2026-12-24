@@ -58,9 +58,9 @@ var _rate := 0.0                                 # photo_rate
 var _upkeep := 0.0
 var _gup := 0.3                                   # growth_upkeep
 var _age_save := 0.5                              # aging_max_saving
-var _bsup := 0.08                                 # branch_support
-var _bexp := 1.0                                  # branch_height_exp
-var _hcost := 0.2                                 # crown_height_cost
+var _shh := 0.9                                  # shape_height
+var _shslope := 0.8                              # shape_slope
+var _shk := 1.2                                  # shape_strictness
 var _child_e := 6.0                               # child_energy
 var _store: Array[float] = []
 var _lme := 0.5                                   # leaf_mass_exp
@@ -107,9 +107,9 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_spread = maxf(float(r.get("light_spread", 0.25)), 0.01)
 	_lcexp = float(r.get("leaf_cost_exp", 0.5))
 	_age_save = clampf(float(r.get("aging_max_saving", 0.5)), 0.0, 1.0)
-	_bsup = float(r.get("branch_support", 0.08))
-	_bexp = float(r.get("branch_height_exp", 1.0))
-	_hcost = float(r.get("crown_height_cost", 0.2))
+	_shh = maxf(float(r.get("shape_height", 0.9)), 1e-3)
+	_shslope = float(r.get("shape_slope", 0.8))
+	_shk = float(r.get("shape_strictness", 1.2))
 	_child_e = float(r.child_energy)
 	_store = p.seed_store
 	_move_c = r.move_cost
@@ -179,9 +179,10 @@ func tick(w: EvoWorld, dt: float) -> void:
 		var side := _gup * gen[o + _growth] * leaf * lc
 				# its growth capacity (rule growth_upkeep);
 				# x best light^leaf_cost_exp (shade leaves are thin, cheaper to build and keep)
-		# its shape (EvoCosts.shape_cost): branches / its height now (1 cm or more), its height;
-		# x its best light (shade plants are thin, cheap to build)
-		side += (_bsup * d * d * d / pow(maxf(hc, 0.01), _bexp) + _hcost * hc * hc) * gen[o + _lo]
+		# its shape (EvoCosts.shape_cost): how far from the best height for its width; x its
+		# best light (shade plants are thin, cheap to build)
+		var off := log(maxf(hc, 1e-3) / (_shh * pow(maxf(d, 1e-3), _shslope)))
+		side += work * _shk * off * off * gen[o + _lo]
 		var um := mass - clampf(photo * 2.0, 0.0, 1.0) * mass   # (EvoLight.upkeep_mass: a plant pays none)
 		# Light it gets (sky x canopy shade) -> its leaves' light curve (EvoLight.response,
 		# written out: s x exp(-(ln(L / best light) x s / light_spread)² / 2)), x its share of its layer
