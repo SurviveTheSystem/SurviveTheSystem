@@ -495,7 +495,6 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 	var G := p.genes
 	var photo_i := EvoRegistry.index_of("photo")
 	var elem := p.elem
-	var biomass := p.biomass
 	var colors: Array = EvoRegistry.ELEMENT_COLORS
 	var total := (p.count + CHUNKS - 1) / CHUNKS if n < 0 else n
 	if mm.instance_count < total:
@@ -536,7 +535,10 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 			r = 0.0
 			g = 0.0
 			b = 0.0
-			var m := maxf(biomass[i], 1e-6)
+			var m := 0.0                      # (all it holds, its stores too: its proportions)
+			for e in N:
+				m += elem[i * N + e]
+			m = maxf(m, 1e-6)
 			for e in N:
 				var f := elem[i * N + e] / m
 				var c: Color = colors[e]

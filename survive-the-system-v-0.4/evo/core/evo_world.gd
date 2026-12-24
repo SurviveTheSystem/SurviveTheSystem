@@ -311,6 +311,7 @@ var rules := {
 	"adult_room": 1.0,        # 1: a plant sprouts only where its adult body (its last life stage's) would fit among its neighbours' adult bodies (their cores and tops: EvoWorld.room_to_grow); 0: only its newborn body needs room
 	"exclusion": 0.0,         # 0 (default): crowns overlap; the same light layer shares, a lower one gets the shade of those above, seeds sprout under crowns. 1: overlapping crowns: the lower gets no light there; no seed sprouts in a crown
 	"crown_darkness": 1.5,    # how dark one crown is, whatever its size: light under n crowns = exp(-this x n) (1.5: 22%)
+	"light_spread": 0.25,     # how wide plants' light curve is: width = this / specialisation, on the log of light (EvoLight.response)
 	"leaf_cost_exp": 0.5,     # leaf costs (photo_cost, growth_upkeep) x best light^this; income x best light (below 1: shade plants stay small)
 	"size_step": 0.25,        # widths and heights in steps of this many m, at least one step (0: off)
 	"side_light": 1.0,        # its sides make energy too: working area = top area + this x side area (π width x height), in the light at its top (0: top only)
@@ -555,6 +556,36 @@ func sample_living(n: int) -> PackedFloat32Array:
 		out[b + 6] = bd.w
 		out[b + 7] = 2.0 * bd.z
 	return out
+
+
+## The whole genome (every life stage) of the plant that sample_living() recorded as `rec` (DLS
+## floats) at time t: of the living with its lineage, its number of stages and its recorded genes,
+## the one born closest to it. Empty: none is alive any more. (GPU: reads the world back.)
+func genome_of_record(rec: PackedFloat32Array, t: float) -> PackedFloat32Array:
+	if engine != null:
+		engine.pull_all(self)
+	var p := pop
+	var born := t - rec[DLOG_NG + 2]
+	var best := -1
+	var best_d := INF
+	for i in p.count:
+		if p.state[i] != EvoPopulation.ALIVE or p.lineage[i] != int(rec[DLOG_NG]):
+			continue
+		var d := absf(time - p.age[i] - born)
+		if d >= best_d:
+			continue
+		var same := true
+		for g in EvoStrategies.TRAITS.size():
+			if absf(trait_of(i, DLOG_GENES[g], ana_stage) - rec[g]) > 1e-5 * maxf(absf(rec[g]), 1.0):
+				same = false
+				break
+		if same:
+			best = i
+			best_d = d
+	if best < 0:
+		return PackedFloat32Array()
+	var o := best * p.genes * EvoRegistry.MAX_STAGES
+	return p.life.slice(o, o + maxi(p.nstages[best], 1) * p.genes)
 
 
 func _lin(line: int) -> Array:

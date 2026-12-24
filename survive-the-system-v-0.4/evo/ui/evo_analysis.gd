@@ -83,6 +83,7 @@ var _wcol := OptionButton.new()                # World colours: elements, specie
 var _wcol_gene := OptionButton.new()
 var _wcol_scale := OptionButton.new()            # a gene's colours: over its whole range, or the living's
 var _wcol_timer := 0.0
+var _rec_time := PackedFloat64Array()          # ... and when each world was sampled
 var _rec := PackedFloat32Array()               # individuals: their records (EvoWorld.DLS floats each)
 var _lo := PackedFloat32Array()                # per variable: range of the values used (frac())
 var _hi := PackedFloat32Array()
@@ -365,15 +366,27 @@ func _ready() -> void:
 				var s: Dictionary = w.strategies[ln]
 				open_design.emit(s["name"], s["genome"])
 			return
-		# (a plant: its own genes as recorded, the sown ones; the rest as its strategy was sown)
-		var g: PackedFloat32Array = w.strategies[ln]["genome"].duplicate() if w.strategies.has(ln) else EvoGenome.make({})
-		var ns := EvoGenome.stage_count(g)         # (the record: one life stage's genes)
+		var who: String = w.strategies[ln]["name"] if w.strategies.has(ln) else "lineage %d" % ln
+		if runner != null:
+			runner.sync()
+		var rec := _rec.slice(sel * EvoWorld.DLS, (sel + 1) * EvoWorld.DLS)
+		var g := w.genome_of_record(rec, _rec_time[ew[sel]] if ew[sel] < _rec_time.size() else w.time)
+		if not g.is_empty():
+			open_design.emit(who + " (a plant)", g)
+			return
+		# (dead since: as many stages as it had, the genes recorded in the one compared, the rest
+		# as its strategy was sown)
+		g = w.strategies[ln]["genome"].duplicate() if w.strategies.has(ln) else EvoGenome.make({})
+		var ns := clampi(roundi(rec[EvoStrategies.TRAITS.size() - 1]), 1, EvoRegistry.MAX_STAGES)
+		while EvoGenome.stage_count(g) > ns:       # (its last stage, the adult, stays)
+			g = EvoGenome.remove_stage(g, maxi(EvoGenome.stage_count(g) - 2, 0))
+		while EvoGenome.stage_count(g) < ns:
+			g = EvoGenome.add_stage(g, EvoGenome.stage_count(g) - 1)
 		var at := ns - 1 if EvoWorld.ana_stage < 0 else mini(EvoWorld.ana_stage, ns - 1)
 		for k in EvoStrategies.RANDOM_GENES.size():
-			g[at * EvoRegistry.gene_count() + EvoWorld.DLOG_GENES[k]] = _rec[sel * EvoWorld.DLS + k]
+			g[at * EvoRegistry.gene_count() + EvoWorld.DLOG_GENES[k]] = rec[k]
 		g = EvoGenome.share_whole(g, at)
-		var who: String = w.strategies[ln]["name"] if w.strategies.has(ln) else "lineage %d" % ln
-		open_design.emit(who + " (a plant)", g))
+		open_design.emit(who + (" (a plant, dead since)" if ns == 1 else " (a plant, dead since: its other stages as sown)"), g))
 	right.add_child(_open_btn)
 	_set_view(V_POP)
 
@@ -763,10 +776,12 @@ func _load_individuals() -> void:
 	if pooled:
 		want = maxi(want / _worlds.size(), 200)
 	_rec = PackedFloat32Array()
+	_rec_time.clear()
 	var by_mass := _measure.selected == 1
 	for wi in _worlds.size():
 		var w := _worlds[wi]
 		var got := w.sample_living(want)
+		_rec_time.append(w.time)
 		var s_w := PackedFloat32Array()
 		for i in got.size() / D:
 			var v := got[i * D + EvoWorld.DLOG_NG + 3] if by_mass else 1.0

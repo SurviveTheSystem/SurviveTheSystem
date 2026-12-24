@@ -20,11 +20,11 @@ signal open_runs                               # replicate runs (EvoRuns)
 ## gene keeps its default (no moving, flying or biting: they stay plants).
 const RANDOM_GENES := [
 	["max_size", 0.5, 30.0, "log"], ["width", 0.5, 40.0, "log"], ["light_opt", 0.1, 2.5, "log"],
+	["specialisation", 0.1, 1.0, "log"],
 	["photo", 0.3, 1.0, "lin"], ["uptake", 0.1, 1.0, "lin"], ["growth", 0.02, 0.6, "log"],
 	["litter", 1, 1000, "log"], ["age_speed", 0.0, 1.0, "lin"],
 	["comp_0", 0.05, 1.0, "lin"], ["comp_1", 0.05, 1.0, "lin"], ["comp_2", 0.05, 1.0, "lin"],
 	["comp_3", 0.05, 1.0, "lin"],
-	["specialisation", 0.1, 1.0, "log"],
 ]
 ## What the analysis compares: those genes, and how many life stages the genome has (not a
 ## gene: EvoWorld.trait_index). Same rows: the range scales the differences (one stage more
@@ -32,8 +32,8 @@ const RANDOM_GENES := [
 const TRAITS := RANDOM_GENES + [["stages", 1.0, 5.0, "lin"]]
 ## Shown in the ranking. Every one of TRAITS is summed per lineage (means when
 ## some genes evolve): any of them can be a map axis.
-const SHOWN := ["max_size", "width", "light_opt", "litter", "growth", "age_speed", "stages"]
-const HEADS := ["height", "width", "best light", "litter", "growth", "aging", "stages"]
+const SHOWN := ["max_size", "width", "light_opt", "specialisation", "litter", "growth", "age_speed", "stages"]
+const HEADS := ["height", "width", "best light", "special.", "litter", "growth", "aging", "stages"]
 const TOP := 14
 
 var runner: EvoRunner

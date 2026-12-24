@@ -10,6 +10,7 @@ var _lo := EvoRegistry.index_of("light_opt")
 var _spec := EvoRegistry.index_of("specialisation")
 var _wid := EvoRegistry.index_of("width")
 var _side := 1.0                                  # rule side_light
+var _spread := 0.25                               # rule light_spread
 var _lcexp := 0.5                                 # rule leaf_cost_exp
 var _uptake := EvoRegistry.index_of("uptake")
 var _mob := EvoRegistry.index_of("mobility")
@@ -103,6 +104,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_upkeep = r.upkeep_base
 	_gup = float(r.get("growth_upkeep", 0.3))
 	_side = float(r.get("side_light", 1.0))
+	_spread = maxf(float(r.get("light_spread", 0.25)), 0.01)
 	_lcexp = float(r.get("leaf_cost_exp", 0.5))
 	_age_save = clampf(float(r.get("aging_max_saving", 0.5)), 0.0, 1.0)
 	_bsup = float(r.get("branch_support", 0.08))
@@ -182,14 +184,14 @@ func tick(w: EvoWorld, dt: float) -> void:
 		side += (_bsup * d * d * d / pow(maxf(hc, 0.01), _bexp) + _hcost * hc * hc) * gen[o + _lo]
 		var um := mass - clampf(photo * 2.0, 0.0, 1.0) * mass   # (EvoLight.upkeep_mass: a plant pays none)
 		# Light it gets (sky x canopy shade) -> its leaves' light curve (EvoLight.response,
-		# written out: s x exp(-(ln(L / best light) x s / SPREAD)² / 2)), x its share of its layer
+		# written out: s x exp(-(ln(L / best light) x s / light_spread)² / 2)), x its share of its layer
 		# Its leaves' capacity is their best light: they make and cost x light_opt
 		var lo := maxf(gen[o + _lo], 1e-3)
 		var L := sun * shade[i]
 		var pr := 0.0
 		if L > 0.0:
 			var sp := gen[o + _spec]
-			var z := log(L / lo) * sp / EvoLight.SPREAD
+			var z := log(L / lo) * sp / _spread
 			pr = sp * exp(-0.5 * z * z) * share[i]
 		# (all its upkeep x its aging speed's saving: EvoCosts.age_cost)
 		var e := energy[i] + photo * work * lo * pr * rate_step - (1.0 - _age_save * gen[o + _aging]) \
@@ -252,7 +254,7 @@ func _mover(i: int, o: int, step: float) -> void:
 			_shade[i] = _lightgrid.shade_at(_pos[i], bd.w)
 			_share[i] = 1.0
 		var L := _sun * _shade[i]
-		pr = EvoLight.response(L, _gen[o + _lo], _gen[o + _spec]) * _share[i]
+		pr = EvoLight.response(L, _gen[o + _lo], _gen[o + _spec], _spread) * _share[i]
 	var e := _energy[i] + photo * (work * _gen[o + _lo] * pr * _rate - leaf * pow(maxf(_gen[o + _lo], 1e-3), _lcexp) * _photo_c) * step \
 			- um * _upkeep * step - mass * (_def_c * _gen[o + _def]
 				+ (_move_c * _gen[o + _mob] + _fly_c * _gen[o + _fly]) * (0.3 + moving)) * step

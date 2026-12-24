@@ -202,6 +202,7 @@ layout(push_constant, std430) uniform PC {
 #define P_SG_CELL 31
 #define P_GWIN 33                                // rule germ_window: sprouts where light is within best light / this .. x this, at specialisation 0.5 (light_ok)
 #define P_SIDE 32                                // rule side_light: working area = top + this x side area
+#define P_LSPREAD 34                             // rule light_spread: the light curve's width = this / specialisation
 #define P_LCEXP 35                               // rule leaf_cost_exp: leaf costs x best light^this
 #define P_SSTEP 36                               // rule size_step: width and height in steps of this (and at least this)
 #define P_LAYERH 38                              // rule light_layer: height layers this thick (m)
@@ -808,10 +809,10 @@ float sprout_light(vec3 p, float h) {
 }
 float shade_at(vec3 p, float h) { return exp(-LABOVE[light_slot(p, h)]); }
 // Its leaves' light curve (EvoLight.response): energy in per unit of leaf x lo: a Gaussian on
-// the log of light, peak at L = lo, s (its specialisation) high, LSPREAD / s wide
+// the log of light, peak at L = lo, s (its specialisation) high, light_spread / s wide
 float response(float L, float lo, float s) {
 	if (L <= 0.0) return 0.0;
-	float z = log(L / max(lo, 1e-3)) * s / LSPREAD;
+	float z = log(L / max(lo, 1e-3)) * s / max(P[P_LSPREAD], 0.01);
 	return s * exp(-0.5 * z * z);
 }
 
@@ -1984,7 +1985,8 @@ void k_draw(int i, int still) {
 				: (clamp(v, lo, hi) - lo) / max(hi - lo, 1e-6);
 		col = mix(vec3(1.0, 0.8, 0.25), vec3(0.35, 0.55, 1.0), f);
 	} else if (st == ALIVE) {
-		vec4 e = elem_of(i) / max(af(i, F_BIOMASS), 1e-6);
+		vec4 e = elem_of(i);                      // (all it holds, its stores too: its proportions)
+		e /= max(e.x + e.y + e.z + e.w, 1e-6);
 		col = EL_COL0 * e.x + EL_COL1 * e.y + EL_COL2 * e.z + EL_COL3 * e.w;
 	}
 	int o = k * 16;

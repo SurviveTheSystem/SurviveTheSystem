@@ -111,7 +111,7 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 	var lo := gene(g, "light_opt")                # its leaves' capacity: they make x lo
 	var lc := pow(maxf(lo, 1e-3), float(rules.get("leaf_cost_exp", 0.5)))   # ... and cost x lo^leaf_cost_exp
 	var photo_in := photo * work * lo * float(rules.photo_rate) * float(env.get("share", 1.0)) \
-			* EvoLight.response(light, lo, gene(g, "specialisation"))
+			* EvoLight.response(light, lo, gene(g, "specialisation"), float(rules.get("light_spread", 0.25)))
 	var leaf_cost := photo * leaf * lc * float(rules.photo_cost)
 	var burn := 0.0                               # (too much light: in the curve itself, EvoLight.response)
 	var bite := gene(g, "bite") * float(rules.bite_rate) * maxf(s, 0.2) * eating   # mass / s
@@ -258,7 +258,7 @@ static func light_response(g: PackedFloat32Array, rules: Dictionary, env := {}) 
 	var sp := gene(g, "specialisation")
 	e["light"] = maxf(t, 1e-3)                    # (at its peak: response = sp)
 	var amp: float = energy_at(g, m, rules, e)["light_in"] / maxf(sp, 1e-3)
-	return {"amp": amp, "unit": amp / maxf(gene(g, "photo") * t, 1e-6), "spec": sp, "pmax": pmax, "best": best, "full": full, "alpha": alpha, "half": reach.call(pmax * 0.5),
+	return {"amp": amp, "unit": amp / maxf(gene(g, "photo") * t, 1e-6), "spec": sp, "spread": float(rules.get("light_spread", 0.25)), "pmax": pmax, "best": best, "full": full, "alpha": alpha, "half": reach.call(pmax * 0.5),
 			"rd": rd, "comp": reach.call(rd), "curve": curve, "opt": t}
 
 

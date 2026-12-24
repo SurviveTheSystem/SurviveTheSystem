@@ -1131,6 +1131,7 @@ func _build_env() -> Control:
 		s.step = 0.01
 		s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		s.value_changed.connect(func(_v): _dirty = true)
+	_env_light.max_value = 2.0                    # (past full sun: to see the whole curve)
 	_env_light.value = float(rules.light)
 	_env_moving.value = 0.5
 	_env_eating.value = 0.5
@@ -1140,7 +1141,7 @@ func _build_env() -> Control:
 	_env_food.clip_text = true
 	_env_food.tooltip_text = "What it eats (animals): its food's make-up sets what a bite is worth"
 	grid.columns = 3
-	var rows := [["Light on its leaves", _env_light, "1 = full sun, 0.3 = under leaves"],
+	var rows := [["Light on its leaves", _env_light, "1 = full sun, 0.22 = under one crown; above 1: more than any world gives, to try"],
 			["Food", _env_food, ""], ["Time moving", _env_moving, "Animals: part of the time it moves"],
 			["Time eating", _env_eating, "Eaters: part of the time it's biting food"]]
 	for r in rows:
@@ -2121,16 +2122,17 @@ class ResponseChart extends Control:
 		var font := get_theme_default_font()
 		var dim := Color(1, 1, 1, 0.5)
 		draw_rect(Rect2(_x(1.0), y0, size.x - _x(1.0), h), Color(1, 1, 1, 0.05))
-		for f in [0.5, 1.0]:
+		for f in [0.25, 0.5, 0.75, 1.0]:
 			draw_line(Vector2(0, y_of.call(f * top)), Vector2(size.x, y_of.call(f * top)), Color(1, 1, 1, 0.12), 1.0)
 			draw_string(font, Vector2(4, y_of.call(f * top) - 2), "%.2f / s" % (f * top), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, dim)
-		for t in [[0.05, "0.05"], [0.1, "0.1"], [0.22, "0.22"], [0.5, "0.5"], [1.0, "full sun"], [2.0, "2"]]:
+		for t in [[0.05, "0.05"], [0.1, "0.1"], [0.25, "0.25"], [0.5, "0.5"], [0.75, "0.75"], [1.0, "full sun"],
+				[1.25, ""], [1.5, "1.5"], [1.75, ""], [2.0, "2"]]:
 			draw_line(Vector2(_x(t[0]), y0), Vector2(_x(t[0]), y0 + h), Color(1, 1, 1, 0.08), 1.0)
 			draw_string(font, Vector2(_x(t[0]) - 30, size.y - 3), t[1], HORIZONTAL_ALIGNMENT_CENTER, 60, 10, dim)
 		var pts := PackedVector2Array()
 		for k in 121:
 			var l := L_LO * pow(L_HI / L_LO, k / 120.0)
-			pts.append(Vector2(_x(l), y_of.call(float(data["amp"]) * EvoLight.response(l, data["opt"], data["spec"]))))
+			pts.append(Vector2(_x(l), y_of.call(float(data["amp"]) * EvoLight.response(l, data["opt"], data["spec"], data["spread"]))))
 		draw_polyline(pts, Color(1.0, 0.9, 0.35), 2.0, true)
 		draw_line(Vector2(0, y_of.call(rd)), Vector2(size.x, y_of.call(rd)), Color(0.95, 0.4, 0.35, 0.8), 1.0)
 		var comp: float = data["comp"]

@@ -560,17 +560,14 @@ func _fill_exp() -> void:
 ## count the same; no light: nothing). Per unit of leaf and of photo, at light L (sky x the
 ## leaves above), lo = gene light_opt, s = gene specialisation:
 ##     energy in  = photo_rate x lo x s x exp(-(ln(L / lo) / width)² / 2)     (response)
-##     width      = SPREAD / s
+##     width      = spread / s      (spread: rule light_spread)
 ##     costs      = photo_cost x lo^leaf_cost_exp      (and the other leaf upkeep)
 ## It peaks at L = lo, s high: a specialist (s 1) makes the most there and little elsewhere, a
-## generalist less, but in more lights. (0.52: s 0.5 is close to the curve used before.)
-const SPREAD := 0.52
-
-
-static func response(L: float, lo: float, s: float) -> float:
+## generalist less, but in more lights.
+static func response(L: float, lo: float, s: float, spread: float) -> float:
 	if L <= 0.0:
 		return 0.0
-	var z := log(L / maxf(lo, 1e-3)) * s / SPREAD
+	var z := log(L / maxf(lo, 1e-3)) * s / maxf(spread, 0.01)
 	return s * exp(-0.5 * z * z)
 
 

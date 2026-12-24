@@ -30,6 +30,7 @@ const PARAMS := [
 	["canopy", "Canopy top (m)", 0.0, 50.0, false, "light", "Height of the canopy around it (0: none, it is in the open)"],
 	["below", "Light below", 0.0, 1.0, false, "light", "Light 4 m or more under the canopy top"],
 	["photo_rate", "photo_rate", 0.0, 3.0, false, "rule", ""],
+	["light_spread", "light_spread", 0.05, 2.0, true, "rule", ""],
 	["leaf_cost_exp", "leaf_cost_exp", 0.0, 1.5, false, "rule", ""],
 	["photo_cost", "photo_cost", 0.0, 1.0, false, "rule", ""],
 	["leaf_mass_exp", "leaf_mass_exp", 0.0, 1.0, false, "rule", ""],
