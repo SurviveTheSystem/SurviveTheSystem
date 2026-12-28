@@ -24,6 +24,7 @@ const TOOLS := [
 ]
 const UNDOS := 40
 const SOWN := 0.03                             # Run: part of the ground sown
+const HARD := "Obsidian can't be raised or dug: add an element on it"
 const THIN := 2.0                              # m of layer: under that, taking an element reaches the rock below
 const LEAST := 1.0                             # m of layer that always stays
 const LOOSE := 100.0                           # dry units per block: looser ground packs together
@@ -99,6 +100,7 @@ var _count_out := {}
 var total := PackedInt64Array()                # the same, as numbers
 var _mass := PackedFloat32Array()              # a stroke with an element: units in the whole layer, per point and compound
 var _floor := 0.0                              # m: where the planet's rock ends, below
+var _fixed := NAN                              # m: the obsidian, where the ground can't go deeper (NAN: it can)
 var _known := PackedByteArray()                # points whose _mass is filled in
 var _gases := {}                               # slot -> SpinBox
 var _warm := Label.new()
@@ -722,6 +724,8 @@ func start_stroke(p: Vector3) -> void:
 			_before = _planet.land.heights.duplicate()
 			_level = _planet.gpu.height_now(p)     # (what is drawn may be a little late)
 			_planet.gpu.hand_start()
+			if tool != ELEMENT and _level <= 1.0:
+				_say(HARD)
 			_stroke = true
 		return
 	_keep()
@@ -731,6 +735,9 @@ func start_stroke(p: Vector3) -> void:
 	_known.clear()
 	_level = land.height_at(p.x, p.z, _shown.span)
 	_floor = land.low() - Land.LAYER
+	_fixed = land.floor_level()
+	if tool != ELEMENT and land.bare(land.point_at(p.x, p.z, _shown.span)):
+		_say(HARD)
 	_last = Vector3.INF
 	_stroke = true
 
@@ -764,6 +771,10 @@ func _shape(p: Vector3, d: float) -> void:
 	var part := minf(_strength.value * d * 0.5, 1.0)
 	var o := maxi(R / 6, 1)                       # (Smooth: how far it looks around)
 	var old := h.duplicate() if what == SMOOTH else h
+	var hard := not is_nan(_fixed)
+	var none: bool = hard and Stuff.grounds(land.without)[Blocks.ROCK][Stuff.GLASS] > 0      # (no rock: only the layer is on it)
+	var a_: PackedByteArray = land.units
+	var layer: PackedFloat32Array = land.layer
 	for z in range(cz - R, cz + R + 1):
 		var row := posmod(z, N) * N
 		for x in range(cx - R, cx + R + 1):
@@ -783,8 +794,22 @@ func _shape(p: Vector3, d: float) -> void:
 				var a := (old[(c + o) % N + row] + old[posmod(c - o, N) + row]
 						+ old[c + posmod(z + o, N) * N] + old[c + posmod(z - o, N) * N]) * 0.25
 				v = lerpf(v, a, part * w)
-			h[k] = clampf(v, Land.LOWEST, Land.HIGHEST)
+			v = clampf(v, Land.LOWEST, Land.HIGHEST)
+			if hard:
+				if land.bare(k):
+					continue
+				if none or v - layer[k] < _fixed:      # (the layer itself grows or shrinks, down to the obsidian)
+					v = minf(v, _fixed + DEEPEST) if none else v
+					if v < _fixed + LEAST:
+						for s in Land.SLOTS:
+							a_[Land.place(k, s)] = Land.FULL if s == Stuff.GLASS else 0
+						v = _fixed + LEAST
+					layer[k] = v - _fixed
+			h[k] = v
 	land.heights = h
+	if hard:
+		land.units = a_
+		land.layer = layer
 
 
 ## Adds or takes up to `much` units (at the brush's middle, per block of the layer) of the element. What is
@@ -875,6 +900,7 @@ func dose(p: Vector3, much: float, take: bool) -> void:
 					if m[Stuff.GLASS] > 0.0:                 # (enough to stand on its own: the obsidian is under it again)
 						var alone := deep - m[Stuff.GLASS] / FULL
 						if glass and alone >= LEAST and all + q - m[Stuff.GLASS] - m[1] >= LOOSE * alone:
+							h -= deep - alone            # (it stays where it is: the lowest)
 							deep = alone
 							m[Stuff.GLASS] = 0.0
 			else:

@@ -1073,20 +1073,25 @@ void given(U u, int by) {
 }
 void redrawn(ivec2 c) { for (int y = 0; y < p.high; y += 8) mark(ivec3(c.x, min(y, p.high - 1), c.y)); }
 
-// The whole column goes 1 block up, on new rock (obsidian where the rock holds nothing), or down: its lowest
-// block goes. What stands on it goes along.
+// The whole column goes 1 block up, on new rock (more of its lowest block, where no rock is left), or down: its
+// lowest block goes. What stands on it goes along. The obsidian under it stays; bare, nothing changes.
 void lift(ivec2 c, bool up, inout int g) {
 	int col = c.x + p.n * c.y, top = at(ivec3(c.x, p.high - 1, c.y));
 	if (up ? (g > p.high - 10 || seen[top] != 0u) : g < 1) return;
+	int b = 1;
+	while (b <= g && glass(get(at(ivec3(c.x, b, c.y))))) b++;
+	if (b > g) return;
 	U R = U(ivec4(0), ivec4(0), ivec4(0));
 	if (up) {
+		U M = get(at(ivec3(c.x, b, c.y)));
 		for (int s = 0; s < NB; s++) more(R, s, book[264 + 3 * NB + s]);
-		for (int y = p.high - 1; y > 1; y--) write(at(ivec3(c.x, y, c.y)), get(at(ivec3(c.x, y - 1, c.y))));
-		write(at(ivec3(c.x, 1, c.y)), R);
+		if (glass(R)) R = M;
+		for (int y = p.high - 1; y > b; y--) write(at(ivec3(c.x, y, c.y)), get(at(ivec3(c.x, y - 1, c.y))));
+		write(at(ivec3(c.x, b, c.y)), R);
 		given(R, 1);
 	} else {
-		given(get(at(ivec3(c.x, 1, c.y))), -1);
-		for (int y = 1; y < p.high - 1; y++) write(at(ivec3(c.x, y, c.y)), get(at(ivec3(c.x, y + 1, c.y))));
+		given(get(at(ivec3(c.x, b, c.y))), -1);
+		for (int y = b; y < p.high - 1; y++) write(at(ivec3(c.x, y, c.y)), get(at(ivec3(c.x, y + 1, c.y))));
 		write(top, R);
 	}
 	int by = up ? 1 : -1;

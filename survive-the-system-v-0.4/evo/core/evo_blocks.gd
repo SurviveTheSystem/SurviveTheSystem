@@ -190,6 +190,8 @@ func _from_land(land: RefCounted) -> void:
 				var c := ceili(_layers(land.dry(land.at(k)), land.layer[k]) / size)
 				_deep[x + n * z] = c
 				_heights[x + n * z] = clampf(ceilf((5.0 + (land.height_at(x, z, span) - more - low) * squash) / size - 0.002) + c - int(SKIN / size), 2.0, high - 2.0)
+				if land.bare(k):                          # (the floor itself)
+					_heights[x + n * z] = 1.0
 
 
 ## Where most of a terrain's water stands on its planet, m (0: less than 0.1 % is under half a metre of it).

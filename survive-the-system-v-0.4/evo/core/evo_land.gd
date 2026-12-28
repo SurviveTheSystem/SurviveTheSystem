@@ -103,6 +103,24 @@ func air_units() -> PackedInt32Array:
 	return a
 
 
+## Whether nothing lies on the obsidian here.
+func bare(k: int) -> bool:
+	return units[place(k, Stuff.GLASS)] > FULL / 2
+
+
+## The obsidian's height, once it shows somewhere or all the rock on it is gone: from then on it stays there.
+## NAN before: there it is under the lowest ground, however deep that is.
+func floor_level() -> float:
+	var shows: bool = Stuff.grounds(without)[3][Stuff.GLASS] > 0
+	if not shows and not layer.is_empty():
+		var from := place(0, Stuff.GLASS)
+		for k in N * N:
+			if units[from + k * 4] > FULL / 2:
+				shows = true
+				break
+	return low() - LAYER if shows else NAN
+
+
 ## Takes element e out of the whole planet: every compound that has it, in the layer, the rock below, the
 ## water and the air. The layer sinks where it was. Rock with nothing left is obsidian.
 func take_out(e: int) -> void:
@@ -118,6 +136,8 @@ func take_out(e: int) -> void:
 	if layer.is_empty():
 		layer.resize(N * N)
 		layer.fill(LAYER)
+	var flat: bool = kinds[3][Stuff.GLASS] > 0     # (no rock is left either: all lies on the flat floor)
+	var ground := low() - LAYER
 	var known := {}                                # (few different grounds: each worked out once)
 	for k in N * N:
 		var u := at(k)
@@ -128,7 +148,7 @@ func take_out(e: int) -> void:
 		if x[0] != u:
 			for s in SLOTS:
 				units[place(k, s)] = x[0][s]
-		heights[k] -= x[2]
+		heights[k] = ground + x[1] if flat else heights[k] - x[2]
 		layer[k] = x[1]
 	air = air_units()
 	for s in Stuff.SLOTS:
