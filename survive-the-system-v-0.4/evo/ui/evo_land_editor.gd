@@ -1,5 +1,6 @@
 extends Control
-## The terrain editor (scene evo_terrain_editor.tscn, run it with F6): raise, lower, smooth or
+## The terrain editor (scene evo_terrain_editor.tscn, run it with F6, or opened over the main scene
+## from its Terrain tab: `embedded`): raise, lower, smooth or
 ## flatten the ground, put materials on it, save it, load it here or in the main scene.
 ## Left drag: the brush. Right drag: turn. Wheel: zoom. WASD: move. Shift: raise <-> lower.
 
@@ -18,6 +19,12 @@ const TIPS := ["Everything the planet has, ground and mixed", "The same as soil,
 		"The planet's main liquid. A river or a pond, on the ground as it is: dig its bed first",
 		"The planet's main liquid, frozen"]
 const UNDOS := 40
+
+signal used(l: RefCounted)                      # embedded: saved, to be put under the world
+signal closed
+
+var embedded := false                          # over the main scene, which gave it `land` (set both before it is added)
+var opened := false                            # `land` is one that was there: its materials are kept
 
 var land: RefCounted = Land.new()
 var tool := RAISE
@@ -91,10 +98,16 @@ func _ready() -> void:
 	_ask.confirmed.connect(func(): _then.call())
 	_shown.lines(1.0)
 	_pick(RAISE)
+	if opened:
+		_name.text = land.name
+		_file = land.name if FileAccess.file_exists(Land.path_of(land.name)) else ""
 	_fill_list()
 	_show_all()
-	_say("New terrain, not saved yet")
-	_ask_chemistry()
+	if opened:
+		_say("Opened “%s”" % land.name)
+	else:
+		_say("New terrain, not saved yet")
+		_ask_chemistry()
 
 
 func _exit_tree() -> void:
@@ -185,7 +198,13 @@ func _panel() -> Control:
 	row.add_child(_list)
 	_button(row, Button.new(), "Load", "Opens the saved terrain (Undo brings this one back)", _load)
 	_button(row, Button.new(), "Delete", "Deletes the saved file", _delete)
-	_button(v, Button.new(), "Save and open in the main scene", "", _go)
+	if embedded:
+		row = HBoxContainer.new()
+		v.add_child(row)
+		_button(row, Button.new(), "Save and use", "Saves it and puts it under the shown world. Its life stays", _go)
+		_button(row, Button.new(), "Close", "Back to the world, which stays as it is", _leave)
+	else:
+		_button(v, Button.new(), "Save and open in the main scene", "", _go)
 	v.add_child(HSeparator.new())
 	for l in [_here, _status]:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -713,8 +732,18 @@ func _delete() -> void:
 
 func _go() -> void:
 	_save(func():
+		if embedded:
+			used.emit(land)
+			return
 		Land.chosen = land
 		get_tree().change_scene_to_file("res://evo/scenes/evo_lab.tscn"))
+
+
+func _leave() -> void:
+	if _dirty:
+		_question("Close without saving? What you changed is lost.", closed.emit)
+	else:
+		closed.emit()
 
 
 func _question(t: String, then: Callable) -> void:

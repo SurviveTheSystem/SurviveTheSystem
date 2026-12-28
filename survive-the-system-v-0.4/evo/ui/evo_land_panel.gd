@@ -4,6 +4,8 @@ extends PanelContainer
 
 const Land := preload("res://evo/core/evo_land.gd")
 
+signal edit_asked(l: RefCounted)                # open the editor on this terrain (null: a new one)
+
 var runner: EvoRunner
 var world: EvoWorld:                           # the shown world
 	set(w):
@@ -17,6 +19,7 @@ var _said := Label.new()
 var _holds := GridContainer.new()              # what each material gives the soil
 var _soil := Button.new()
 var _none := Button.new()
+var _edit := Button.new()
 
 
 func _ready() -> void:
@@ -46,6 +49,17 @@ func _ready() -> void:
 		_said.text = ""
 		_tell())
 	row.add_child(_none)
+	row = HBoxContainer.new()
+	v.add_child(row)
+	_edit.text = "Edit"
+	_edit.tooltip_text = "Opens the terrain editor on the one under the world, or else on the one picked above"
+	_edit.pressed.connect(_ask_edit)
+	row.add_child(_edit)
+	b = Button.new()
+	b.text = "New terrain"
+	b.tooltip_text = "Opens the terrain editor on a flat ground"
+	b.pressed.connect(func(): edit_asked.emit(null))
+	row.add_child(b)
 	v.add_child(_about)
 	_holds.columns = Land.USED + 1
 	_holds.add_theme_constant_override("h_separation", 16)
@@ -94,14 +108,29 @@ func _load() -> void:
 	_tell()
 
 
+## A copy goes to the editor: the world's own changes only when it is used.
+func _ask_edit() -> void:
+	var l := Land.new()
+	var e: String
+	if world.land != null:
+		e = l.from_dict(world.land.to_dict())
+	else:
+		e = l.open(_list.get_item_text(_list.selected))
+	if e != "":
+		_said.text = "Not opened: " + e
+		return
+	edit_asked.emit(l)
+
+
 func _tell() -> void:
 	var l: RefCounted = world.land if world != null else null
 	_soil.disabled = l == null
 	_none.disabled = l == null
+	_edit.disabled = l == null and _list.selected < 0
 	_table(l)
 	if l == null:
 		_about.text = ("Flat ground." if _list.item_count > 0 else
-				"Flat ground. No terrain saved yet: make one in evo_terrain_editor.tscn (F6).")
+				"Flat ground. No terrain saved yet: make one with New terrain.")
 		return
 	var n := []
 	n.resize(Land.KINDS.size() + 1)

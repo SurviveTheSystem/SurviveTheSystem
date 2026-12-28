@@ -17,10 +17,16 @@ extends Node3D
 const Land := preload("res://evo/core/evo_land.gd")
 const LandView := preload("res://evo/view/evo_land_view.gd")
 const LandPanel := preload("res://evo/ui/evo_land_panel.gd")
+const LandEditor := preload("res://evo/scenes/evo_terrain_editor.tscn")
+const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
+const LoopsPanel := preload("res://evo/ui/evo_loops_panel.gd")
 
 var runner := EvoRunner.new()
 var land_view := LandView.new()                # the shown world's terrain (EvoWorld.land), else _ground
 var land_panel := LandPanel.new()
+var land_editor: Control = null               # the terrain editor, while it is open over the lab
+var matter_panel := MatterPanel.new()          # elements and compounds (to look at)
+var loops_panel := LoopsPanel.new()            # the ten cycles of the 3D planet
 var view := EvoView.new()
 var overlay := EvoOverlay.new()                # a grid drawn on the ground (soil, scent...)
 var cam := Camera3D.new()
@@ -425,7 +431,7 @@ func _update_control(delta: float) -> void:
 
 func _typing() -> bool:
 	var f := get_viewport().gui_get_focus_owner()
-	return f is LineEdit or f is SpinBox
+	return f is LineEdit or f is SpinBox or land_editor != null
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -597,7 +603,7 @@ func _click(screen: Vector2) -> void:
 # with tabs (Designer, Inspect, Settings, Perf), opened from the bar, closed again with the
 # same button.
 
-const DOCK_W := 480.0
+const DOCK_W := 510.0
 const LEFT_W := 390.0
 
 
@@ -758,6 +764,11 @@ func _build_ui() -> void:
 	hint.add_theme_font_size_override("font_size", 11)
 	hint.modulate = Color(1, 1, 1, 0.5)
 	wcol.add_child(hint)
+	var about := HBoxContainer.new()              # what the world is made of
+	wcol.add_child(about)
+	about.add_child(_button("Terrain", "The ground under the shown world: load, edit or make one", func(): _toggle_tab(land_panel)))
+	about.add_child(_button("Elements", "Elements, compounds and their properties", func(): _toggle_tab(matter_panel)))
+	about.add_child(_button("Cycles", "Earth's ten cycles, turning on the small 3D planet", func(): _toggle_tab(loops_panel)))
 
 	_build_layer_card(left)
 	_build_layer_bar(root)
@@ -872,13 +883,18 @@ func _build_ui() -> void:
 	_dock.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_dock.visible = false
 	_dock.add_child(_tabs)
-	_tabs.add_theme_font_size_override("font_size", 12)   # (seven tabs and the close button in a row)
+	for k in ["tab_selected", "tab_unselected", "tab_hovered"]:
+		var sb: StyleBox = _tabs.get_theme_stylebox(k).duplicate()
+		sb.content_margin_left = 6
+		sb.content_margin_right = 6
+		_tabs.add_theme_stylebox_override(k, sb)
+	_tabs.add_theme_font_size_override("font_size", 11)   # (nine tabs and the close button in a row)
 	# Close: on the tabs' row, at the right (the dock fits it there: shrink flags)
 	var close := _close_button("Close this panel", func(): _dock.visible = false)
 	close.size_flags_horizontal = Control.SIZE_SHRINK_END
 	close.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_dock.add_child(close)
-	for tab in [inspector, settings, perf, strategies, perturb, runs, land_panel]:
+	for tab in [inspector, settings, perf, strategies, perturb, runs, land_panel, matter_panel, loops_panel]:
 		var c: Control = tab
 		c.add_theme_stylebox_override("panel", StyleBoxEmpty.new())  # (the dock draws it)
 		_tabs.add_child(c)
@@ -889,6 +905,9 @@ func _build_ui() -> void:
 	_tabs.set_tab_title(4, "Perturb")
 	_tabs.set_tab_title(5, "Runs")
 	_tabs.set_tab_title(6, "Terrain")
+	_tabs.set_tab_title(7, "Elements")
+	_tabs.set_tab_title(8, "Cycles")
+	land_panel.edit_asked.connect(_open_land_editor)
 	land_panel.runner = runner
 	land_panel.world = view.world
 	runs.runner = runner
@@ -1064,8 +1083,6 @@ func _build_layer_bar(parent: Control) -> void:
 			else:
 				view.show_movers = on)
 		row.add_child(b)
-	row.add_child(VSeparator.new())
-	row.add_child(_button("Terrain", "A terrain from the terrain editor under the shown world", func(): _toggle_tab(land_panel)))
 	bar.position = Vector2(8, 60)                 # top left, under the top bar (the dock can't cover it)
 
 
@@ -1236,6 +1253,33 @@ func _open_studio() -> void:
 		studio.use_rules(view.world.rules)
 	studio.refresh_list()
 	studio.visible = true
+
+
+## The terrain editor over the lab, on this terrain (null: a new one). The worlds go on.
+func _open_land_editor(l: RefCounted) -> void:
+	if land_editor != null:
+		return
+	var w := view.world
+	var layer := CanvasLayer.new()
+	layer.layer = 10
+	add_child(layer)
+	land_editor = LandEditor.instantiate()
+	land_editor.embedded = true
+	if l != null:
+		land_editor.land = l
+		land_editor.opened = true
+	else:
+		land_editor.land.size = w.size.x
+	var shut := func():
+		land_editor = null
+		layer.queue_free()
+		land_panel.fill()
+	land_editor.used.connect(func(made: RefCounted):
+		if runner.worlds.has(w):
+			w.land = made
+		shut.call())
+	land_editor.closed.connect(shut)
+	layer.add_child(land_editor)
 
 
 func _copy_agent() -> void:
