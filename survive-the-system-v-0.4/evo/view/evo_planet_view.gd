@@ -1,0 +1,520 @@
+extends Node3D
+## The 3D planet as the map of the main scene: draws the blocks (EvoBlocks) and runs their water,
+## rock and air (EvoStuffGpu) for a terrain that asks for it (EvoLand.planet). It gives the terrain
+## its heights, so all that stands on a terrain stands on the blocks. No life of its own there, and the
+## world's life doesn't touch the blocks yet. With `alive`, simple plants of its own (the editor's test).
+
+const Blocks := preload("res://evo/core/evo_blocks.gd")
+const Land := preload("res://evo/core/evo_land.gd")
+const Earths := preload("res://evo/core/evo_earths.gd")
+const Stuff := preload("res://evo/core/evo_stuff.gd")
+const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
+const Screen := preload("res://evo/ui/evo_stuff_screen.gd")      # (its colours of blocks and water)
+const Moment := preload("res://evo/core/evo_moment.gd")
+const DRAWS := 6                               # cubes drawn again per frame, at most
+const SHEETS := 4                              # of a cloud
+const LOOK := 1.0                              # seconds between two looks at what the ground holds
+
+const SKY := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, shadows_disabled, depth_draw_never;
+uniform float tick = 0.0;
+uniform float thick = 0.0;                     // how much vapour there is to rain, 0..1
+uniform float wide = 256.0;
+instance uniform float up = 0.0;               // this sheet's place in the cloud, 0..1
+varying vec2 spot;
+//CLOUDS
+float hash(vec2 p) { p = mod(p, 64.0); return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float noise(vec2 p) {
+	vec2 c = floor(p), f = smoothstep(0.0, 1.0, fract(p));
+	return mix(mix(hash(c), hash(c + vec2(1.0, 0.0)), f.x), mix(hash(c + vec2(0.0, 1.0)), hash(c + 1.0), f.x), f.y);
+}
+void vertex() { spot = UV * wide; }
+void fragment() {
+	float c = cloud_at((floor(spot / 2.0) * 2.0 + 1.0) / wide * TAU, tick);
+	vec2 q = floor(spot / 2.0) * 0.25;                       // (blocks of 2 m, as the ground is in blocks)
+	float puff = noise(q + tick * 0.01) * 0.65 + noise(q * 2.0 - tick * 0.02) * 0.35;
+	float in_ = c * (0.6 + 0.8 * puff) - 0.15 - up * 1.1;
+	if (in_ <= 0.0) discard;
+	ALBEDO = mix(vec3(0.62, 0.67, 0.74), vec3(1.0), 0.35 + 0.65 * up);
+	ALPHA = clamp(in_ * 3.0, 0.0, 1.0) * 0.42 * thick;
+}
+"""
+
+signal made                                    # a planet is ready (or can't be: error)
+
+var land: RefCounted = null                    # the terrain it is for
+var world: RefCounted = null                   # EvoBlocks, null: not ready
+var gpu: RefCounted = null
+var error := ""
+var rate := 10.0                               # steps per second
+var paused := false
+var alive := 0.0                               # part of the ground sown with simple plants, once made
+var own_chemistry := false                     # made of its terrain's chemistry; off: always plain Earth
+var stuff: RefCounted = null                   # EvoStuff
+var clouds := false:                           # drawn: where it rains
+	set(v):
+		clouds = v
+		_sky.visible = v
+var edited := 0                                # changes made by hand
+var air_at := 0                                # the step of what gpu.air says
+
+var _sky := Node3D.new()                        # the clouds: sheets, one above the other
+var _puffs := ShaderMaterial.new()
+var _ring := MeshInstance3D.new()              # the brush
+var _from := {}                                # the moment it goes on from ({}: a new planet)
+var _plants := MultiMeshInstance3D.new()
+
+var _mm: MultiMesh = null
+var _mat := ShaderMaterial.new()
+var _wet := ShaderMaterial.new()
+var _rim := MeshInstance3D.new()               # the cut at the map's edges
+var _drawn: Array[MeshInstance3D] = []         # per cube
+var _seen := PackedInt32Array()                # per cube: the change last fetched
+var _busy := {}                                # cubes being fetched or worked out
+var _done: Array = []                          # [cube, faces, heights of its columns], from other threads
+var _lock := Mutex.new()
+var _jobs: Array = []
+var _changed := PackedInt32Array()
+var _behind := 0.0
+var _wait := 0.0
+var _moved := false                            # the ground's heights changed
+var _moved_wait := 0.0
+var _look := 0.0
+var _thick := 0.0
+var _task := -1
+var _asked: RefCounted = null                  # the terrain being made
+var _next := {}
+
+
+func _ready() -> void:
+	var sh := Shader.new()
+	sh.code = Screen.COLOURS.replace("NORMAL_WORLD()", "(INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz")
+	_mat.shader = sh
+	_mat.set_shader_parameter("shell_ink", Vector3(0.93, 0.91, 0.82))
+	sh = Shader.new()
+	sh.code = Screen.WATER
+	_wet.shader = sh
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_rim.material_override = m
+	add_child(_rim)
+	m = StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	_plants.material_override = m
+	_plants.custom_aabb = AABB(Vector3.ZERO, Vector3(Blocks.WIDE, Blocks.HIGH * 2.0, Blocks.WIDE))
+	_plants.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_plants)
+	_puffs.shader = Shader.new()
+	_puffs.shader.code = SKY.replace("//CLOUDS", StuffGpu.CLOUDS)
+	_puffs.set_shader_parameter("wide", Blocks.WIDE)
+	for k in SHEETS:
+		var s := MeshInstance3D.new()
+		s.mesh = PlaneMesh.new()
+		(s.mesh as PlaneMesh).size = Vector2(Blocks.WIDE, Blocks.WIDE)
+		s.material_override = _puffs
+		s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		s.position = Vector3(Blocks.WIDE * 0.5, k * 1.5, Blocks.WIDE * 0.5)
+		s.set_instance_shader_parameter("up", k / float(SHEETS))
+		_puffs.render_priority = 1
+		_sky.add_child(s)
+	_sky.visible = clouds
+	add_child(_sky)
+	var r := StandardMaterial3D.new()
+	r.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	r.vertex_color_use_as_albedo = true
+	r.no_depth_test = true
+	r.render_priority = 2
+	_ring.material_override = r
+	_ring.mesh = ImmediateMesh.new()
+	_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_ring)
+
+
+func _exit_tree() -> void:
+	if _task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+	_stop()
+
+
+## Draws it or not: it runs on.
+func see(on: bool) -> void:
+	for m in _drawn:
+		m.layers = 1 if on else 0
+	_sky.visible = clouds and on
+	_plants.layers = 1 if on else 0
+
+
+## All of it as it is now (EvoMoment saves it).
+func moment() -> Dictionary:
+	var d: Dictionary = gpu.keep()
+	d.merge({"planet": land.planet.duplicate(true), "name": land.name, "sea": world.sea, "far": stuff.far, "sky": _sky.position.y})
+	return d
+
+
+## Goes on from a moment (EvoMoment.open).
+func go_on(d: Dictionary) -> void:
+	_from = d
+	var l := Land.new()
+	l.set_planet(1, 0.0)
+	l.planet = d.planet.duplicate(true)
+	l.name = d.name
+	lay(l)
+
+
+## The brush, on the planet as it is (see EvoStuffGpu.hand).
+func hand(what: int, at_: Vector3, radius: float, much: float, slot := 0, mask := 0, level := 0.0) -> void:
+	if gpu != null:
+		edited += 1
+		gpu.hand(what, at_, radius, much, slot, mask, level)
+
+
+## A ring on the ground (radius 0: none).
+func brush(at_: Vector3, radius: float, col := Color.WHITE) -> void:
+	var m: ImmediateMesh = _ring.mesh
+	m.clear_surfaces()
+	if radius <= 0.0 or land == null:
+		return
+	m.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
+	for k in 73:
+		var q := at_ + Vector3(cos(k * TAU / 72.0), 0.0, sin(k * TAU / 72.0)) * radius
+		q.y = land.heights[land.point_at(q.x - 0.5, q.z - 0.5, Vector2(land.size, land.size))] + 0.3
+		m.surface_set_color(col)
+		m.surface_add_vertex(q)
+	m.surface_end()
+
+
+func is_making() -> bool:
+	return _task >= 0
+
+
+## Shows the planet of terrain l, made first if it isn't this one.
+func lay(l: RefCounted) -> void:
+	if l == land or l == _asked or _task >= 0:     # (being made: asked again each frame, see the lab)
+		return
+	_asked = l
+	visible = false
+	var out := {}
+	_next = out
+	var r: Dictionary = l.planet
+	var own := own_chemistry
+	var past := _from
+	_task = WorkerThreadPool.add_task(func():
+		var from: RefCounted = null
+		if not r.get("from", {}).is_empty():
+			from = Land.new()
+			if from.from_dict(r.from) != "":
+				from = null
+		var s: RefCounted = Earths.stuff(from.chem) if own and from != null and from.chem.has("elements") else Stuff.earth(250.0)
+		if from != null:
+			s.air = from.air_units()
+			s.far = from.sun
+			s.without = from.without
+		var w: RefCounted = Blocks.new()
+		if not past.is_empty():
+			var d: Dictionary = Moment.unpack(past)
+			if d.is_empty():
+				out.bad = "this moment can't be read"
+				d = {"seen": PackedByteArray(), "sea": 0.0, "far": 1.0}
+				d.seen.resize(16384 * 1024)
+			s.far = d.far
+			w.from_bytes(d.seen)
+			w.sea = d.sea
+			var of: Array = []
+			var high := PackedFloat32Array()
+			high.resize(w.n * w.n)
+			of.resize(w.cubes_n * w.cubes_n)
+			var g_ := WorkerThreadPool.add_group_task(func(i):
+				var pile: Array = []
+				for y in w.cubes_h:
+					pile.append(w.cubes[i + w.cubes_n * w.cubes_n * y])
+				of[i] = _tops(pile, w.size), of.size())
+			WorkerThreadPool.wait_for_group_task_completion(g_)
+			for i in of.size():
+				for k in 256:
+					high[i % w.cubes_n * 16 + k % 16 + w.n * (i / w.cubes_n * 16 + k / 16)] = of[i][k]
+			var f: Array = []
+			f.resize(w.cubes.size())
+			g_ = WorkerThreadPool.add_group_task(func(i): f[i] = Blocks.faces(w.around(i), w.size), f.size())
+			WorkerThreadPool.wait_for_group_task_completion(g_)
+			out.merge({"stuff": s, "world": w, "tops": high, "units": PackedByteArray(), "laid": PackedByteArray(), "faces": f, "bytes": d.seen, "past": d})
+			return
+		for u in s.ground():
+			w.blocks.append(s.seen(u))
+		w.own_sea = true
+		w.floor_ = s.seen(Stuff.glass())
+		if from != null:                              # (its ground holds what the terrain's does)
+			var known := {}
+			w.skins.resize(Land.N * Land.N)
+			var a: PackedInt32Array = from.units.to_int32_array()
+			for c in w.skins.size():
+				var key := Vector3i(a[c], a[c + w.skins.size()], a[c + 2 * w.skins.size()])
+				if not known.has(key):
+					var u: PackedInt32Array = from.at(c)
+					known[key] = s.seen(u) if Land.dry(u) >= Land.SOLID else w.blocks[-1]
+				w.skins[c] = known[key]
+		w.make(1.0, from, int(r.get("seed", 1)), float(r.get("wet", 0.3)))
+		var tops := PackedFloat32Array()
+		tops.resize(w.n * w.n)
+		for c in tops.size():
+			tops[c] = ceilf(w._heights[c]) * w.size
+			if not w.skins.is_empty() and w.skins[c] == w.blocks[-1]:
+				tops[c] -= Blocks.POOL * w.size
+		var all: Array = []
+		all.resize(w.cubes.size())
+		var g := WorkerThreadPool.add_group_task(func(i): all[i] = Blocks.faces(w.around(i), w.size), all.size())
+		WorkerThreadPool.wait_for_group_task_completion(g)
+		out.merge({"stuff": s, "world": w, "tops": tops, "units": from.units if from != null else PackedByteArray(), "laid": Blocks.laid(from) if from != null else PackedByteArray(), "faces": all, "bytes": w.bytes()}))
+
+
+func _take() -> void:
+	WorkerThreadPool.wait_for_task_completion(_task)
+	_task = -1
+	_stop()
+	world = _next.world
+	land = _asked
+	_asked = null
+	stuff = _next.stuff
+	_mm = no_plants(world.n)
+	if alive > 0.0:
+		_mm.mesh = _plant()
+		_mm.custom_aabb = _plants.custom_aabb
+	_plants.multimesh = _mm if alive > 0.0 else null
+	gpu = StuffGpu.new(world, _next.bytes, _mm.get_rid(), _next.stuff)
+	error = _next.get("bad", gpu.error)
+	if error != "":
+		gpu.free_all()
+		gpu = null
+	land.heights = _next.tops
+	if not _next.units.is_empty():
+		land.units = _next.units
+		if gpu != null:
+			gpu.lay(_next.laid)
+	if _next.has("past"):
+		if gpu != null:
+			gpu.restore(_next.past)
+		_from = {}
+	elif gpu != null and alive > 0.0:
+		gpu.sow(alive)
+	_look = 0.0
+	var top_ := 0.0
+	for h in _next.tops:
+		top_ = maxf(top_, h)
+	_sky.position.y = minf(top_ + 10.0, Blocks.HIGH + 4.0)
+	land.sea = world.sea
+	land.has_sea = world.sea > 0.0
+	land.refresh()
+	_seen.resize(world.cubes.size())
+	_seen.fill(0)
+	while _drawn.size() < world.cubes.size():
+		var m := MeshInstance3D.new()
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(m)
+		_drawn.append(m)
+	var w: int = world.cubes_n
+	for i in _drawn.size():
+		_drawn[i].position = Vector3(i % w, i / (w * w), i / w % w) * Blocks.CUBE * world.size
+		_draw_cube(i, _next.faces[i])
+	_next = {}
+	_draw_rim()
+	visible = true
+	made.emit()
+
+
+## Lets go of the planet.
+func _stop() -> void:
+	var g := gpu
+	gpu = null                                     # (answers that still come are dropped: they would start new jobs)
+	if g != null:
+		g.free_all()
+	for t in _jobs:
+		WorkerThreadPool.wait_for_task_completion(t)
+	_jobs.clear()
+	_done.clear()
+	_busy.clear()
+	_changed = PackedInt32Array()
+	_moved = false
+
+
+## Where the card would draw a planet's plants (it writes there, seen or not).
+static func no_plants(n: int) -> MultiMesh:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = BoxMesh.new()
+	mm.instance_count = n * n
+	var none := PackedFloat32Array()               # (written once, so that the buffer is there)
+	none.resize(mm.instance_count * 16)
+	mm.buffer = none
+	return mm
+
+
+## A plant: 1 m high and wide, on its foot.
+static func _plant() -> ArrayMesh:
+	var c := CylinderMesh.new()
+	c.height = 1.0
+	c.top_radius = 0.12
+	c.bottom_radius = 0.5
+	c.radial_segments = 6
+	c.rings = 1
+	c.cap_bottom = false
+	var a := c.get_mesh_arrays()
+	var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+	for k in v.size():
+		v[k].y += 0.5
+	a[Mesh.ARRAY_VERTEX] = v
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	return m
+
+
+func _process(d: float) -> void:
+	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
+		_take()
+	if gpu == null or not is_visible_in_tree():
+		return
+	if not paused:
+		_behind = minf(_behind + minf(d, 0.05) * rate, 3.0)      # (too slow: it falls behind rather than freezes)
+		var count := int(_behind)
+		_behind -= count
+		if count > 0:
+			gpu.run(count)
+	_lock.lock()
+	var ready_ := _done.slice(0, DRAWS)
+	_done = _done.slice(DRAWS)
+	_lock.unlock()
+	for x in ready_:
+		_draw_cube(x[0], x[1])
+		_busy.erase(x[0])
+		_moved = land.set_columns(x[0] % world.cubes_n * Blocks.CUBE, x[0] / world.cubes_n % world.cubes_n * Blocks.CUBE, Blocks.CUBE, x[2]) or _moved
+	_jobs = _jobs.filter(func(t):
+		if not WorkerThreadPool.is_task_completed(t):
+			return true
+		WorkerThreadPool.wait_for_task_completion(t)
+		return false)
+	_moved_wait -= d
+	if _moved and _moved_wait <= 0.0:
+		_moved = false
+		_moved_wait = 1.0
+		land.refresh()
+		_draw_rim()
+	if not _changed.is_empty():
+		_fetch(_changed)
+		_changed = PackedInt32Array()
+	_look -= d
+	if _look <= 0.0:
+		_look = LOOK
+		var it := land
+		gpu.peek(func(units: PackedByteArray, over: PackedByteArray):
+			if land == it:
+				land.units = units
+				land.over = over)
+	if clouds:                                     # (no rain from a frozen or a boiling sea: no clouds)
+		var rains := 0.0 if gpu.ice or gpu.boils else clampf(gpu.air[Stuff.SEA] / Stuff.holds(gpu.warmth) * 2.0, 0.0, 1.0)
+		_thick = lerpf(_thick, rains, minf(d * 3.0, 1.0))
+		_puffs.set_shader_parameter("thick", _thick)
+		_puffs.set_shader_parameter("tick", gpu.tick + (0.0 if paused else _behind))
+	_wait -= d
+	if _wait > 0.0:
+		return
+	_wait = 0.1
+	var mine := gpu                                  # (an answer for a planet that is gone is dropped)
+	gpu.ask("changed", func(b: PackedByteArray):
+		if gpu == mine:
+			_changed = b.to_int32_array())
+	var at: int = gpu.steps
+	gpu.ask("air", func(b: PackedByteArray):
+		mine.air = b.to_int32_array()
+		if gpu == mine:
+			air_at = at)
+
+
+## The cubes that changed, the longest ago first.
+func _fetch(changed: PackedInt32Array) -> void:
+	var list: Array = []
+	for i in changed.size():
+		if changed[i] > _seen[i] and not _busy.has(i):
+			list.append([_seen[i], i])
+	list.sort()
+	var mine := gpu
+	for x in list.slice(0, maxi(24 - _busy.size(), 0)):
+		var i: int = x[1]
+		_busy[i] = true
+		_seen[i] = changed[i]
+		gpu.ask_cube(i, func(a: PackedInt32Array):
+			if gpu != mine:
+				return
+			world.cubes[i] = a
+			world.plain[i] = 0
+			var from: Array = world.around(i)
+			var side: float = world.size
+			var pile: Array = []                          # the cubes of these columns, the lowest first
+			for y in world.cubes_h:
+				pile.append(world.cubes[i % (world.cubes_n * world.cubes_n) + world.cubes_n * world.cubes_n * y])
+			_jobs.append(WorkerThreadPool.add_task(func():
+				var f := Blocks.faces(from, side)
+				var t := _tops(pile, side)
+				_lock.lock()
+				_done.append([i, f, t])
+				_lock.unlock())))
+
+
+## The ground's height (m) in each of the 16 x 16 columns.
+static func _tops(pile: Array, side: float) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(256)
+	for c in 256:
+		for y in range(pile.size() * 16 - 1, -1, -1):
+			var a: PackedInt32Array = pile[y >> 4]
+			var b := a[c + 256 * (y & 15)]
+			if (b & 255) + (b >> 16 & 255) + (b >> 24 & 255) >= Blocks.SOLID:
+				out[c] = (y + 1) * side
+				break
+	return out
+
+
+func _draw_cube(i: int, f: Array) -> void:
+	var m: ArrayMesh = null
+	for k in 2:
+		if not f[k].is_empty():
+			if m == null:
+				m = ArrayMesh.new()
+			m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, f[k])
+			m.surface_set_material(m.get_surface_count() - 1, _mat if k == 0 else _wet)
+	_drawn[i].mesh = m
+	_drawn[i].visible = m != null
+
+
+## The four sides of the map, cut down to its bottom: soil, rock, and the sea over them.
+func _draw_rim() -> void:
+	var n: int = world.n
+	var v := PackedVector3Array()
+	var col := PackedColorArray()
+	var nor := PackedVector3Array()
+	for side in 4:
+		var out := [Vector3(0, 0, -1), Vector3(0, 0, 1), Vector3(-1, 0, 0), Vector3(1, 0, 0)][side] as Vector3
+		var far := float(n) if side % 2 == 1 else 0.0
+		for k in n:
+			var line := n - 1 if side % 2 == 1 else 0
+			var h: float = land.heights[k + n * line if side < 2 else line + n * k]
+			var parts := [[0.0, 1.0, Color(0.06, 0.05, 0.08)], [1.0, maxf(h - 4.0, 1.0), Color(0.36, 0.35, 0.36)], [maxf(h - 4.0, 1.0), maxf(h, 1.0), Color(0.42, 0.33, 0.24)]]
+			if land.has_sea and h < land.sea:
+				parts.append([h, land.sea, Color(0.12, 0.30, 0.42)])
+			for p in parts:
+				for q in [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]:
+					var y: float = p[q[1]]
+					v.append(Vector3(k + q[0], y, far) if side < 2 else Vector3(far, y, k + q[0]))
+					col.append(p[2])
+					nor.append(out)
+	var a := []
+	a.resize(Mesh.ARRAY_MAX)
+	a[Mesh.ARRAY_VERTEX] = v
+	a[Mesh.ARRAY_COLOR] = col
+	a[Mesh.ARRAY_NORMAL] = nor
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	_rim.mesh = m

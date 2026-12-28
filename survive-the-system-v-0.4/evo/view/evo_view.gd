@@ -103,6 +103,7 @@ uniform float top_thickness = 0.0;
 uniform bool land_on = false;                  // on a terrain (EvoWorld.land): lifted to its ground
 uniform sampler2D land_tex : filter_linear, repeat_enable;
 uniform vec2 land_span = vec2(200.0);
+uniform bool land_blocks = false;              // a planet's: one height per block
 
 void vertex() {
 	// The instance's size (its scale) and place; the quad turned to the camera
@@ -110,7 +111,9 @@ void vertex() {
 	float top = MODEL_MATRIX[1].y;
 	vec4 origin = MODEL_MATRIX[3];
 	if (land_on) {
-		origin.y += textureLod(land_tex, origin.xz / land_span + 0.5 / 256.0, 0.0).r;
+		vec2 at = origin.xz / land_span;
+		at = land_blocks ? (floor(at * 256.0) + 0.5) / 256.0 : at + 0.5 / 256.0;
+		origin.y += textureLod(land_tex, at, 0.0).r;
 	}
 	float ground = origin.y - 0.5 * top;
 	mat4 basis;
@@ -258,8 +261,9 @@ func _sync_land() -> void:
 	if l != null:
 		_param("land_tex", l.height_tex())
 		_param("land_span", world.size)
+		_param("land_blocks", not l.planet.is_empty())
 	for m in [_movers] + _still + _lids + _slabs:  # (else hidden when their flat place is off screen)
-		m.extra_cull_margin = maxf(l.top(), -l.bottom()) if l != null else 0.0
+		m.extra_cull_margin = 0.0 if l == null else (maxf(l.top(), -l.bottom()) if l.planet.is_empty() else 64.0)     # (a planet's ground moves)
 
 
 ## The ground's height at a place of the shown world (0: flat).

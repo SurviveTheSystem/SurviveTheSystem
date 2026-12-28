@@ -2,9 +2,11 @@ extends PanelContainer
 ## The main scene's Cycles tab: Earth's ten cycles as they turn on the small 3D planet (EvoStuff,
 ## EvoStuffGpu, scene evo_stuff.tscn), which runs here without being drawn, beside the lab's worlds,
 ## only while the tab is open. The worlds' own life doesn't take part in it.
+## With `watch` it runs nothing: it shows the planet it is given (EvoTrackPanel).
 
 const Blocks := preload("res://evo/core/evo_blocks.gd")
 const Stuff := preload("res://evo/core/evo_stuff.gd")
+const PlanetView := preload("res://evo/view/evo_planet_view.gd")
 const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
 const UP := -1                                 # as a count: water that goes up (rain + what the air gained)
 const OVER := 400                              # steps the numbers are an average of
@@ -48,6 +50,10 @@ const LOOPS := [
 		[[0, 1, "rain washes it away (units)", [[15, 1]], 1], [1, 0, "volcanoes bring it up (blocks)", [[16, 1]], -1]]],
 ]
 
+signal picked(k: int)                           # another cycle
+
+var watch := false
+var amounts := PackedInt64Array()              # units of each slot on the whole planet, if known
 var loop := 1                                  # the one drawn
 var world: RefCounted = null                   # EvoBlocks
 var stuff: RefCounted = null
@@ -86,7 +92,7 @@ func _ready() -> void:
 	s.add_child(m)
 	m.add_child(v)
 	var note := Label.new()
-	note.text = "On the 3D planet, not in your world yet. It settles after about 2,000 steps."
+	note.text = "On a second planet, hidden, with simple plants. It settles after about 2,000 steps."
 	note.tooltip_text = "The planet of evo_stuff.tscn runs beside your world, only while this tab is open"
 	note.mouse_filter = MOUSE_FILTER_STOP
 	note.add_theme_font_size_override("font_size", 11)
@@ -94,7 +100,9 @@ func _ready() -> void:
 	note.custom_minimum_size.x = 300
 	note.modulate = EvoTheme.DIM
 	v.add_child(note)
+	note.visible = not watch
 	var row := HBoxContainer.new()
+	row.visible = not watch
 	v.add_child(row)
 	_run.text = "Run"
 	_run.button_pressed = true
@@ -145,7 +153,7 @@ func _ready() -> void:
 	_moves.add_theme_constant_override("v_separation", 0)
 	v.add_child(_moves)
 	visibility_changed.connect(func():
-		if is_visible_in_tree() and world == null and _task < 0:
+		if not watch and is_visible_in_tree() and world == null and _task < 0:
 			make())
 	show_loop(loop)
 
@@ -154,9 +162,19 @@ func _exit_tree() -> void:
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
-	if gpu != null:
+	if gpu != null and not watch:
 		gpu.free_all()
-		gpu = null
+	gpu = null
+
+
+## The planet to show.
+func follow(g: RefCounted, s: RefCounted) -> void:
+	gpu = g
+	stuff = s
+	amounts = PackedInt64Array()
+	_seen.clear()
+	_per.clear()
+	_show()
 
 
 ## A new planet, on a thread.
@@ -182,14 +200,7 @@ func _take() -> void:
 		gpu.free_all()
 	world = _next
 	stuff = _next_stuff
-	_mm = MultiMesh.new()
-	_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_mm.use_colors = true
-	_mm.mesh = BoxMesh.new()
-	_mm.instance_count = world.n * world.n
-	var none := PackedFloat32Array()               # (written once, so that the buffer is there)
-	none.resize(_mm.instance_count * 16)
-	_mm.buffer = none
+	_mm = PlanetView.no_plants(world.n)
 	gpu = StuffGpu.new(world, _bytes, _mm.get_rid(), stuff)
 	_bytes = PackedByteArray()
 	_seen.clear()
@@ -205,7 +216,7 @@ func _take() -> void:
 func _process(d: float) -> void:
 	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
 		_take()
-	if gpu == null or not is_visible_in_tree():
+	if watch or gpu == null or not is_visible_in_tree():
 		return
 	if going:
 		_behind = minf(_behind + minf(d, 0.05) * rate, 3.0)      # (too slow: it falls behind rather than freezes)
@@ -222,11 +233,11 @@ func _process(d: float) -> void:
 	gpu.ask("air", func(b: PackedByteArray):
 		mine.air = b.to_int32_array()
 		if mine == gpu:
-			_count(at))
+			count(at))
 
 
 ## What happened per step, from the counts of the card.
-func _count(at: int) -> void:
+func count(at: int) -> void:
 	if _seen.is_empty() or _seen[-1][0] != at:
 		_seen.append([at, gpu.air.slice(StuffGpu.COUNTS, StuffGpu.COUNTS + 17), gpu.air[Stuff.SEA]])
 	while _seen.size() > 2 and _seen[1][0] <= at - OVER:
@@ -276,11 +287,12 @@ func show_loop(k: int) -> void:
 		l.size_flags_horizontal = SIZE_EXPAND_FILL
 		_text("", _moves, true)
 	_show()
+	picked.emit(k)
 
 
 func _show() -> void:
 	if gpu != null:
-		_said.text = "Step %d  ·  %s plants  ·  average of the last %d steps" % [gpu.steps, _much(gpu.air[20]),
+		_said.text = "Step %d  ·  %s plants  ·  average of the last %d steps" % [gpu.steps, much(gpu.air[20]),
 				_seen[-1][0] - _seen[0][0] if not _seen.is_empty() else 0]
 	for k in LOOPS.size():
 		var w := ways(k)
@@ -339,7 +351,9 @@ func _draw_wheel() -> void:
 		_wheel.draw_rect(r, Color(ink, 0.8), false, 1.5)
 		var under: String = stuff.name_of(p[1]) if stuff != null and p[1] >= 0 else ""
 		if p[4] >= 0 and gpu != null:
-			under += "  " + _much(gpu.air[p[4]])
+			under += "  " + much(gpu.air[p[4]])
+		elif p[1] >= 0 and amounts.size() > p[1]:
+			under += "  " + much(amounts[p[1]])
 		_wheel.draw_string(font, r.position + Vector2(0, 17 if under != "" else 26), p[0], HORIZONTAL_ALIGNMENT_CENTER, box.x, 13)
 		_wheel.draw_string(font, r.position + Vector2(0, 35), under, HORIZONTAL_ALIGNMENT_CENTER, box.x, 12, Color(1, 1, 1, 0.7))
 
@@ -361,7 +375,9 @@ static func few(v: float) -> String:
 	return "0" if v == 0.0 else ("%.0f" % v if v >= 10.0 else ("%.1f" % v if v >= 1.0 else "%.2f" % v))
 
 
-static func _much(v: int) -> String:
+static func much(v: int) -> String:
+	if v >= 100000000:
+		return "%.0f M" % (v / 1e6)
 	return "%.2f M" % (v / 1e6) if v >= 1000000 else ("%.0f k" % (v / 1e3) if v >= 10000 else str(v))
 
 

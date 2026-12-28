@@ -1,9 +1,11 @@
 extends PanelContainer
-## The main scene's Terrain tab: a terrain from the editor under the shown world. Drawn only;
-## its materials change the soil when asked (EvoWorld.lay_soil).
+## The main scene's Terrain tab: the 3D planet, or a terrain from the editor, under the shown world. Drawn only:
+## the plants' soil (α, β, γ, δ) doesn't follow it.
 
 const Land := preload("res://evo/core/evo_land.gd")
+const Earths := preload("res://evo/core/evo_earths.gd")
 
+signal reshaped                                # the shown world changed size, for a planet
 signal edit_asked(l: RefCounted)                # open the editor on this terrain (null: a new one)
 
 var runner: EvoRunner
@@ -16,10 +18,14 @@ var world: EvoWorld:                           # the shown world
 var _list := OptionButton.new()
 var _about := Label.new()
 var _said := Label.new()
-var _holds := GridContainer.new()              # what each material gives the soil
-var _soil := Button.new()
 var _none := Button.new()
 var _edit := Button.new()
+var _hills := SpinBox.new()
+var _wet := SpinBox.new()
+var _speed := OptionButton.new()
+var _as_planet := Button.new()
+
+var planet_view: Node3D = null                 # EvoPlanetView
 
 
 func _ready() -> void:
@@ -60,18 +66,49 @@ func _ready() -> void:
 	b.tooltip_text = "Opens the terrain editor on a flat ground"
 	b.pressed.connect(func(): edit_asked.emit(null))
 	row.add_child(b)
+	v.add_child(HSeparator.new())
+	t = Label.new()
+	t.text = "3D planet"
+	t.add_theme_font_size_override("font_size", 16)
+	t.add_theme_color_override("font_color", EvoTheme.ACCENT)
+	v.add_child(t)
+	row = HBoxContainer.new()
+	v.add_child(row)
+	for x in [["Hills number", _hills, 999999, 1, "Each number gives other hills"], ["Sea", _wet, 90, 30, "Part of the planet under water"]]:
+		var l := Label.new()
+		l.text = x[0]
+		row.add_child(l)
+		x[1].max_value = x[2]
+		x[1].value = x[3]
+		x[1].tooltip_text = x[4]
+		row.add_child(x[1])
+	_wet.suffix = "%"
+	b = Button.new()
+	b.text = "Make"
+	b.tooltip_text = "A new planet under the shown world (256 x 256 m). Its life stays"
+	b.pressed.connect(func(): make_planet(null))
+	row.add_child(b)
+	row = HBoxContainer.new()
+	v.add_child(row)
+	_as_planet.text = "Make it from the terrain above"
+	_as_planet.tooltip_text = "The terrain picked in the list, in blocks, with its own sea"
+	_as_planet.pressed.connect(func():
+		var l := Land.new()
+		var e: String = l.open(_list.get_item_text(_list.selected))
+		if e == "":
+			make_planet(l)
+		else:
+			_said.text = "Not opened: " + e)
+	row.add_child(_as_planet)
+	for x in [["Stopped", 0.0], ["10 steps/s", 10.0], ["30 steps/s", 30.0]]:
+		_speed.add_item(x[0])
+		_speed.set_item_metadata(-1, x[1])
+	_speed.select(1)
+	_speed.tooltip_text = "How fast its water, rock and air move (Pause stops them too)"
+	_speed.item_selected.connect(func(k): planet_view.rate = _speed.get_item_metadata(k))
+	row.add_child(_speed)
+	v.add_child(HSeparator.new())
 	v.add_child(_about)
-	_holds.columns = Land.USED + 1
-	_holds.add_theme_constant_override("h_separation", 16)
-	v.add_child(_holds)
-	_soil.text = "Set the soil from the materials"
-	_soil.tooltip_text = ("Replaces the elements in the ground, once, by what each material holds (above; " +
-			"100 % = the rule soil_per_cell of every element). The sea bed: as water. Press it again after a restart")
-	_soil.pressed.connect(func():
-		runner.sync()
-		var change := world.lay_soil(world.land)
-		_said.text = "Soil set (%+.0f of matter)" % change)
-	v.add_child(_soil)
 	v.add_child(_said)
 	for l in [_about, _said]:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -108,12 +145,32 @@ func _load() -> void:
 	_tell()
 
 
+## A planet under the shown world: of hills, or of terrain `from`.
+func make_planet(from: RefCounted) -> void:
+	var side := float(Land.N)
+	if world.size.x > side or world.size.y > side:
+		_said.text = "This world is larger than the planet. Set it to %d x %d m in Settings first (life beyond that is lost)." % [side, side]
+		return
+	_said.text = ""
+	if world.size != Vector2(side, side):
+		runner.sync()
+		world.reshape(Vector2(side, side), world.soil.cell, world.scent.cell, world.grid_movers.cell, world.grid_still.cell)
+		reshaped.emit()
+	var l := Land.new()
+	l.set_planet(int(_hills.value), _wet.value / 100.0, from)
+	world.land = l
+	_tell()
+
+
 ## A copy goes to the editor: the world's own changes only when it is used.
 func _ask_edit() -> void:
 	var l := Land.new()
 	var e: String
 	if world.land != null:
 		e = l.from_dict(world.land.to_dict())
+		if not l.planet.is_empty():                    # (the ground as it is now; used: a planet again)
+			l.planet = {}
+			l.name = "Planet ground"
 	else:
 		e = l.open(_list.get_item_text(_list.selected))
 	if e != "":
@@ -124,54 +181,27 @@ func _ask_edit() -> void:
 
 func _tell() -> void:
 	var l: RefCounted = world.land if world != null else null
-	_soil.disabled = l == null
+	_as_planet.disabled = _list.selected < 0
 	_none.disabled = l == null
 	_edit.disabled = l == null and _list.selected < 0
-	_table(l)
 	if l == null:
 		_about.text = ("Flat ground." if _list.item_count > 0 else
 				"Flat ground. No terrain saved yet: make one with New terrain.")
 		return
-	var n := []
-	n.resize(Land.KINDS.size() + 1)
-	n.fill(0)
-	for k in Land.N * Land.N:
-		n[Land.KINDS.size() if l.has_sea and l.heights[k] < l.sea else int(l.kinds[k])] += 1
-	var parts := PackedStringArray()
-	for k in n.size():
-		if n[k] > 0:
-			parts.append("%s %.0f %%" % ["Sea" if k == Land.KINDS.size() else Land.KINDS[k][0],
-					100.0 * n[k] / (Land.N * Land.N)])
-	_about.text = "“%s”: %.0f to %.0f m high\n%s" % [l.name, l.bottom(), l.top(), " · ".join(parts)]
-	if not l.chem.is_empty():
-		_about.text += "\nMade of: %s. Life uses its %d most common elements; %s stay unused." % [
-				l.chem_name(), Land.USED, " and ".join(l.chem.unused.map(func(x): return x[0]))]
+	if planet_view != null and not l.planet.is_empty():
+		if planet_view.land != l:
+			_about.text = "Making the planet…"
+			return
+		if planet_view.error != "":
+			_about.text = "Its water and rock can't move here: " + planet_view.error
+			return
+	var under := 0
+	for k in l.heights.size():
+		under += int(l.has_sea and l.heights[k] < l.sea) if l.pond.is_empty() else int(l.pond[k] >= 0.5)
+	_about.text = "%s: %.0f to %.0f m high, %.0f %% under water\nWhat it holds: see the Elements layers, over the world" % ["“%s”" % l.name if l.planet.is_empty() else ("3D planet, hills number %d" % l.planet.seed if l.planet.from.is_empty() else "3D planet of “%s”" % l.name),
+			l.bottom(), l.top(), 100.0 * under / l.heights.size()]
+	if l.chem.has("elements"):
+		_about.text += "\nMade of: %s, at %s." % [l.chem_name(), Earths.degrees(l.chem.temperature)]
 	if world.size != Vector2(l.size, l.size):
 		_about.text += ("\nMade for %d m, this world is %d x %d m: stretched to fit (heights stay)." %
 				[l.size, world.size.x, world.size.y])
-
-
-## Per material used in terrain l: how much of each element its ground holds.
-func _table(l: RefCounted) -> void:
-	for c in _holds.get_children():
-		_holds.remove_child(c)
-		c.queue_free()
-	if l == null:
-		return
-	var called: Array = l.element_names()
-	if called.is_empty():
-		called = EvoRegistry.GREEK
-	_cell("Ground", EvoTheme.DIM)
-	for e in Land.USED:
-		_cell(called[e], EvoRegistry.ELEMENT_COLORS[e])
-	for k in Land.KINDS.size():
-		_cell(Land.KINDS[k][0], Color.WHITE)
-		for e in Land.USED:
-			_cell("%.0f %%" % (l.holds(k, e) * 100.0), Color.WHITE)
-
-
-func _cell(t: String, c: Color) -> void:
-	var x := Label.new()
-	x.text = t
-	x.modulate = c
-	_holds.add_child(x)

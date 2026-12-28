@@ -32,6 +32,7 @@ void fragment() {
 		if (shell) stone = mix(stone, shell_ink, 0.6);
 		c = (u.a * stone + u.r * vec3(0.07, 0.05, 0.04) + u.b * vec3(0.30, 0.50, 0.12)) / dry;
 		c *= 1.0 - 0.45 * u.g / max(200.0 - dry, 20.0);          // wet: darker
+		if (u.a > 254.0 && u.r < 1.0) c = vec3(0.07, 0.06, 0.09);      // obsidian
 		if (ice) c = vec3(0.80, 0.90, 0.96);
 	} else {
 		float v = ice ? (look == 1 ? 1.0 : 0.0) : (look == 1 ? u.g / 100.0 : look == 2 ? u.r / 60.0 : look == 3 ? u.b / 30.0 : shell ? 1.0 : 0.0);

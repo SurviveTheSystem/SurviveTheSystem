@@ -1,124 +1,444 @@
 extends RefCounted
-## A terrain made by hand (the terrain editor): a height and a material per point of a square
-## grid, and a sea level. Saved in user://terrains/<name>.terrain. A world can carry one
+## A terrain made by hand (the terrain editor): a height per point of a square grid, what the ground
+## holds there, and the water standing on it. Saved in user://terrains/<name>.terrain. A world can carry one
 ## (EvoWorld.land): it is drawn under its life. Its edges meet, as the world's do.
-## Its materials are made of a planet's compounds (EvoChemistry, use_chemistry): life uses the
-## planet's USED most common elements, as α, β, γ, δ. No chemistry: equal parts of each.
+## What the ground holds: units of Earth's compounds (EvoStuff's slots 0-11), as a block of the 3D
+## planet, FULL at most: `units`. Under SOLID units of anything but water it is open water.
+## The world's own soil (α, β, γ, δ) doesn't follow it.
+## With `planet` it is the ground of a 3D planet in blocks (EvoPlanetView makes it and keeps its heights
+## and units up to date): one height per block column, no slopes.
 ## It is stretched over whatever it is laid on (`span`, m): heights stay as they are.
 
+const Stuff := preload("res://evo/core/evo_stuff.gd")
 const DIR := "user://terrains"
-const VERSION := 1
+const VERSION := 3                            # (1: a material per point, instead of units; 2: no layer, pond or air)
+const LAYER := 4.0                             # m: how deep the ground holds `units`, where nothing was added or taken; rock is below
+const FILM := 1.0                              # m: water less deep than this doesn't spread over dry ground
 const N := 256                                 # points per side
 const LOWEST := -30.0
 const HIGHEST := 100.0
 const CREST := 15.0
-enum { SOIL, RICH, SAND, ROCK, WATER, ICE }
-## name, colour, how much of it roots can take (x the world's own soil: EvoWorld.lay_soil), at first
-const KINDS := [
-	["Soil", Color(0.36, 0.27, 0.18), 1.0],
-	["Rich soil", Color(0.17, 0.12, 0.08), 2.0],
-	["Sand", Color(0.78, 0.68, 0.46), 0.25],
-	["Rock", Color(0.47, 0.47, 0.49), 0.0],
-	["Water", Color(0.1, 0.33, 0.55), 0.0],
-	["Ice", Color(0.82, 0.91, 0.97), 0.0],
-]
-
-const USED := 4                                # elements life uses (EvoRegistry.ELEMENTS)
+const SLOTS := 12                              # compounds a block can hold
+const GROUND := 9                              # the first ones: those the ground is made of
+const FULL := 200
+const SOLID := 60
+const OLD := [0, 1, 2, 3, 5, 5]                # version 1's materials (soil, rich soil, sand, rock, water, ice) in EvoStuff.EARTH_GROUND
 
 static var chosen: RefCounted = null           # from the editor to the main scene
 
 var name := ""
 var size := 200.0                              # side (m)
 var heights := PackedFloat32Array()            # m, N x N, point (x, z) at x + N z
-var kinds := PackedByteArray()
-var has_sea := true
-var sea := -1.0                                # everything lower is under water (m)
+var units := PackedByteArray()                 # per compound s and point k: at place(k, s)
+var over := PackedByteArray()                  # a planet's: units of water in the block on it, 4 bytes per point ([]: not known)
+var layer := PackedFloat32Array()              # m, per point: how deep it holds `units` ([]: LAYER everywhere). Grows and shrinks with what is added and taken
+var pond := PackedFloat32Array()               # m of water standing on the ground, per point ([]: none)
+var air := PackedInt32Array()                  # units per slot of EvoStuff in its planet's air ([]: as usual)
+var sun := 1.0                                 # how far its planet is from its sun (EvoStuff.far)
+var without := PackedInt32Array()              # elements taken out of all of it, the rock below too
+var has_sea := false                           # a planet's only: its sea stands at `sea` (m). Made by hand, all water is in `pond`
+var sea := 0.0
 
-var amounts := PackedFloat32Array()            # per material (KINDS' third at first)
-var mixes := PackedFloat32Array()              # per material: part of each used element (USED each; the rest: unused ones)
-## The chemistry it is made of ({}: none): name (its preset; older terrains: only a seed), temperature, used and unused ([name, share]), made_of (per material)
+## The chemistry it is made of ({}: none), as EvoEarths has it
 var chem := {}
+var planet := {}                               # {}: none; else what it is made from: seed (hills), wet (part under the sea), from (a terrain's to_dict, or {})
 
 var _height_tex: ImageTexture = null
-var _kind_tex: ImageTexture = null
+var _units_tex: ImageTexture = null
 
 
 func _init() -> void:
 	heights.resize(N * N)
-	kinds.resize(N * N)
-	for k in KINDS:
-		amounts.append(k[2])
-	no_chemistry()
+	_fill(PackedByteArray())
 
 
-# --- What its materials are made of -----------------------------------------------------------
+# --- What the ground holds --------------------------------------------------------------------
 
-func no_chemistry() -> void:
-	chem = {}
-	mixes.resize(KINDS.size() * USED)
-	mixes.fill(1.0 / USED)
+## In `units`: three pictures of N x N points, 4 compounds each (so the graphics card takes it as it is).
+static func place(k: int, s: int) -> int:
+	return ((s >> 2) * N * N + k) * 4 + (s & 3)
 
 
-## Materials from chemistry c (one fit for life), at its temperature:
-##   soil, rich soil   all the planet has, ground and mixed: rock, liquid and air
-##   rock              its solids, each by its share
-##   sand              the solid that resists most (melts last)
-##   water, ice        its main liquid
-func use_chemistry(c: RefCounted) -> void:
-	var order := range(c.elements.size())
-	order.sort_custom(func(a, b): return c.elements[a].share > c.elements[b].share)
-	var solids := {}
-	var sand := -1
-	var water := -1
-	for i in c.compounds.size():
-		var x: Dictionary = c.compounds[i]
-		if x.share <= 0.001:
+## Version 1's material of each point as units ([]: soil everywhere).
+func _fill(kinds: PackedByteArray) -> void:
+	units = PackedByteArray()
+	for part in 3:
+		var of := PackedInt32Array()
+		for m in OLD:
+			var x: Array = Stuff.EARTH_GROUND[m]
+			var v := 0
+			for s in 4:
+				if part * 4 + s < x.size():
+					v |= int(x[part * 4 + s]) << (8 * s)
+			of.append(v)
+		var a := PackedInt32Array()
+		a.resize(N * N)
+		if kinds.is_empty():
+			a.fill(of[0])
+		else:
+			for k in N * N:
+				a[k] = of[kinds[k]]
+		units.append_array(a.to_byte_array())
+
+
+## The units at point k, per compound.
+func at(k: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for s in SLOTS:
+		out.append(units[place(k, s)])
+	return out
+
+
+func layer_at(k: int) -> float:
+	return LAYER if layer.is_empty() else layer[k]
+
+
+func air_units() -> PackedInt32Array:
+	if air.size() == Stuff.SLOTS:
+		return air.duplicate()
+	var a := PackedInt32Array()
+	a.resize(Stuff.SLOTS)
+	for s in Stuff.USUAL_AIR:
+		a[s] = Stuff.USUAL_AIR[s]
+	return a
+
+
+## Takes element e out of the whole planet: every compound that has it, in the layer, the rock below, the
+## water and the air. The layer sinks where it was. Rock with nothing left is obsidian.
+func take_out(e: int) -> void:
+	var no := without.duplicate()
+	if not no.has(e):
+		no.append(e)
+	var kinds := Stuff.grounds(no)
+	without = no
+	var this := PackedInt32Array([e])
+	var wet_ := Stuff.has_any(Stuff.SEA, this)
+	if wet_:
+		pond = PackedFloat32Array()
+	if layer.is_empty():
+		layer.resize(N * N)
+		layer.fill(LAYER)
+	var known := {}                                # (few different grounds: each worked out once)
+	for k in N * N:
+		var u := at(k)
+		var key := [u, layer[k]]
+		if not known.has(key):
+			known[key] = _left(u, layer[k], this, wet_, kinds)
+		var x: Array = known[key]
+		if x[0] != u:
+			for s in SLOTS:
+				units[place(k, s)] = x[0][s]
+		heights[k] -= x[2]
+		layer[k] = x[1]
+	air = air_units()
+	for s in Stuff.SLOTS:
+		if Stuff.has_any(s, this):
+			air[s] = 0
+	settle()
+	wet()
+
+
+## A flat world of obsidian: no element in it, no water, no air.
+func empty() -> void:
+	heights.fill(0.0)
+	layer.resize(N * N)
+	layer.fill(1.0)
+	pond = PackedFloat32Array()
+	over = PackedByteArray()
+	units.fill(0)
+	for k in N * N:
+		units[place(k, Stuff.GLASS)] = FULL
+	air.resize(Stuff.SLOTS)
+	air.fill(0)
+	without = PackedInt32Array(range(Stuff.EARTH.size()))
+
+
+## [units, layer, how much it sinks] of a point without these elements.
+static func _left(u: PackedInt32Array, deep: float, this: PackedInt32Array, wet_: bool, kinds: Array) -> Array:
+	var v := u.duplicate()
+	var sinks := 0.0
+	if dry(u) < SOLID:
+		if not wet_:
+			return [u, deep, 0.0]
+		v = kinds[2].duplicate()                     # (a pool on sand: the sand is left)
+		return [v, LAYER - 2.0, 2.0]
+	for s in SLOTS:
+		if Stuff.has_any(s, this):
+			v[s] = 0
+	var left := dry(v)
+	if left == dry(u):
+		return [v, deep, 0.0]
+	if left * deep < 100.0:                        # (nearly nothing: 1 m of the rock stays)
+		return [kinds[3].duplicate(), 1.0, deep - 1.0]
+	var now := maxf(minf(deep - (dry(u) - left) * deep / FULL, left * deep / 100.0), 1.0)
+	var all := 0
+	var most := 0
+	for s in SLOTS:
+		v[s] = roundi(v[s] * deep / now)
+		all += v[s]
+		if v[s] > v[most]:
+			most = s
+	if all > FULL:
+		var w := mini(v[Stuff.SEA], all - FULL)
+		v[Stuff.SEA] -= w
+		v[most] -= all - FULL - w
+	return [v, now, deep - now]
+
+
+## The lowest rock under the layer, plus LAYER: what a planet puts LAYER m up.
+func low() -> float:
+	if layer.is_empty():
+		return bottom()
+	var t := INF
+	for k in heights.size():
+		t = minf(t, heights[k] - layer[k])
+	return t + LAYER
+
+
+## `over` from the ponds (all, or one point).
+func wet(k := -1) -> void:
+	if pond.is_empty():
+		over = PackedByteArray()
+		return
+	if over.is_empty():
+		over.resize(N * N * 4)
+		k = -1
+	for i in range(N * N) if k < 0 else [k]:
+		var u := roundi(pond[i] * FULL)
+		over[i * 4] = mini(u, 255)
+		over[i * 4 + 1] = mini(u >> 8, 255)          # (all of it, for the picture)
+		over[i * 4 + 2] = u & 255
+
+
+## How much higher water stands here than on its planet, where too high a relief is flattened.
+func steep() -> float:
+	return 1.0 / load("res://evo/core/evo_blocks.gd")._squash(self)
+
+
+## The ground, or the water on it, per point.
+func surface() -> PackedFloat32Array:
+	var out := heights.duplicate()
+	if not pond.is_empty():
+		var f := steep()
+		for k in N * N:
+			if pond[k] > 0.0:
+				out[k] += pond[k] * f
+	return out
+
+
+## The sea level of older terrains, as water on the ground.
+func _drown(level: float) -> void:
+	if pond.is_empty():
+		pond.resize(N * N)
+	var f := steep()
+	for k in N * N:
+		if heights[k] < level:
+			pond[k] += (level - heights[k]) / f
+
+
+## Lets the water run to the lowest place and lie flat. Only the waters where something changed since
+## `h` and `p` (heights and pond before; none: all of them). No water is lost or made.
+func settle(h := PackedFloat32Array(), p := PackedFloat32Array()) -> void:
+	if pond.is_empty():
+		return
+	var f := steep()
+	var state := PackedByteArray()                 # 1: looked at
+	state.resize(N * N)
+	var was := PackedByteArray()                   # 1: it was under water: it stays so with less than FILM
+	was.resize(N * N)
+	var pours := []
+	for k in N * N:
+		if not h.is_empty() and heights[k] == h[k] and pond[k] == (p[k] if not p.is_empty() else 0.0):
 			continue
-		var st: int = c.state(x, c.temperature)
-		if st == 0:
-			solids[i] = x.share
-			if sand < 0 or x.melts > c.compounds[sand].melts:
-				sand = i
-		elif st == 1 and (water < 0 or x.share > c.compounds[water].share):
-			water = i
-	var all := {}
-	for i in c.compounds.size():
-		all[i] = c.compounds[i].share
-	var of := [all, all, {sand: 1.0} if sand >= 0 else {}, solids,
-			{water: 1.0} if water >= 0 else {}, {water: 1.0} if water >= 0 else {}]
-	mixes.fill(0.0)
-	var made := []
-	for k in KINDS.size():
+		for from: int in [k, _next(k, 0), _next(k, 1), _next(k, 2), _next(k, 3)]:
+			if pond[from] <= 0.0 or state[from] == 1:
+				continue
+			var cells := PackedInt32Array([from])     # one water
+			state[from] = 1
+			var i := 0
+			var much := 0.0
+			var low_ := INF
+			var high := -INF
+			var shore := INF
+			var deepest := from
+			while i < cells.size():
+				var c := cells[i]
+				i += 1
+				var s := heights[c] + pond[c] * f
+				much += pond[c] * f
+				low_ = minf(low_, s)
+				high = maxf(high, s)
+				if heights[c] < heights[deepest]:
+					deepest = c
+				for d in 4:
+					var q := _next(c, d)
+					if pond[q] <= 0.0:
+						shore = minf(shore, heights[q])
+					elif state[q] == 0:
+						state[q] = 1
+						cells.append(q)
+			if high - low_ > 0.02 or shore + FILM <= high:
+				pours.append([much, deepest])
+				for c in cells:
+					was[c] = 1
+	for k in N * N:
+		if was[k] == 1:
+			pond[k] = 0.0
+	for x in pours:
+		_pour(x[0], x[1], was, f)
+
+
+## The point beside k: d 0 to 3. (The edges meet.)
+static func _next(k: int, d: int) -> int:
+	if d == 0:
+		return k + 1 if k % N < N - 1 else k + 1 - N
+	if d == 1:
+		return k - 1 if k % N > 0 else k - 1 + N
+	return (k + N) % (N * N) if d == 2 else (k - N + N * N) % (N * N)
+
+
+## Pours `much` (m of water x points) on point `at_`: it fills the place, spills over its lowest edge, runs down,
+## fills the next one... Dry ground needs FILM m of water to get wet, else a pool on flat ground would cover the world.
+func _pour(much: float, at_: int, was: PackedByteArray, f: float) -> void:
+	const BY := 20.0                               # places in order of height, 5 cm at a time, then the nearest first
+	const FROM := 60.0
+	const RINGS := 46                              # of 4 points
+	var turn := 0
+	var asked := PackedInt32Array()                # turn in which it was put in order
+	asked.resize(N * N)
+	while much > 1e-4:
+		turn += 1
+		var order := []
+		order.resize(6000 * RINGS)
+		var lowest := order.size()
+		var cells := PackedInt32Array()
 		var sum := 0.0
-		for i in of[k]:
-			sum += of[k][i]
-		for i in of[k]:
-			var x: Dictionary = c.compounds[i]
-			for e in USED:
-				mixes[k * USED + e] += of[k][i] / sum * x.n[order[e]] / x.atoms.size()
-		var names: Array = of[k].keys()
-		names.sort_custom(func(a, b): return of[k][a] > of[k][b])
-		made.append(", ".join(names.slice(0, 3).map(func(i): return c.compounds[i].name))
-				+ ("…" if names.size() > 3 else "") if k > RICH else "rock, liquid and air")
-	var parts := order.map(func(e): return [c.elements[e].name, c.elements[e].share])
-	chem = {"name": c.label, "seed": c.seed_value, "temperature": c.temperature, "used": parts.slice(0, USED),
-			"unused": parts.slice(USED), "made_of": made}
+		var used := 0.0
+		var most_ := -INF
+		var spill := -1
+		var b := at_
+		asked[b] = turn
+		while true:
+			var e := heights[b] + pond[b] * f
+			if not cells.is_empty():
+				var need := (e + (0.0 if was[b] == 1 or pond[b] > 0.0 else FILM)) * cells.size() - sum - used
+				if used + maxf(need, 0.0) >= much:
+					used = much
+					break
+				if e < most_ - FILM - 0.02 and turn < 3000:
+					spill = b
+					break
+				used += maxf(need, 0.0)
+			cells.append(b)
+			sum += e
+			most_ = maxf(most_, e)
+			for d in 4:
+				var q := _next(b, d)
+				if asked[q] != turn:
+					asked[q] = turn
+					var i := clampi(int((heights[q] + pond[q] * f + (0.0 if was[q] == 1 or pond[q] > 0.0 else FILM) + FROM) * BY), 0, 5999)
+					var x := absi(q % N - at_ % N)
+					var z := absi(q / N - at_ / N)
+					i = i * RINGS + int(Vector2(mini(x, N - x), mini(z, N - z)).length() * 0.25)
+					if order[i] == null:
+						order[i] = [q]
+					else:
+						order[i].append(q)
+					lowest = mini(lowest, i)
+			while lowest < order.size() and (order[lowest] == null or order[lowest].is_empty()):
+				lowest += 1
+			if lowest >= order.size():                # (the whole world is under water)
+				used = much
+				break
+			b = order[lowest].pop_back()
+		if spill >= 0:                             # (it runs out down to the edge)
+			var full := 0.0
+			for c in cells:
+				full += maxf(most_ - heights[c] - pond[c] * f, 0.0)
+			used = minf(used, full)
+		if used > 0.0:
+			var level := (sum + used) / cells.size()
+			var all := 0.0
+			for tries in 6:                            # (what stands out of it holds none)
+				all = 0.0
+				var under := 0
+				for c in cells:
+					var t := level - heights[c] - pond[c] * f
+					if t > 0.0:
+						all += t
+						under += 1
+				if absf(all - used) < 1e-4 * used:
+					break
+				level += (used - all) / maxi(under, 1)
+			for c in cells:
+				var t := level - heights[c] - pond[c] * f
+				if t > 0.0:
+					pond[c] += t * used / all / f
+			much -= used
+		if spill < 0:
+			break
+		at_ = spill
+
+
+static func dry(u: PackedInt32Array) -> int:
+	var v := 0
+	for s in SLOTS:
+		if s != Stuff.SEA:
+			v += u[s]
+	return v
+
+
+## The nearest kind of EvoBlocks (0 soil, 2 sand, 3 rock), for planets that can't hold these units.
+func kind_of(k: int) -> int:
+	var u := at(k)
+	var d := dry(u)
+	return 2 if d < SOLID or u[Stuff.ROCK] * 4 > d * 3 else (3 if d >= 190 else 0)
+
+
+## Atoms of element e (as in EvoStuff.EARTH) in one unit of each compound.
+static func atoms_in(e: int) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	for s in SLOTS:
+		var x: Array = Stuff.EARTH_HAS[s]
+		out.append(x[e] if e < x.size() else 0)
+	return out
+
+
+## Atoms of element e at point k: in its ground, and in the water on it.
+func atoms(k: int, e: int) -> int:
+	var w := atoms_in(e)
+	var v := 0.0
+	for s in SLOTS:
+		if w[s] > 0.0:
+			v += w[s] * units[place(k, s)]
+	return int(v + (w[Stuff.SEA] * over[k * 4] if not over.is_empty() else 0.0))
+
+
+## The most atoms of element e at a point (one point in 13 is looked at).
+func most(e: int) -> float:
+	var w := atoms_in(e)
+	var from := []                                # [first place, atoms]
+	for s in SLOTS:
+		if w[s] > 0.0:
+			from.append([place(0, s), w[s]])
+	var top_ := 0.0
+	for k in range(0, N * N, 13):
+		var v := 0.0
+		for x in from:
+			v += units[x[0] + k * 4] * x[1]
+		if not over.is_empty():
+			v += w[Stuff.SEA] * over[k * 4]
+		top_ = maxf(top_, v)
+	return top_
 
 
 func chem_name() -> String:
-	var n := String(chem.get("name", ""))
-	return n if n != "" else "Seed %d (older terrain)" % chem.seed
+	return String(chem.get("name", "Earth"))
 
 
-## What material k gives the soil: per used element, x the rule soil_per_cell.
-func holds(k: int, e: int) -> float:
-	return amounts[k] * mixes[k * USED + e] * USED
-
-
-## "α (C)" ...: the names of the elements life uses ([]: no chemistry, the usual ones).
-func element_names() -> Array:
-	return range(USED).map(func(e): return "%s (%s)" % ["αβγδ"[e], chem.used[e][0]]) if not chem.is_empty() else []
-
+## Made of Earth's nine elements, with these properties (EvoEarths).
+func use_earth(c: Dictionary) -> void:
+	chem = c.duplicate(true)
 
 
 ## The ground's height at (x, z), the terrain laid over `span` m.
@@ -126,11 +446,13 @@ func height_at(x: float, z: float, span: Vector2) -> float:
 	return _height(heights, x, z, span)
 
 
-static func _height(h: PackedFloat32Array, x: float, z: float, span: Vector2) -> float:
+func _height(h: PackedFloat32Array, x: float, z: float, span: Vector2) -> float:
 	var u := fposmod(x / span.x, 1.0) * N
 	var v := fposmod(z / span.y, 1.0) * N
 	var a := int(u)
 	var b := int(v)
+	if not planet.is_empty():
+		return h[a % N + (b % N) * N]
 	u -= a
 	v -= b
 	a %= N
@@ -145,8 +467,23 @@ func point_at(x: float, z: float, span: Vector2) -> int:
 	return posmod(roundi(x / span.x * N), N) + N * posmod(roundi(z / span.y * N), N)
 
 
-func wet(k: int) -> bool:
-	return kinds[k] == WATER or (has_sea and heights[k] < sea)
+## A 3D planet: hills number `s` with this part under the sea, or the ground and the sea of terrain `from`.
+func set_planet(s: int, part_wet: float, from: RefCounted = null) -> void:
+	size = float(N)
+	if from != null:
+		name = from.name
+	planet = {"seed": s, "wet": part_wet, "from": from.to_dict() if from != null else {}}
+
+
+## New heights for a square of w x w columns (a planet's). Returns whether any changed.
+func set_columns(x0: int, z0: int, w: int, h: PackedFloat32Array) -> bool:
+	var moved := false
+	for k in w * w:
+		var c := x0 + k % w + N * (z0 + k / w)
+		if heights[c] != h[k]:
+			heights[c] = h[k]
+			moved = true
+	return moved
 
 
 func top() -> float:
@@ -218,22 +555,31 @@ func height_tex() -> ImageTexture:
 	return _height_tex
 
 
-func kind_tex() -> ImageTexture:
-	if _kind_tex == null:
-		refresh()
-	return _kind_tex
+## N wide, 4 N high: see `units`; the last part: `over`.
+func units_tex() -> ImageTexture:
+	if _units_tex == null:
+		_units_tex = ImageTexture.create_from_image(_picture())
+	return _units_tex
 
 
-## After a change of heights or kinds.
+func _picture() -> Image:
+	var bytes := units.duplicate()
+	if over.is_empty():
+		bytes.resize(N * N * 16)                   # (zeros)
+	else:
+		bytes.append_array(over)
+	return Image.create_from_data(N, N * 4, false, Image.FORMAT_RGBA8, bytes)
+
+
+## After a change of heights or units.
 func refresh() -> void:
 	var a := Image.create_from_data(N, N, false, Image.FORMAT_RF, heights.to_byte_array())
-	var b := Image.create_from_data(N, N, false, Image.FORMAT_R8, kinds)
 	if _height_tex == null:
 		_height_tex = ImageTexture.create_from_image(a)
-		_kind_tex = ImageTexture.create_from_image(b)
 	else:
 		_height_tex.update(a)
-		_kind_tex.update(b)
+	if _units_tex != null:
+		_units_tex.update(_picture())
 
 
 # --- Files ----------------------------------------------------------------------------------
@@ -241,35 +587,56 @@ func refresh() -> void:
 ## (Copies: a packed array handed over is shared, its later changes too.)
 func to_dict() -> Dictionary:
 	return {"version": VERSION, "name": name, "size": size, "n": N, "heights": heights.duplicate(),
-			"kinds": kinds.duplicate(), "has_sea": has_sea, "sea": sea,
-			"amounts": amounts.duplicate(), "mixes": mixes.duplicate(), "chem": chem.duplicate(true)}
+			"units": units.duplicate(), "layer": layer.duplicate(), "pond": pond.duplicate(), "air": air.duplicate(), "sun": sun, "without": without.duplicate(), "has_sea": has_sea, "sea": sea,
+			"chem": chem.duplicate(true), "planet": planet.duplicate(true)}
 
 
 ## Fills this terrain from to_dict() data. Returns "" or what is wrong with it.
 func from_dict(d: Variant) -> String:
-	if not d is Dictionary or int(d.get("version", 0)) != VERSION or int(d.get("n", 0)) != N:
+	if not d is Dictionary or not int(d.get("version", 0)) in [1, 2, VERSION] or int(d.get("n", 0)) != N:
 		return "not a terrain file (or another version)"
 	var h = d.get("heights")
-	var k = d.get("kinds")
-	if not h is PackedFloat32Array or not k is PackedByteArray or h.size() != N * N or k.size() != N * N:
+	var old: bool = d.version == 1
+	var k = d.get("kinds" if old else "units")
+	if not h is PackedFloat32Array or not k is PackedByteArray or h.size() != N * N or k.size() != N * N * (1 if old else SLOTS):
 		return "this terrain file is damaged"
-	for v: int in k:
-		if v >= KINDS.size():
-			return "this terrain has a material this version doesn't know"
+	if old:
+		for v: int in k:
+			if v >= OLD.size():
+				return "this terrain has a material this version doesn't know"
+	var more := []
+	for x in ["layer", "pond"]:
+		var a = d.get(x, PackedFloat32Array())
+		if not a is PackedFloat32Array or not a.size() in [0, N * N]:
+			return "this terrain file is damaged"
+		more.append(a.duplicate())
+	var gases = d.get("air", PackedInt32Array())
+	if not gases is PackedInt32Array or not gases.size() in [0, Stuff.SLOTS]:
+		return "this terrain file is damaged"
+	layer = more[0]
+	pond = more[1]
+	air = gases.duplicate()
+	sun = clampf(float(d.get("sun", 1.0)), 0.1, 10.0)
+	without = PackedInt32Array()
+	for e in d.get("without", PackedInt32Array()):
+		if int(e) >= 0 and int(e) < Stuff.EARTH.size():
+			without.append(int(e))
 	name = String(d.get("name", ""))
 	size = float(d.get("size", 200.0))
 	heights = h.duplicate()
-	kinds = k.duplicate()
+	if old:
+		_fill(k)
+	else:
+		units = k.duplicate()
+	planet = d.get("planet", {}).duplicate(true)
 	has_sea = bool(d.get("has_sea", true))
 	sea = float(d.get("sea", -1.0))
-	no_chemistry()                                # (files from before: equal parts)
-	var am = d.get("amounts")
-	var mi = d.get("mixes")
-	if am is PackedFloat32Array and mi is PackedFloat32Array and am.size() == KINDS.size() \
-			and mi.size() == KINDS.size() * USED:
-		amounts = am.duplicate()
-		mixes = mi.duplicate()
-		chem = d.get("chem", {}).duplicate(true)
+	if has_sea and planet.is_empty():
+		_drown(sea)
+		has_sea = false
+	wet()
+	var c = d.get("chem", {})                     # (version 1 may have another chemistry: left out)
+	chem = c.duplicate(true) if c is Dictionary and c.has("elements") else {}
 	if _height_tex != null:
 		refresh()
 	return ""

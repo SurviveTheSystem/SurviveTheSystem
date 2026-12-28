@@ -189,15 +189,16 @@ func _exit_tree() -> void:
 
 ## Lets go of the planet.
 func _stop() -> void:
+	var g := gpu
+	gpu = null                                     # (answers that still come are dropped: they would start new jobs)
+	if g != null:
+		g.free_all()
 	for t in _jobs:
 		WorkerThreadPool.wait_for_task_completion(t)
 	_jobs.clear()
 	_done.clear()
 	_busy.clear()
 	_changed = PackedInt32Array()
-	if gpu != null:
-		gpu.free_all()
-		gpu = null
 
 
 ## A plant: a trunk and a crown, 1 m wide and high.

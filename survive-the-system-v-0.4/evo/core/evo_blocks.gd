@@ -36,7 +36,16 @@ var sea := 16.0                                # m: open blocks under it start f
 
 var blocks := PackedInt32Array()                # the block of each kind, then of the sea (another planet's: set before make)
 
+var own_sea := false                           # made from a terrain: at that terrain's sea level, not by `wet`
+
+var floor_ := 0                                # the block of its lowest layer, if it isn't rock (0). Set before make
+
+var skins := PackedInt32Array()                # per column: the block of its upper SKIN blocks ([]: by kind; set before make)
+const SKIN := 4
+const POOL := 2                                # a skin that is the sea's block: water, this deep, on sand
+
 var _shared := {}                              # block -> its plain cube
+var _deep := PackedInt32Array()                # per column: blocks of its layer ([]: SKIN m)
 var _heights := PackedFloat32Array()           # blocks, per column (making only)
 var _tops := PackedInt32Array()                # the kind on top (making only)
 
@@ -123,6 +132,8 @@ func make(side: float, land: RefCounted, s := 1, wet := 0.3) -> void:
 	sea = floorf(order[int(clampf(wet, 0.0, 0.95) * (order.size() - 1))]) * size
 	if wet <= 0.0:
 		sea = 0.0
+	if own_sea and land != null:
+		sea = 0.0                                    # (its water is laid on it: EvoStuffGpu.lay)
 	for c in _tops.size():                         # sand on the shore and under the sea
 		if _heights[c] * size < sea + 1.5 and land == null:
 			_tops[c] = SAND
@@ -141,18 +152,163 @@ func make(side: float, land: RefCounted, s := 1, wet := 0.3) -> void:
 	for i in cubes.size():
 		plain[i] = int(made[i] is int)
 		cubes[i] = _shared[made[i]] if made[i] is int else made[i]
+	if own_sea and land != null:
+		sea = _level(land)
 
 
-## The terrain editor's: its lowest point 4 m up; too high a relief is flattened to fit.
+## The planet as its bytes() were, `b` (a saved moment's).
+func from_bytes(b: PackedByteArray) -> void:
+	size = 1.0
+	n = int(WIDE)
+	high = int(HIGH)
+	cubes_n = n / CUBE
+	cubes_h = high / CUBE
+	cubes.clear()
+	plain.clear()
+	for i in cubes_n * cubes_n * cubes_h:
+		var a := b.slice(i * 16384, (i + 1) * 16384).to_int32_array()
+		cubes.append(a)
+		plain.append(int(a.count(a[0]) == a.size()))
+
+
+## The terrain editor's: its lowest point 5 m up (4 m of layer on the floor); too high a relief is flattened to fit.
 func _from_land(land: RefCounted) -> void:
-	var low: float = land.bottom()
-	var squash := minf(1.0, (HIGH - 14.0) / maxf(land.top() - low, 1.0))
+	var low: float = land.low()
+	var squash := _squash(land)
 	var span := Vector2(n, n)
-	var as_kind := [SOIL, RICH, SAND, ROCK, SAND, SAND]     # (its water and ice: no water here yet)
+	_deep.clear()
+	if not land.layer.is_empty():
+		_deep.resize(n * n)
+		_deep.fill(int(SKIN / size))
 	for z in n:
 		for x in n:
-			_heights[x + n * z] = (4.0 + (land.height_at(x, z, span) - low) * squash) / size
-			_tops[x + n * z] = as_kind[land.kinds[land.point_at(x, z, span)]]
+			_heights[x + n * z] = (5.0 + (land.height_at(x, z, span) - low) * squash) / size - 0.002      # (4.0000001 isn't 5 blocks)
+			var k: int = land.point_at(x, z, span)
+			_tops[x + n * z] = land.kind_of(k)
+			if not _deep.is_empty() and land.layer[k] != land.LAYER:      # (what was added stands on the same rock)
+				var more: float = land.layer[k] - land.LAYER
+				var c := ceili(_layers(land.dry(land.at(k)), land.layer[k]) / size)
+				_deep[x + n * z] = c
+				_heights[x + n * z] = clampf(ceilf((5.0 + (land.height_at(x, z, span) - more - low) * squash) / size - 0.002) + c - int(SKIN / size), 2.0, high - 2.0)
+
+
+## Where most of a terrain's water stands on its planet, m (0: less than 0.1 % is under half a metre of it).
+func _level(land: RefCounted) -> float:
+	if land.pond.is_empty():
+		return 0.0
+	var at_ := PackedInt32Array()
+	at_.resize(int(HIGH) * 4)
+	var best := 0
+	var all := 0
+	for c in land.pond.size():
+		if land.pond[c] >= 0.5:
+			all += 1
+			var i := clampi(int(ceilf(_heights[c]) * size + land.pond[c]), 0, at_.size() - 1)
+			at_[i] += 1
+			if at_[i] > at_[best]:
+				best = i
+	return float(best) if all * 1000 >= land.pond.size() else 0.0
+
+
+## The layer of a terrain as blocks: how many (n) hold it, each with what (as EvoLand.units, then a fourth
+## part: n + 256 x units of water standing on it). Whole units; by chance, but always the same.
+static func laid(land: RefCounted) -> PackedByteArray:
+	var out: PackedByteArray = land.units.duplicate()
+	var part: int = land.N * land.N
+	var last := PackedInt32Array()
+	last.resize(part)
+	last.fill(SKIN)
+	if not land.layer.is_empty():
+		var u := PackedInt32Array()
+		u.resize(12)
+		for c in part:
+			var deep: float = land.layer[c]
+			if deep == land.LAYER:
+				continue
+			var dry := 0
+			for s in 12:
+				u[s] = out[((s >> 2) * part + c) * 4 + (s & 3)]
+				dry += u[s] if s != 1 else 0
+			var n := _layers(dry, deep)
+			last[c] = n
+			var all := 0
+			var most := 0
+			for s in 12:
+				u[s] = whole(u[s] * deep / n, c, s)
+				all += u[s]
+				if u[s] > u[most]:
+					most = s
+			if all > FULL:                             # (too much: water goes first)
+				var w := mini(u[1], all - FULL)
+				u[1] -= w
+				u[most] -= all - FULL - w
+			for s in 12:
+				out[((s >> 2) * part + c) * 4 + (s & 3)] = u[s]
+	if not land.pond.is_empty():
+		for c in part:
+			if land.pond[c] > 0.0:
+				last[c] += roundi(land.pond[c] * FULL) << 8
+	out.append_array(last.to_byte_array())
+	return out
+
+
+## A whole number near v: v on average over the points, but the same each time for a point.
+static func whole(v: float, k: int, s: int) -> int:
+	return int(v + fposmod(sin(k * 12.9898 + s * 78.233) * 43758.5453, 1.0))
+
+
+## Blocks for a layer `deep` m thick: a bit loose rather than too full, but still ground.
+static func _layers(dry: int, deep: float) -> int:
+	var n := maxi(ceili(deep - 0.001), 1)
+	return n - 1 if n > 1 and dry * deep / n < SOLID + 4 else n
+
+
+## Units of each slot (EvoStuff.AIRY of them) in the blocks of the planet of a terrain (1 m blocks; its upper
+## ones as EvoStuffGpu.lay has them), without making it. ground: EvoStuff.ground().
+static func held(land: RefCounted, ground: Array) -> PackedInt64Array:
+	var w = new()
+	w.n = int(WIDE)
+	w.high = int(HIGH)
+	w._heights.resize(w.n * w.n)
+	w._tops.resize(w.n * w.n)
+	w._from_land(land)
+	var slots: int = ground[0].size()
+	var part: int = w.n * w.n
+	var u := laid(land)
+	var last := u.slice(part * 12).to_int32_array()
+	var out := PackedInt64Array()
+	out.resize(slots)
+	var rock := 0                                  # blocks of each
+	var sand := 0
+	var coal := 0
+	var water := 0
+	for c in part:
+		var h := int(ceilf(w._heights[c]))
+		var dry := 0
+		for s in slots:
+			if s != 1:
+				dry += u[((s >> 2) * part + c) * 4 + (s & 3)]
+		var skin := mini(h - 1, last[c] & 255)
+		out[1] += last[c] >> 8
+		if dry >= SOLID:
+			for s in slots:
+				out[s] += u[((s >> 2) * part + c) * 4 + (s & 3)] * skin
+		else:                                      # (painted water: a pool on sand)
+			water += mini(h, POOL)
+			sand += maxi(skin - POOL, 0)
+		var seam := 0
+		if w._tops[c] == RICH or w._tops[c] == SOIL:
+			for y in [9, 10]:
+				seam += int(y >= skin and y < h - 1)
+		coal += seam
+		rock += h - 1 - skin - seam                  # (1: the floor)
+	for s in slots:
+		out[s] += rock * ground[ROCK][s] + sand * ground[SAND][s] + coal * ground[COAL][s] + water * ground[-1][s]
+	return out
+
+
+static func _squash(land: RefCounted) -> float:
+	return minf(1.0, (HIGH - 14.0) / maxf(land.top() - land.low(), 1.0))
 
 
 ## Sums of waves that fit a whole number of times: so the edges meet.
@@ -194,7 +350,7 @@ func _make_cube(i: int) -> Variant:
 	if y0 >= top and wet <= 0:
 		return 0
 	var seam := 10.0 / size                        # a coal seam, this deep under the hills
-	if y0 + CUBE < low - skin and (y0 > top - seam or y0 + CUBE < low - seam - 3.0 / size):
+	if (y0 > 0 or floor_ == 0) and y0 + CUBE < low - skin and (y0 > top - seam or y0 + CUBE < low - seam - 3.0 / size):
 		return blocks[ROCK]
 	var out := PackedInt32Array()
 	out.resize(CUBE * CUBE * CUBE)
@@ -205,19 +361,28 @@ func _make_cube(i: int) -> Variant:
 			var h := int(ceilf(_heights[c])) - y0       # its first block of air
 			var on := blocks[_tops[c]]
 			var below := on if _tops[c] != RICH else blocks[SOIL]
-			var deep := h - int(ceilf(4.0 / size))
+			var deep := h - (int(ceilf(SKIN / size)) if _deep.is_empty() else _deep[c])
+			var pool := h                              # its first block of water, over sand
+			if not skins.is_empty():
+				on = skins[c]
+				if on == blocks[-1]:
+					on = blocks[SAND]
+					pool = h - POOL
+				below = on
 			var coal := h - int(seam) if _tops[c] == RICH or _tops[c] == SOIL else -99
 			for y in range(maxi(h, 0), mini(wet, CUBE)):
 				out[x + CUBE * (z + CUBE * y)] = blocks[-1]
 			for y in mini(h, CUBE):
 				var b := rock
-				if y == h - 1:
+				if y >= pool:
+					b = blocks[-1]
+				elif y == h - 1:
 					b = on
 				elif y >= deep:
 					b = below
 				elif y <= coal and y > coal - ceili(2.0 / size):
 					b = blocks[COAL]
-				out[x + CUBE * (z + CUBE * y)] = b
+				out[x + CUBE * (z + CUBE * y)] = b if floor_ == 0 or y + y0 > 0 else floor_
 	return out
 
 

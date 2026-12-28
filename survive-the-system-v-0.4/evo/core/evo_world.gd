@@ -419,41 +419,6 @@ func set_soil(level: float, element := -1, add := false) -> float:
 	return after - before
 
 
-## The soil from a terrain's materials (EvoLand.holds: x soil_per_cell; under its sea: as water).
-## An outside change, as set_soil. Returns the change in the world's soil.
-func lay_soil(l: RefCounted) -> float:
-	if engine != null:
-		engine.pull_all(self)
-	var n: int = l.N
-	var N := EvoRegistry.ELEMENTS
-	var sum := PackedFloat32Array()
-	var many := PackedInt32Array()
-	sum.resize(soil.W * soil.H * N)
-	many.resize(soil.W * soil.H)
-	for k in n * n:                               # each point of the terrain, in its soil cell
-		var c := soil.cell_at(Vector3((k % n) * size.x / n, 0.0, (k / n) * size.y / n))
-		many[c] += 1
-		var m: int = l.WATER if l.wet(k) else l.kinds[k]
-		for e in N:
-			sum[c * N + e] += l.holds(m, e)
-	var a := soil.amount
-	var fresh := _fresh_soil(soil.cell)
-	var change := 0.0
-	for c in soil.W * soil.H:
-		var m := 0
-		if many[c] == 0:                          # (soil cells finer than the terrain: its nearest point)
-			var k: int = l.point_at((c % soil.W + 0.5) * soil.cell, (c / soil.W + 0.5) * soil.cell, size)
-			m = l.WATER if l.wet(k) else l.kinds[k]
-		for e in N:
-			var f: float = sum[c * N + e] / many[c] if many[c] > 0 else l.holds(m, e)
-			change += fresh[e] * f - a[c * N + e]
-			a[c * N + e] = fresh[e] * f
-	soil.amount = a
-	if engine != null:
-		engine.push_all(self)
-	return change
-
-
 ## Mean soil per 4 x 4 m of ground, per element.
 func soil_level() -> PackedFloat32Array:
 	if engine != null:

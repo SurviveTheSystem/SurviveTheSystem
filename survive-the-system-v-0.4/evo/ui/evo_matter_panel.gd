@@ -1,24 +1,53 @@
 extends PanelContainer
-## The main scene's Elements tab: the elements of a preset, what they combine into, and the
-## properties of each. To look at only: the simulation doesn't use them.
+## The main scene's Elements tab: the elements of a preset, what they combine into, the
+## properties of each, the reactions, and Earth's ten cycles made of them. To look at only: the simulation doesn't use them.
+## With `editing`: the terrain editor's chemistry window, over all of it, with everything side by side; for
+## Earth's nine elements (EvoEarths).
 
 const Chem := preload("res://evo/core/evo_chemistry.gd")
 const Elements := preload("res://evo/core/evo_elements.gd")
 const Mat := preload("res://evo/core/evo_material.gd")
 const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Earths := preload("res://evo/core/evo_earths.gd")
 const TEN := "Earth: the ten cycles"              # EvoStuff.earth, else a preset of EvoElements
 const FULL_NAMES := {"H": "hydrogen", "C": "carbon", "N": "nitrogen", "O": "oxygen", "Si": "silicon",
 		"Fe": "iron", "Ca": "calcium", "S": "sulfur", "P": "phosphorus"}
 const STATES := [Color(0.85, 0.68, 0.45), Color(0.45, 0.72, 1.0), Color(0.8, 0.9, 0.9)]   # solid, liquid, gas
+const Loops := preload("res://evo/ui/evo_loops_panel.gd")      # (its list of the cycles)
+enum { ELEMENTS, COMPOUNDS, REACTIONS, CYCLES }
+## Per reaction of EvoStuff.DOES: when it happens on the 3D planet (as EvoStuffGpu does it)
+const WHEN := ["In the leaves of plants, by light. Less when there is little carbon gas, or bad air.",
+		"In living plants, for energy. Also in dead plants and in wet soil: they rot.",
+		"In plants that grow, when the ground has no nitrogen ready. It costs them energy.",
+		"In what died, faster when it is wet. The nitrogen goes back to the air.",
+		"In plants that make shells, from dark rock their roots reach.",
+		"",
+		"At the surface, when dark rock is wet: rain and rivers wear it. Slow.",
+		"In the heat under the ground: limestone near the surface, and sea floor that goes down.",
+		"In the heat under the ground, when sea floor with sulfide goes down.",
+		"In the air, little by little. The acid comes down with the rain.",
+		"In wet mud with dead plants, where there is no oxygen.",
+		"At the surface, in the open air."]
+## Other counts of EvoStuffGpu that the cycles use: moves, no reaction
+const MOVES := {-1: "it dries up, or leaves breathe it out", 12: "it falls as rain", 13: "roots take it from the ground", 14: "it falls with dead plants",
+		15: "running water carries it, still water lets it sink", 16: "a block of sea floor comes up at a volcano"}
 const MANY := 10                               # reactions listed at most
 
+signal used(c: Dictionary)                      # editing: for the terrain
+signal closed
+
+var editing := false
+var earth := {}                                # editing: the one shown (as EvoEarths)
 var chem: RefCounted = null                    # EvoChemistry
 var stuff: RefCounted = null                   # EvoStuff, for TEN only
 var element := -1                              # only the compounds with this one, -1: all
 var compound := -1                             # the one picked
 
 var _picked := -1                              # the element picked
-var _views: Array[Button] = []                 # elements, compounds
+var _views: Array[Button] = []                 # one per list
+var _view := ELEMENTS                          # the list shown
+var _turns := Tree.new()                       # reactions
+var _cycles := Tree.new()
 var _box := VBoxContainer.new()                # the compounds and what is above them
 var _only := OptionButton.new()
 
@@ -35,7 +64,19 @@ var _sort := 0                                 # column of the compounds
 var _down := false
 var _facts: Array[Dictionary] = []             # per compound: EvoMaterial.of
 var _task := -1
+var _want := 0                                 # editing: changes so far
+var _file := ""                                # editing: the one it was loaded from
+var _value_row := HBoxContainer.new()
+var _values := {}                              # editing: property -> SpinBox, of the element picked
+var _temp := SpinBox.new()
+var _temp_said := Label.new()
+var _name := LineEdit.new()
+var _said := Label.new()
+var _delete := Button.new()
+var _ask := ConfirmationDialog.new()
+var _then := Callable()
 var _found := []
+var _filling := false                          # (lists being filled: what gets picked wasn't clicked)
 
 
 func _ready() -> void:
@@ -44,37 +85,78 @@ func _ready() -> void:
 	add_child(v)
 	var row := HBoxContainer.new()
 	v.add_child(row)
-	_pick.add_item(TEN)
-	for n in Elements.BUILT_IN.keys() + Array(Elements.names()):
-		_pick.add_item(n)
+	var parts: Array[Control] = [v, v, v, v]     # where each list goes
+	if editing:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.06, 0.07, 0.09)      # (as the designer)
+		sb.set_content_margin_all(12)
+		add_theme_stylebox_override("panel", sb)
+		var h := Label.new()
+		h.text = "Chemistry"
+		h.add_theme_font_size_override("font_size", 18)
+		h.add_theme_color_override("font_color", EvoTheme.ACCENT)
+		row.add_child(h)
+		var sides := HBoxContainer.new()
+		sides.size_flags_vertical = SIZE_EXPAND_FILL
+		sides.add_theme_constant_override("separation", 10)
+		v.add_child(sides)
+		for k in 3:
+			var c_ := EvoTheme.card()
+			c_.size_flags_horizontal = SIZE_EXPAND_FILL
+			c_.size_flags_stretch_ratio = [1.0, 1.0, 1.2][k]
+			sides.add_child(c_)
+			var b_ := VBoxContainer.new()
+			c_.add_child(b_)
+			parts[k] = b_
+		parts[3] = parts[2]
+		_fill()
+	else:
+		_pick.add_item(TEN)
+		for n in Elements.BUILT_IN.keys() + Array(Elements.names()):
+			_pick.add_item(n)
 	_pick.tooltip_text = "A set of elements. The first one is what the 3D planet and the Cycles tab use"
 	_pick.size_flags_horizontal = SIZE_EXPAND_FILL
 	_pick.clip_text = true
-	_pick.item_selected.connect(func(_k): load_preset())
+	if editing:
+		_pick.tooltip_text = "Loads Earth, or one you saved"
+		_pick.allow_reselect = true
+	_pick.item_selected.connect(func(_k):
+		if editing:
+			_open()
+		else:
+			load_preset())
 	row.add_child(_pick)
 	var group := ButtonGroup.new()
-	for k in 2:
+	for k in 4:
 		var b := Button.new()
-		b.text = ["Elements", "Compounds"][k]
+		b.text = ["Elements", "Compounds", "Reactions", "Cycles"][k]
 		b.toggle_mode = true
 		b.button_group = group
 		b.button_pressed = k == 0
 		b.focus_mode = FOCUS_NONE
-		b.pressed.connect(show_list.bind(k == 1))
+		b.pressed.connect(show_view.bind(k))
 		_views.append(b)
+		b.visible = not editing
 		row.add_child(b)
+	if editing:
+		_file_rows(row)
+		_head(parts[0], "Elements")
+		_head(parts[1], "Compounds")
 
 	_set_up(_elements, [["Element", 116, "Its symbol and name"], ["Weight", 60, "Of one atom (hydrogen: 1)"],
 			["Bonds", 56, "How many it makes"], ["Pull", 50, "How strongly it pulls on electrons"],
-			["Strength", 70, "Of a bond with itself, kJ/mol"], ["Share", 60, "Part of all atoms"]])
+			["Strength", 70, "Of a bond with itself, kJ/mol"]] + ([] if editing else [["Share", 60, "Part of all atoms"]]))
 	_elements.item_selected.connect(func():
 		_picked = _elements.get_selected().get_metadata(0)
-		_tell())
-	v.add_child(_elements)
+		_show_values()
+		_clicked(ELEMENTS))
+	parts[0].add_child(_elements)
+	if editing:
+		_edit_rows(parts[0])
 
-	_box.visible = false
+	_box.visible = editing
 	_box.size_flags_vertical = SIZE_EXPAND_FILL
-	v.add_child(_box)
+	parts[1].add_child(_box)
 	row = HBoxContainer.new()
 	_box.add_child(row)
 	_only.tooltip_text = "Lists only the compounds with this element"
@@ -103,15 +185,24 @@ func _ready() -> void:
 			["Hard", 52, "0-10: talc 1, quartz 7, diamond 10"], ["Weight", 60, "Of one unit"]])
 	_compounds.item_selected.connect(func():
 		compound = _compounds.get_selected().get_metadata(0)
-		_tell())
+		_clicked(COMPOUNDS))
 	_compounds.column_title_clicked.connect(func(k: int, _b: int):
 		_down = not _down if _sort == k else k > 1        # (numbers: the biggest first)
 		_sort = k
 		_show_compounds())
 	_box.add_child(_compounds)
+	_set_up(_turns, [["Reaction", 175, "What it is"], ["Equation", 225, "What goes in = what comes out"], ["Energy", 60, "> 0: it gives energy, < 0: it needs some. 1 = what one unit of dead plants gives"]])
+	_set_up(_cycles, [["Cycle", 200, "Open one to see its steps"], ["From", 110, ""], ["To", 110, ""]])
+	for k in 2:
+		var t: Tree = [_turns, _cycles][k]
+		t.visible = editing
+		t.item_selected.connect(_clicked.bind(REACTIONS + k))
+		if editing:
+			_head(parts[2 + k], ["Reactions", "Cycles"][k])
+		parts[2 + k].add_child(t)
 
 	var card := EvoTheme.card()
-	v.add_child(card)
+	parts[0].add_child(card)
 	var c := VBoxContainer.new()
 	card.add_child(c)
 	_title.add_theme_font_size_override("font_size", 15)
@@ -119,21 +210,50 @@ func _ready() -> void:
 	c.add_child(_title)
 	var s := ScrollContainer.new()
 	s.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	s.custom_minimum_size.y = 175
+	s.custom_minimum_size.y = 140 if editing else 175
 	c.add_child(s)
+	if editing:
+		_said.modulate = EvoTheme.DIM
+		v.add_child(_said)
 	_about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_about.size_flags_horizontal = SIZE_EXPAND_FILL
 	s.add_child(_about)
 	visibility_changed.connect(func():
 		if is_visible_in_tree() and chem == null and _task < 0:
 			load_preset())
+	if editing:
+		load_preset()
 
 
-## The elements, or the compounds.
-func show_list(compounds: bool) -> void:
-	_elements.visible = not compounds
-	_box.visible = compounds
-	_views[int(compounds)].set_pressed_no_signal(true)
+func _head(v: Control, t: String) -> void:
+	var l := Label.new()
+	l.text = t
+	l.add_theme_font_size_override("font_size", 15)
+	l.add_theme_color_override("font_color", EvoTheme.ACCENT)
+	v.add_child(l)
+
+
+## Something was picked in list k: the card tells about it.
+func _clicked(k: int) -> void:
+	if not _filling:
+		_view = k
+		_tell()
+
+
+## One of the lists: ELEMENTS, COMPOUNDS, REACTIONS or CYCLES.
+func show_view(k: int) -> void:
+	_view = k
+	if editing:                                     # (all of them are there)
+		if chem != null:
+			_tell()
+		return
+	_elements.visible = k == ELEMENTS
+	_value_row.visible = k == ELEMENTS
+	_box.visible = k == COMPOUNDS
+	_turns.visible = k == REACTIONS
+	_cycles.visible = k == CYCLES
+	for i in _views.size():
+		_views[i].set_pressed_no_signal(i == k)
 	if chem != null:
 		_tell()
 
@@ -148,13 +268,14 @@ func _exit_tree() -> void:
 func load_preset() -> void:
 	if _task >= 0:
 		return                                      # (_process looks at what is picked when it is done)
-	var n := _pick.get_item_text(_pick.selected)
+	var n := _pick.get_item_text(_pick.selected) if not editing else str(_want)
+	var e := earth.duplicate(true)
 	_title.text = "Working it out…"
 	_about.text = ""
 	var out := []
 	_found = out
 	_task = WorkerThreadPool.add_task(func():
-		var s: RefCounted = Stuff.earth(250.0) if n == TEN else null
+		var s: RefCounted = Earths.stuff(e) if not e.is_empty() else (Stuff.earth(250.0) if n == TEN else null)
 		var c: RefCounted = s.uni.chem if s != null else Elements.chemistry(n)
 		var facts: Array[Dictionary] = []
 		if c != null:
@@ -168,15 +289,16 @@ func _process(_d: float) -> void:
 		return
 	WorkerThreadPool.wait_for_task_completion(_task)
 	_task = -1
-	if _found[0] != _pick.get_item_text(_pick.selected):
+	if _found[0] != (str(_want) if editing else _pick.get_item_text(_pick.selected)):
 		load_preset()
 		return
 	chem = _found[1]
 	stuff = _found[2]
 	_facts = _found[3]
-	element = -1
-	compound = -1
-	_picked = -1
+	if not editing:                                # (else the same ones stay picked)
+		element = -1
+		compound = -1
+		_picked = -1
 	_elements.clear()
 	_compounds.clear()
 	if chem == null:
@@ -187,7 +309,12 @@ func _process(_d: float) -> void:
 	_only.add_item("All of them")
 	for e in chem.elements:
 		_only.add_item("With %s" % FULL_NAMES.get(e.name, e.name))
+	_only.select(element + 1)
+	_filling = true
 	_show_elements()
+	_filling = false
+	_show_reactions()
+	_show_cycles()
 	_show_compounds()
 
 
@@ -199,9 +326,13 @@ func _show_elements() -> void:
 		var it := _elements.create_item(top)
 		it.set_metadata(0, k)
 		it.set_text(0, ("%s  %s" % [e.name, FULL_NAMES.get(e.name, "")]).strip_edges())
-		_numbers(it, [_short(e.weight), str(e.bonds), "%.2f" % e.pull, "%.0f" % e.strength,
-				"–" if stuff != null else ("%.1f %%" % (e.share * 100.0) if e.share >= 0.001 else "< 0.1 %")])
-	_elements.set_column_title_tooltip_text(5, "Not set for this one: the planet's ground, air and sea say how much there is" if stuff != null else "Part of all atoms")
+		_numbers(it, [_short(e.weight), str(e.bonds), "%.2f" % e.pull, "%.0f" % e.strength] + ([] if editing else [
+				"–" if stuff != null else ("%.1f %%" % (e.share * 100.0) if e.share >= 0.001 else "< 0.1 %")]))
+		if k == _picked:
+			it.select(0)
+	if editing:
+		return
+	_elements.set_column_title_tooltip_text(5, "" if editing else "Not set for this one: the planet's ground, air and sea say how much there is" if stuff != null else "Part of all atoms")
 
 
 func _show_compounds() -> void:
@@ -209,6 +340,7 @@ func _show_compounds() -> void:
 		return
 	_heat_said.text = _degrees(_heat.value)
 	_compounds.clear()
+	_filling = true
 	var top := _compounds.create_item()
 	var list := range(chem.compounds.size()).filter(func(i): return element < 0 or chem.compounds[i].n[element] > 0)
 	var key := func(i: int):
@@ -229,18 +361,26 @@ func _show_compounds() -> void:
 		_numbers(it, [_degrees(c.melts), _degrees(c.boils), "%.1f" % _facts[i].hard, _short(c.weight)], 2)
 		if i == compound:
 			it.select(0)
+	_filling = false
 	_tell()
 
 
 ## Everything about the element or the compound picked.
 func _tell() -> void:
-	if _elements.visible:
-		_tell_element()
-		return
+	match _view:
+		ELEMENTS:
+			_tell_element()
+			return
+		REACTIONS:
+			_tell_reaction()
+			return
+		CYCLES:
+			_tell_cycle()
+			return
 	if compound < 0:
 		_title.text = "%d elements, %d compounds" % [chem.elements.size(), chem.compounds.size()]
 		_about.text = ("Click a compound to read about it.\n\nIts numbers are worked out from its atoms and bonds. They are " +
-				"near the real ones, not equal: here water boils near %s." % _degrees(281.0))
+				"near the real ones, not equal: here water boils near %s." % _degrees(chem.compounds[stuff.slots[Stuff.SEA]].boils if stuff != null else 281.0))
 		return
 	var c: Dictionary = chem.compounds[compound]
 	var f := _facts[compound]
@@ -270,7 +410,9 @@ func _tell() -> void:
 func _tell_element() -> void:
 	if _picked < 0:
 		_title.text = "%d elements, %d compounds" % [chem.elements.size(), chem.compounds.size()]
-		_about.text = "Click an element to read what it makes."
+		_about.text = "Click an element to read what it makes%s." % (", and to change it" if editing else "")
+		if editing and stuff.why != "":
+			_about.text += "\n\nNo life could live with it: %s." % stuff.why
 		return
 	var e: Dictionary = chem.elements[_picked]
 	_title.text = "%s  ·  %s" % [e.name, FULL_NAMES.get(e.name, "")] if FULL_NAMES.has(e.name) else e.name
@@ -295,6 +437,258 @@ func _reactions() -> PackedStringArray:
 		if r.c.has(compound):
 			out.append(chem.equation(r))
 	return out
+
+
+# --- Reactions and cycles ------------------------------------------------------------------
+
+func _show_reactions() -> void:
+	_turns.clear()
+	var top := _turns.create_item()
+	if stuff == null:
+		for k in chem.reactions.size():
+			var r: Dictionary = chem.reactions[k]
+			var it := _turns.create_item(top)
+			it.set_metadata(0, k)
+			it.set_text(0, "Reaction %d" % (k + 1))
+			it.set_text(1, chem.equation(r))
+			it.set_text(2, "%.0f" % r.gives)
+		return
+	for k in stuff.recipes.size():
+		if stuff.recipes[k].is_empty():
+			continue
+		var it := _turns.create_item(top)
+		it.set_metadata(0, k)
+		it.set_text(0, Stuff.DOES[k])
+		it.set_text(1, stuff.equation(k))
+		it.set_tooltip_text(1, stuff.equation(k))
+		it.set_text(2, "%+.1f" % stuff.energies[k])
+		it.set_text_alignment(2, HORIZONTAL_ALIGNMENT_RIGHT)
+		it.set_custom_color(2, Color(0.55, 0.9, 0.55) if stuff.energies[k] > 0.0 else Color(1.0, 0.7, 0.5))
+
+
+func _tell_reaction() -> void:
+	var it := _turns.get_selected()
+	if it == null:
+		_title.text = "%d reactions" % _turns.get_root().get_child_count()
+		_about.text = "Click a reaction to read when it happens. Both sides have the same atoms: nothing is lost."
+		return
+	var k: int = it.get_metadata(0)
+	_title.text = it.get_text(0)
+	_about.text = it.get_text(1)
+	if stuff == null:
+		return
+	var e: float = stuff.energies[k]
+	_about.text += "\n%s\n\nIt %s energy." % [WHEN[k], "gives" if e > 0.0 else "needs"]
+	var of := PackedStringArray()
+	for l in Loops.LOOPS:
+		if l[4].any(func(m): return m[3].any(func(x): return x[0] == k)):
+			of.append(l[0].to_lower())
+	if not of.is_empty():
+		_about.text += "\nIt is a step of these cycles: %s." % ", ".join(of)
+
+
+func _show_cycles() -> void:
+	_cycles.clear()
+	var top := _cycles.create_item()
+	if stuff == null:                              # (the other presets have no planet)
+		return
+	for k in Loops.LOOPS.size():
+		var l: Array = Loops.LOOPS[k]
+		var it := _cycles.create_item(top)
+		it.set_metadata(0, [k, -1])
+		it.set_text(0, l[0])
+		it.set_custom_color(0, l[1])
+		it.set_text(1, "%d steps" % l[4].size())
+		it.collapsed = true
+		for i in l[4].size():
+			var m: Array = l[4][i]
+			var s := _cycles.create_item(it)
+			s.set_metadata(0, [k, i])
+			s.set_text(0, "%d  %s" % [i + 1, m[2]])
+			s.set_text(1, l[3][m[0]][0])
+			s.set_text(2, l[3][m[1]][0])
+			for c in 3:
+				s.set_tooltip_text(c, s.get_text(c))
+
+
+func _tell_cycle() -> void:
+	if stuff == null:
+		_title.text = "No cycles for this one"
+		_about.text = "They are those of the 3D planet: pick “%s” in the list." % TEN
+		return
+	var it := _cycles.get_selected()
+	if it == null:
+		_title.text = "Earth's %d cycles" % Loops.LOOPS.size()
+		_about.text = "Click a cycle to open it and read its steps." + ("" if editing else "\n\nThe Cycles tab shows how fast each one turns.")
+		return
+	var at: Array = it.get_metadata(0)
+	var l: Array = Loops.LOOPS[at[0]]
+	if at[1] < 0:
+		it.set_deferred("collapsed", false)
+		_title.text = "%s cycle" % l[0]
+		var t := "Where it is:"
+		for p in l[3]:
+			t += "\n%s%s" % [p[0], "  (%s)" % stuff.name_of(p[1]) if p[1] >= 0 else ""]
+		_about.text = t
+		return
+	var m: Array = l[4][at[1]]
+	_title.text = "%s: %s" % [l[0], m[2]]
+	_about.text = "From: %s\nTo: %s\n" % [l[3][m[0]][0], l[3][m[1]][0]]
+	for x in m[3]:
+		_about.text += "\n%s" % ("No reaction: %s." % MOVES[x[0]] if MOVES.has(x[0]) else "%s:  %s" % [Stuff.DOES[x[0]], stuff.equation(x[0])])
+
+
+# --- Editing --------------------------------------------------------------------------------
+
+func _edit_rows(v: Control) -> void:
+	var grid := GridContainer.new()
+	grid.columns = 4
+	_value_row.add_child(grid)
+	grid.size_flags_horizontal = SIZE_EXPAND_FILL
+	v.add_child(_value_row)
+	for x in [["Weight", "weight"], ["Bonds", "bonds"], ["Pull", "pull"], ["Strength", "strength"]]:
+		var l := Label.new()
+		l.text = x[0]
+		grid.add_child(l)
+		var s := SpinBox.new()
+		var lim: Array = Earths.LIMITS[x[1]]
+		s.min_value = lim[0]
+		s.max_value = lim[1]
+		s.step = lim[2]
+		s.editable = false
+		s.tooltip_text = "Of the element picked in the list"
+		s.size_flags_horizontal = SIZE_EXPAND_FILL
+		s.value_changed.connect(func(y: float):
+			if _picked >= 0:
+				earth.elements[_picked][x[1]] = roundi(y) if x[1] == "bonds" else y
+				_changed())
+		_values[x[1]] = s
+		grid.add_child(s)
+	var row := HBoxContainer.new()
+	v.add_child(row)
+	var t := Label.new()
+	t.text = "Temperature"
+	row.add_child(t)
+	_temp.min_value = Earths.COLDEST
+	_temp.max_value = Earths.HOTTEST
+	_temp.suffix = "K"
+	_temp.value_changed.connect(func(y: float):
+		earth.temperature = y
+		_changed())
+	row.add_child(_temp)
+	row.add_child(_temp_said)
+	_show_values()
+
+
+func _file_rows(row: Control) -> void:
+	_name.placeholder_text = "Name of this chemistry"
+	_name.size_flags_horizontal = SIZE_EXPAND_FILL
+	_name.custom_minimum_size.x = 160
+	_name.text_submitted.connect(func(_t): save())
+	row.add_child(_name)
+	for x in [[Button.new(), "Save", "Then it is in the list above", save],
+			[_delete, "Delete", "Deletes the saved one", func(): _question("Delete the saved chemistry “%s”? This can't be undone." % _file, func():
+				Earths.remove(_file)
+				_said.text = "Deleted “%s”" % _file
+				_file = ""
+				_fill())],
+			[Button.new(), "Use in this terrain", "The terrain is made of it", func():
+				used.emit(earth.duplicate(true))
+				closed.emit()],
+			[Button.new(), "Close", "The terrain stays as it is", func(): closed.emit()]]:
+		x[0].text = x[1]
+		x[0].tooltip_text = x[2]
+		x[0].pressed.connect(x[3])
+		row.add_child(x[0])
+	add_child(_ask)
+	_ask.confirmed.connect(func(): _then.call())
+	_name.text = _file
+
+
+## The list: Earth, then the saved ones; the one it was loaded from picked.
+func _fill() -> void:
+	if _file == "" and (earth.name == Earths.EARTH or FileAccess.file_exists(Earths.path_of(earth.name))):
+		_file = earth.name
+	_pick.clear()
+	_pick.add_item(Earths.EARTH)
+	for n in Earths.names():
+		_pick.add_item(n)
+	_pick.select(-1)
+	for k in _pick.item_count:
+		if _pick.get_item_text(k) == _file:
+			_pick.select(k)
+	if _pick.selected < 0:
+		_pick.text = earth.name
+	_delete.disabled = _file == "" or _file == Earths.EARTH
+
+
+func _open() -> void:
+	var n := _pick.get_item_text(_pick.selected)
+	var c := Earths.open(n)
+	if c.is_empty():
+		_said.text = "“%s” can't be read" % n
+		_fill()
+		return
+	earth = c
+	_file = n
+	_name.text = n
+	_said.text = "Loaded “%s”" % n
+	_fill()
+	_show_values()
+	_want += 1
+	load_preset()
+
+
+func _changed() -> void:
+	if not earth.name.ends_with(", changed"):
+		earth.name += ", changed"
+	_said.text = "Changed, not saved"
+	_show_values()
+	_want += 1
+	load_preset()
+
+
+func _show_values() -> void:
+	if not editing:
+		return
+	for p in _values:
+		_values[p].editable = _picked >= 0
+		if _picked >= 0:
+			_values[p].set_value_no_signal(earth.elements[_picked][p])
+	_temp.set_value_no_signal(earth.temperature)
+	_temp_said.text = "= %.0f °C" % (earth.temperature - 273.15)
+
+
+## Saves, asking first if another one has this name.
+func save() -> void:
+	var n: String = Earths.clean(_name.text)
+	if n == "" or n.to_lower() == Earths.EARTH.to_lower():
+		_said.text = "Give it a name first" if n == "" else "Earth stays as it is: give yours another name"
+		_name.grab_focus()
+		return
+	var go := func():
+		var c := earth.duplicate(true)
+		c.name = n
+		var e := Earths.save(c)
+		if e != "":
+			_said.text = "Not saved: " + e
+			return
+		earth = c
+		_file = n
+		_name.text = n
+		_name.release_focus()
+		_said.text = "Saved as “%s”" % n
+		_fill()
+	if n != _file and FileAccess.file_exists(Earths.path_of(n)):
+		_question("Another chemistry is already called “%s”. Replace it?" % n, go)
+	else:
+		go.call()
+
+
+func _question(t: String, then: Callable) -> void:
+	_then = then
+	_ask.dialog_text = t
+	_ask.popup_centered()
 
 
 # --- Pieces ---------------------------------------------------------------------------------
@@ -322,11 +716,12 @@ func _set_up(t: Tree, columns: Array) -> void:
 	t.custom_minimum_size.y = 120
 	t.focus_mode = FOCUS_NONE                     # (else the keys that move the camera search in it)
 	t.add_theme_constant_override("v_separation", 1)
+	var narrow := 0.72 if editing else 1.0        # (three side by side; they widen with the window)
 	for k in columns.size():
 		t.set_column_title(k, columns[k][0])
 		t.set_column_title_tooltip_text(k, columns[k][2])
 		t.set_column_title_alignment(k, HORIZONTAL_ALIGNMENT_LEFT if k == 0 else HORIZONTAL_ALIGNMENT_CENTER)
-		t.set_column_custom_minimum_width(k, columns[k][1])
+		t.set_column_custom_minimum_width(k, int(columns[k][1] * (1.0 if k == 0 and t == _elements else narrow)))
 		t.set_column_expand(k, true)
 		t.set_column_expand_ratio(k, columns[k][1])
 		t.set_column_clip_content(k, true)

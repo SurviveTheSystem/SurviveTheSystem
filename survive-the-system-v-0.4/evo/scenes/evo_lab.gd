@@ -13,16 +13,20 @@ extends Node3D
 ## Worlds start with no life (place it yourself). Off: each starts with a food chain
 ## (grass, grazers, hunters).
 @export var start_empty := true
+## Worlds start on a 3D planet (256 x 256 m), each its own hills. Off: on flat ground (200 x 200 m).
+@export var on_planet := true
 
 const Land := preload("res://evo/core/evo_land.gd")
 const LandView := preload("res://evo/view/evo_land_view.gd")
 const LandPanel := preload("res://evo/ui/evo_land_panel.gd")
+const PlanetView := preload("res://evo/view/evo_planet_view.gd")
 const LandEditor := preload("res://evo/scenes/evo_terrain_editor.tscn")
 const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
 const LoopsPanel := preload("res://evo/ui/evo_loops_panel.gd")
 
 var runner := EvoRunner.new()
 var land_view := LandView.new()                # the shown world's terrain (EvoWorld.land), else _ground
+var planet_view := PlanetView.new()            # ...or its 3D planet (EvoLand.planet)
 var land_panel := LandPanel.new()
 var land_editor: Control = null               # the terrain editor, while it is open over the lab
 var matter_panel := MatterPanel.new()          # elements and compounds (to look at)
@@ -99,6 +103,7 @@ const PLAY_LINE := 900000000                   # lineage of the Play entities
 var _ctrl_world: EvoWorld = null
 var _play_btn := Button.new()
 var _ctrl_hint := Label.new()
+var _land: RefCounted = null                   # the terrain shown
 var _ground := MeshInstance3D.new()            # sized to the shown world (_fit_ground)
 var _ground_size := Vector2.ZERO
 var _sun := DirectionalLight3D.new()           # follows the world's light (day / night)
@@ -115,7 +120,7 @@ func _ready() -> void:
 	for k in world_count:
 		_add_world()
 	if Land.chosen != null:                       # (from the terrain editor)
-		runner.worlds[0].land = Land.chosen
+		_use_land(runner.worlds[0], Land.chosen)
 		Land.chosen = null
 	_build_ui()
 	runner.worlds_changed.connect(_on_worlds_changed)
@@ -138,6 +143,11 @@ func _add_world() -> void:
 		runner.add_world("Bright sun %d" % (k + 1), k + 1, {"photo_rate": 2.0}, start)
 	else:
 		runner.add_world("Seed %d" % (k + 1), k + 1, {}, start)
+	if on_planet:
+		var w := runner.worlds[k]
+		w.reshape(Vector2(Land.N, Land.N), w.soil.cell, w.scent.cell, w.grid_movers.cell, w.grid_still.cell)
+		w.land = Land.new()
+		w.land.set_planet(k + 1, 0.3)
 
 
 func _remove_world() -> void:
@@ -240,11 +250,16 @@ func _process(delta: float) -> void:
 	_update_layer_info()
 	if w.size != _ground_size:
 		_fit_ground(w.size)
-	if land_view.land != w.land or land_view.span != w.size:
-		land_view.lay(w.land, w.size)
-		_ground.visible = w.land == null
-		var called: Array = w.land.element_names() if w.land != null else []
-		EvoRegistry.ELEMENT_NAMES = called if not called.is_empty() else EvoRegistry.GREEK
+	var round_: bool = w.land != null and not w.land.planet.is_empty()      # (on a 3D planet)
+	if round_:
+		planet_view.lay(w.land)
+		planet_view.paused = runner.paused
+		planet_view.scale = Vector3(w.size.x / Land.N, 1.0, w.size.y / Land.N)
+	planet_view.visible = round_ and planet_view.land == w.land
+	_ground.visible = w.land == null or (round_ and not planet_view.visible)      # (being made: flat)
+	if _land != w.land or land_view.span != w.size:
+		_land = w.land
+		land_view.lay(null if round_ else w.land, w.size)
 	_sun.light_energy = 0.15 + w.soil.light
 
 
@@ -279,6 +294,9 @@ func _build_world_scene() -> void:
 	add_child(_ground)
 	land_view.visible = false
 	add_child(land_view)
+	planet_view.visible = false
+	add_child(planet_view)
+	planet_view.made.connect(func(): land_panel.fill())
 	var ring := TorusMesh.new()
 	ring.inner_radius = 0.45
 	ring.outer_radius = 0.5
@@ -504,7 +522,9 @@ func _update_brush() -> void:
 	if hit == null:
 		return
 	var r := maxf(_brush_radius(), 0.5)
-	if on_land:                                   # (a ring that follows the ground)
+	var blocks := on_land and planet_view.visible
+	_brush_mat.no_depth_test = blocks             # (flat over the hills: seen through them)
+	if on_land and not blocks:                    # (a ring that follows the ground)
 		land_view.brush(hit, r, Color(1, 0.35, 0.3) if _tool == TOOL_ERASE else Color(0.5, 1, 0.5))
 		return
 	_brush.visible = true
@@ -908,6 +928,8 @@ func _build_ui() -> void:
 	_tabs.set_tab_title(7, "Elements")
 	_tabs.set_tab_title(8, "Cycles")
 	land_panel.edit_asked.connect(_open_land_editor)
+	land_panel.planet_view = planet_view
+	land_panel.reshaped.connect(func(): settings.world = view.world)
 	land_panel.runner = runner
 	land_panel.world = view.world
 	runs.runner = runner
@@ -1255,6 +1277,15 @@ func _open_studio() -> void:
 	studio.visible = true
 
 
+## Terrain l under world w: as it is, or as a 3D planet if the world is on one.
+func _use_land(w: EvoWorld, l: RefCounted) -> void:
+	if w.land != null and not w.land.planet.is_empty():
+		w.land = Land.new()
+		w.land.set_planet(1, 0.3, l)
+	else:
+		w.land = l
+
+
 ## The terrain editor over the lab, on this terrain (null: a new one). The worlds go on.
 func _open_land_editor(l: RefCounted) -> void:
 	if land_editor != null:
@@ -1270,13 +1301,17 @@ func _open_land_editor(l: RefCounted) -> void:
 		land_editor.opened = true
 	else:
 		land_editor.land.size = w.size.x
+	planet_view.process_mode = PROCESS_MODE_DISABLED        # (hidden behind the editor, which may run a planet itself)
+	get_viewport().disable_3d = true
 	var shut := func():
+		planet_view.process_mode = PROCESS_MODE_INHERIT
+		get_viewport().disable_3d = false
 		land_editor = null
 		layer.queue_free()
 		land_panel.fill()
 	land_editor.used.connect(func(made: RefCounted):
 		if runner.worlds.has(w):
-			w.land = made
+			_use_land(w, made)
 		shut.call())
 	land_editor.closed.connect(shut)
 	layer.add_child(land_editor)

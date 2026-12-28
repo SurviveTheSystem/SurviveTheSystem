@@ -1,34 +1,58 @@
 extends Control
 ## The terrain editor (scene evo_terrain_editor.tscn, run it with F6, or opened over the main scene
 ## from its Terrain tab: `embedded`): raise, lower, smooth or
-## flatten the ground, put materials on it, save it, load it here or in the main scene.
-## Left drag: the brush. Right drag: turn. Wheel: zoom. WASD: move. Shift: raise <-> lower.
+## flatten the ground, add or remove an element, save it, load it here or in the main scene.
+## Run: the terrain becomes a 3D planet with simple plants and is followed (EvoTrackPanel); Stop: back to
+## the terrain, as it was.
+## Left drag: the brush. Right drag: turn. Wheel: zoom. WASD: move. Shift: raise <-> lower, add <-> remove.
 
 const Land := preload("res://evo/core/evo_land.gd")
-const Elements := preload("res://evo/core/evo_elements.gd")
+const Earths := preload("res://evo/core/evo_earths.gd")
+const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
+const Stuff := preload("res://evo/core/evo_stuff.gd")
+const PlanetView := preload("res://evo/view/evo_planet_view.gd")
+const Blocks := preload("res://evo/core/evo_blocks.gd")
+const Loops := preload("res://evo/ui/evo_loops_panel.gd")
+const TrackPanel := preload("res://evo/ui/evo_track_panel.gd")
 const LandView := preload("res://evo/view/evo_land_view.gd")
-enum { RAISE, LOWER, SMOOTH, FLATTEN, PAINT }
+enum { RAISE, LOWER, SMOOTH, FLATTEN, ELEMENT }
 const TOOLS := [
 	["Raise", "Hold to raise the ground (Shift: lower)"],
 	["Lower", "Hold to dig (Shift: raise)"],
 	["Smooth", "Softens bumps and cliffs"],
 	["Flatten", "Brings the ground to the height where the stroke started"],
 ]
-const TIPS := ["Everything the planet has, ground and mixed", "The same as soil, with more of it",
-		"Grains of the solid that resists most", "The planet's solids",
-		"The planet's main liquid. A river or a pond, on the ground as it is: dig its bed first",
-		"The planet's main liquid, frozen"]
 const UNDOS := 40
+const SOWN := 0.03                             # Run: part of the ground sown
+const THIN := 2.0                              # m of layer: under that, taking an element reaches the rock below
+const LEAST := 1.0                             # m of layer that always stays
+const LOOSE := 100.0                           # dry units per block: looser ground packs together
+const DEEPEST := 30.0                          # m of layer at most
+const GASES := {13: "carbon gas: plants eat it, it keeps the planet warm", 12: "what one breathes", 14: "bodies are built from it",
+		1: "water vapour: it becomes rain", 9: "acid gas: it dims the light, and comes down with the rain", 15: "volcano gas: it burns to acid"}
+const Moment := preload("res://evo/core/evo_moment.gd")
+const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
+const NEAR := 0.5
+const FAR := 2.0
+const SUN_TIP := "1: as Earth. Nearer: hotter, farther: colder"
+const MOST_AIR := 500.0                        # M units
+## The compound each element is first added as (EvoStuff's slots): H, C, N, O, Si, Fe, Ca, S, P
+const FIRST := [1, 0, 2, 6, 4, 5, 3, 7, 8]
+## What each compound of the ground is (EvoStuff's slots)
+const NAMES := ["dead plants, coal", "water", "remains of life", "limestone", "sand, quartz", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "", "no element in it"]
 
 signal used(l: RefCounted)                      # embedded: saved, to be put under the world
 signal closed
 
 var embedded := false                          # over the main scene, which gave it `land` (set both before it is added)
-var opened := false                            # `land` is one that was there: its materials are kept
+var opened := false                            # `land` is one that was there: what it holds is kept
 
+var _stuff: RefCounted = Stuff.earth(250.0)    # (the names of the compounds)
 var land: RefCounted = Land.new()
 var tool := RAISE
-var kind := Land.ROCK
+var element := 0                               # of EvoStuff.EARTH, for the ELEMENT tool
+var compound := 1                              # what is added to have it: a slot of EvoStuff
+var removing := false
 
 var _shown := LandView.new()
 var _view := SubViewport.new()
@@ -38,11 +62,9 @@ var _yaw := 0.6
 var _pitch := 0.85
 var _far := 230.0
 var _aim := Vector3(100, 0, 100)
-var _buttons: Array[Button] = []               # the tools, then the materials
+var _buttons: Array[Button] = []               # the tools, then the elements
 var _radius := HSlider.new()
 var _strength := HSlider.new()
-var _sea := CheckBox.new()
-var _sea_level := HSlider.new()
 var _size := SpinBox.new()
 var _name := LineEdit.new()
 var _list := OptionButton.new()
@@ -55,17 +77,58 @@ var _then := Callable()                        # what the question's OK does
 var _undo: Array[Dictionary] = []
 var _redo: Array[Dictionary] = []
 var _stroke := false
-var _before := PackedFloat32Array()            # heights when the stroke started (the mouse aims at them)
+var _before := PackedFloat32Array()            # heights when the stroke started
+var _pond_before := PackedFloat32Array()       # and the water on them
+var _top := PackedFloat32Array()               # the ground or the water on it, as before the stroke: the mouse aims at it
 var _level := 0.0                              # Flatten: the height wanted
 var _last := Vector3.INF                       # the brush's last place in this stroke
 var _file := ""                                # the save this terrain is
 var _dirty := false
-var _made := VBoxContainer.new()               # right: the chemistry and what each material is made of
-var _preset := OptionButton.new()
-var _chem_on := CheckBox.new()
-var _chem_said := Label.new()
-var _task := -1                                # a chemistry being made
-var _found := []                               # [it] once found
+var _as := OptionButton.new()                  # in which compound it is added
+var _way: Array[Button] = []                   # add, remove
+var _look := OptionButton.new()                # colours: true, or of an element
+var _look_said := Label.new()
+var _scale := TextureRect.new()
+var _holds := Label.new()                      # right: what the ground under the mouse is made of
+var _totals := GridContainer.new()             # atoms in the whole planet
+var _counted := 0                              # hash of the terrain they were counted for
+var _count_task := -1
+var _count_wait := 0.0
+var _count_late := false
+var _count_out := {}
+var total := PackedInt64Array()                # the same, as numbers
+var _mass := PackedFloat32Array()              # a stroke with an element: units in the whole layer, per point and compound
+var _floor := 0.0                              # m: where the planet's rock ends, below
+var _known := PackedByteArray()                # points whose _mass is filled in
+var _gases := {}                               # slot -> SpinBox
+var _warm := Label.new()
+var _all_out := Button.new()
+var _follow_pick := CheckBox.new()
+var _sun := HSlider.new()
+var _sun_run := HSlider.new()                 # the same for the running planet only
+var _held := -1                                # that point
+var _look_wait := 0.0
+var _sides: Array[Control] = []                # the two panels of the editor
+var _planet: Node3D = null                     # EvoPlanetView, while it runs
+var _track: PanelContainer = null
+var _shown_was := -1                           # the colours before
+var _bar: Control = null
+var _run := Button.new()
+var _pause := Button.new()
+var _speed := OptionButton.new()
+var _plants_on := CheckBox.new()
+var _clouds_on := CheckBox.new()
+var _edit_on := CheckBox.new()
+var _still := VBoxContainer.new()              # left: what is only for the terrain, not for a running planet
+var _moment := LineEdit.new()
+var _moments := OptionButton.new()
+var _keep_row := HBoxContainer.new()
+var _saving := -1                              # a moment being written (a task)
+var _saved_out := {}
+var _kept := 0                                 # _planet.edited when the last moment was saved
+var _turn := 0                                 # big brushes: which quarter of the points
+var _chem_btn := Button.new()
+var _chem_window: PanelContainer = null        # the chemistry, open: to view, edit, load
 
 
 func _ready() -> void:
@@ -92,27 +155,29 @@ func _ready() -> void:
 	_cam.far = 8000.0
 	_view.add_child(_cam)
 	_view.add_child(_shown)
-	add_child(_panel())
-	add_child(_matter_panel())
+	_sides.append(_panel())
+	add_child(_sides[0])
+	if not land.chem.has("elements"):             # (new, or from before Earth's nine elements)
+		land.use_earth(Earths.earth())
+	_sides.append(_matter_panel())
+	add_child(_sides[1])
+	add_child(_run_bar())
 	add_child(_ask)
 	_ask.confirmed.connect(func(): _then.call())
 	_shown.lines(1.0)
 	_pick(RAISE)
+	_scale.hide()
+	_look_said.hide()
 	if opened:
 		_name.text = land.name
 		_file = land.name if FileAccess.file_exists(Land.path_of(land.name)) else ""
 	_fill_list()
+	_fill_moments()
 	_show_all()
 	if opened:
 		_say("Opened “%s”" % land.name)
 	else:
 		_say("New terrain, not saved yet")
-		_ask_chemistry()
-
-
-func _exit_tree() -> void:
-	if _task >= 0:
-		WorkerThreadPool.wait_for_task_completion(_task)
 
 
 # --- Layout ---------------------------------------------------------------------------------
@@ -128,55 +193,61 @@ func _panel() -> Control:
 	p.size_flags_vertical = SIZE_SHRINK_BEGIN
 	side.add_child(p)
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 6)
+	v.add_theme_constant_override("separation", 3)
 	p.add_child(v)
 	_title(v, "Height")
-	var g := _grid(v)
+	var g := _grid(v, 4)
 	for k in TOOLS.size():
 		_tool_button(g, TOOLS[k][0], TOOLS[k][1])
-	_title(v, "Materials")
-	g = _grid(v)
-	for k in Land.KINDS.size():
-		var b := _tool_button(g, "■ " + Land.KINDS[k][0], TIPS[k])
-		var c: Color = Land.KINDS[k][1].lightened(0.4)
-		for s in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
-			b.add_theme_color_override(s, c)
+	_title(v, "Elements")
+	var row := HBoxContainer.new()
+	v.add_child(row)
+	for k in 2:
+		var b := Button.new()
+		b.text = ["Add", "Remove"][k]
+		b.tooltip_text = ["The element comes on top: the ground rises (Shift: remove)", "Every compound with this element goes: the ground sinks (Shift: add)"][k]
+		b.toggle_mode = true
+		b.focus_mode = FOCUS_NONE
+		b.pressed.connect(func():
+			removing = k == 1
+			_pick(ELEMENT + element))
+		_way.append(b)
+		row.add_child(b)
+	_button(row, _all_out, "Remove all", "Takes the picked element out of the whole planet: ground, rock, water and air (Undo brings it back)", take_all)
+	row = HBoxContainer.new()
+	v.add_child(row)
+	_as.tooltip_text = "Elements are never alone in the ground: it is added as this compound"
+	_as.size_flags_horizontal = SIZE_EXPAND_FILL
+	_as.clip_text = true
+	_as.focus_mode = FOCUS_NONE
+	_as.item_selected.connect(func(k): compound = _as.get_item_id(k))
+	row.add_child(_as)
+	g = _grid(v, 5)
+	for e in Stuff.EARTH:
+		var full: String = MatterPanel.FULL_NAMES[e[0]]
+		_tool_button(g, e[0], full.capitalize())
 	_title(v, "Brush")
 	_slider(v, _radius, "Radius (m)", 1, 60, 0.5, 12, "Ctrl + wheel changes it too")
-	_slider(v, _strength, "Strength (m/s)", 0.5, 30, 0.5, 6, "How fast the ground moves under the brush")
+	_slider(v, _strength, "Strength", 0.5, 30, 0.5, 6, "How fast the ground moves (m/s), or an element comes and goes (x 10 units/s)")
+	var all := v
+	v = _still
+	all.add_child(v)
 	_title(v, "Terrain")
-	var row := _row(v, "Side (m)", "The world's side. Changing it stretches the terrain; heights stay")
+	row = _row(v, "Side (m)", "The world's side. Changing it stretches the terrain; heights stay")
 	_size.min_value = 50
 	_size.max_value = 1000
-	_size.step = 10
+	_size.step = 1
 	_size.value = land.size
 	_size.value_changed.connect(func(x: float):
 		_keep()
 		land.size = x
 		_show_all())
 	row.add_child(_size)
-	_sea.text = "Sea, level (m)"
-	_sea.tooltip_text = "Everything lower is under water"
-	_sea.button_pressed = land.has_sea
-	_sea.toggled.connect(func(on: bool):
-		_keep()
-		land.has_sea = on
-		_shown.sea_moved())
-	row = _slider(v, _sea_level, "", -20, 40, 0.5, land.sea, "")
-	row.get_child(0).queue_free()
-	_sea.custom_minimum_size.x = 120
-	row.add_child(_sea)
-	row.move_child(_sea, 0)
-	_sea_level.drag_started.connect(_keep)
-	_sea_level.value_changed.connect(func(x: float):
-		land.sea = x
-		_dirty = true
-		_shown.sea_moved())
 	row = HBoxContainer.new()
 	v.add_child(row)
 	_button(row, _undo_btn, "Undo", "Ctrl+Z", _back)
 	_button(row, _redo_btn, "Redo", "Ctrl+Y", _forward)
-	_button(row, Button.new(), "New", "A flat terrain (Undo brings this one back)", _new)
+	_button(row, Button.new(), "New world", "An empty world: flat obsidian, with no element, no water and no air (Undo brings this one back)", _new)
 	var lines := CheckBox.new()
 	lines.text = "Height lines"
 	lines.tooltip_text = "One line per metre of height (hidden where they would touch)"
@@ -205,6 +276,21 @@ func _panel() -> Control:
 		_button(row, Button.new(), "Close", "Back to the world, which stays as it is", _leave)
 	else:
 		_button(v, Button.new(), "Save and open in the main scene", "", _go)
+	v = all
+	_title(v, "Moments of a running planet")
+	v.add_child(_keep_row)
+	_moment.size_flags_horizontal = SIZE_EXPAND_FILL
+	_moment.placeholder_text = "Name of this moment"
+	_moment.text_submitted.connect(func(_t): _save_moment())
+	_keep_row.add_child(_moment)
+	_button(_keep_row, Button.new(), "Save", "Keeps the whole planet as it is now: ground, water, air and plants", _save_moment)
+	row = HBoxContainer.new()
+	v.add_child(row)
+	_moments.size_flags_horizontal = SIZE_EXPAND_FILL
+	_moments.clip_text = true
+	row.add_child(_moments)
+	_button(row, Button.new(), "Continue", "Goes on from the saved moment, paused. The terrain in the editor stays as it is", func(): _leave_run(_continue))
+	_button(row, Button.new(), "Delete", "Deletes the saved moment", _delete_moment)
 	v.add_child(HSeparator.new())
 	for l in [_here, _status]:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -230,121 +316,199 @@ func _matter_panel() -> Control:
 	side.add_child(p)
 	var v := VBoxContainer.new()
 	p.add_child(v)
-	_title(v, "Made of")
+	_button(v, _chem_btn, "Chemistry", "Its elements and compounds. Change them, save them, or use saved ones", _open_chemistry)
+	_title(v, "In the whole planet")
+	_totals.columns = 6
+	_totals.tooltip_text = "Atoms of each element the planet of this terrain has when you press Run: ground, water and air"
+	_totals.mouse_filter = MOUSE_FILTER_PASS
+	_totals.add_theme_constant_override("h_separation", 6)
+	for e in Stuff.EARTH:
+		var l := Label.new()
+		l.text = e[0]
+		l.modulate = EvoTheme.DIM
+		_totals.add_child(l)
+		l = Label.new()
+		l.text = "…"
+		l.custom_minimum_size.x = 68
+		_totals.add_child(l)
+	v.add_child(_totals)
+	_title(v, "Air (millions of units)")
+	var grid := GridContainer.new()
+	grid.columns = 4
+	v.add_child(grid)
+	for s in GASES:
+		var l := Label.new()
+		l.text = _formula(s)
+		l.tooltip_text = GASES[s].capitalize()
+		l.mouse_filter = MOUSE_FILTER_PASS
+		grid.add_child(l)
+		var b := SpinBox.new()
+		b.max_value = MOST_AIR
+		b.step = 0.01
+		b.custom_arrow_step = 0.5
+		b.tooltip_text = "In the air of the whole planet: " + GASES[s]
+		b.size_flags_horizontal = SIZE_EXPAND_FILL
+		b.value_changed.connect(_set_gas.bind(s))
+		_gases[s] = b
+		grid.add_child(b)
 	var row := HBoxContainer.new()
 	v.add_child(row)
-	_chem_on.text = "Chemistry"
-	_chem_on.button_pressed = true
-	_chem_on.tooltip_text = "Off: every material holds equal parts of α, β, γ and δ"
-	_chem_on.toggled.connect(func(on: bool):
-		_keep()
-		if on:
-			_ask_chemistry()
-		else:
-			land.no_chemistry()
+	_warm.size_flags_horizontal = SIZE_EXPAND_FILL
+	_warm.tooltip_text = "How warm the planet starts: twice as much carbon gas, %.0f degrees more" % Stuff.WARMTH
+	_warm.mouse_filter = MOUSE_FILTER_PASS
+	row.add_child(_warm)
+	_button(row, Button.new(), "As usual", "Earth's air again", func():
+		if not land.air.is_empty():
+			_keep()
+			land.air = PackedInt32Array()
 			_show_matter())
-	row.add_child(_chem_on)
-	Elements.picker(_preset, func():
-		_keep()
-		_ask_chemistry())
-	row.add_child(_preset)
-	_chem_said.modulate = EvoTheme.DIM
-	v.add_child(_chem_said)
-	v.add_child(_made)
+	_slider(v, _sun, "Distance from sun", NEAR, FAR, 0.01, 1.0, SUN_TIP)
+	_sun.drag_started.connect(_keep)
+	_sun.value_changed.connect(func(x: float):
+		land.sun = x
+		_dirty = true
+		_show_warm())
+	_title(v, "Colours")
+	_look.add_item("As it is")
+	for e in Stuff.EARTH:
+		_look.add_item("How much " + MatterPanel.FULL_NAMES[e[0]])
+	_look.tooltip_text = "The layer of an element: dark = little, yellow = most"
+	_look.focus_mode = FOCUS_NONE
+	_look.item_selected.connect(func(k): look(k - 1))
+	v.add_child(_look)
+	_follow_pick.text = "Show the element I pick"
+	_follow_pick.tooltip_text = "On: picking an element changes the view to it. Off: the view stays as it is"
+	_follow_pick.focus_mode = FOCUS_NONE
+	_follow_pick.toggled.connect(func(on: bool):
+		if on and tool == ELEMENT:
+			look(element))
+	v.add_child(_follow_pick)
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array([0.0, 0.25, 0.5, 0.75, 1.0])
+	grad.colors = PackedColorArray(EvoOverlay.RAMP)
+	var gt := GradientTexture2D.new()
+	gt.gradient = grad
+	gt.height = 8
+	_scale.texture = gt
+	_scale.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_scale.stretch_mode = TextureRect.STRETCH_SCALE
+	_scale.custom_minimum_size = Vector2(300, 12)
+	v.add_child(_scale)
+	v.add_child(_look_said)
+	_title(v, "Under the mouse")
+	_holds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_holds.custom_minimum_size = Vector2(300, 150)
+	_holds.tooltip_text = "Units of each compound in a block of the upper 4 m; a block holds 200"
+	_holds.mouse_filter = MOUSE_FILTER_PASS
+	v.add_child(_holds)
 	return side
 
 
-## Makes the chemistry of the preset picked (in the background).
-func _ask_chemistry() -> void:
-	if _task >= 0:
-		return                                    # (looked at again once this one is found)
-	_chem_on.set_pressed_no_signal(true)
-	_chem_said.text = "Making the chemistry…"
-	var from := Elements.current
-	Elements.show_in(_preset, from)
-	var box := []
-	_found = [from, box]
-	_task = WorkerThreadPool.add_task(func(): box.append(Elements.chemistry(from)))
-
-
-func _take_chemistry() -> void:
-	WorkerThreadPool.wait_for_task_completion(_task)
-	_task = -1
-	if not _chem_on.button_pressed:
+## The chemistry's window, over the editor.
+func _open_chemistry() -> void:
+	if _chem_window != null:
+		return
+	var p := MatterPanel.new()
+	p.editing = true
+	p.earth = land.chem.duplicate(true)
+	_chem_window = p
+	p.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	add_child(p)
+	p.used.connect(func(c: Dictionary):
+		_keep()
+		land.use_earth(c)
+		_dirty = true
 		_show_matter()
-		return
-	if Elements.current != _found[0]:
-		_ask_chemistry()
-		return
-	var c: RefCounted = _found[1][0]
-	if c == null or not c.livable():
-		_show_matter()
-		_chem_said.text = "%s isn't fit for life: kept as it was" % _found[0]
-		return
-	land.use_chemistry(c)
-	_dirty = true
-	_show_matter()
+		_say("Made of “%s”" % land.chem_name()))
+	p.closed.connect(func():
+		_chem_window = null
+		p.queue_free())
 
 
 ## The right panel, from the terrain.
 func _show_matter() -> void:
-	for x in _made.get_children():
-		_made.remove_child(x)
-		x.queue_free()
-	var on: bool = not land.chem.is_empty()
-	var called: Array = land.element_names() if on else EvoRegistry.GREEK
-	_chem_said.text = "%s, at %d K" % [land.chem_name(), land.chem.temperature] if on else "Equal parts of each element"
-	if on:
-		_title(_made, "Elements life uses")
-		for e in Land.USED:
-			_line("■ %s    %.0f %% of the planet" % [called[e], land.chem.used[e][1] * 100.0], EvoRegistry.ELEMENT_COLORS[e])
-		_line("Not used: " + ", ".join(land.chem.unused.map(func(x): return "%s %.0f %%" % [x[0], x[1] * 100.0])), EvoTheme.DIM)
-	_title(_made, "Materials")
-	for k in Land.KINDS.size():
-		var row := HBoxContainer.new()
-		_made.add_child(row)
-		var l := Label.new()
-		l.text = Land.KINDS[k][0] + (": " + land.chem.made_of[k] if on else "")
-		l.tooltip_text = l.text
-		l.mouse_filter = MOUSE_FILTER_PASS
-		l.clip_text = true
-		l.size_flags_horizontal = SIZE_EXPAND_FILL
-		row.add_child(l)
-		var s := SpinBox.new()
-		s.max_value = 10.0
-		s.step = 0.05
-		s.prefix = "x"
-		s.value = land.amounts[k]
-		s.tooltip_text = "How much of it roots can take, x ordinary soil (0: locked up in it)"
-		s.value_changed.connect(func(x: float):
-			_keep()
-			land.amounts[k] = x)
-		row.add_child(s)
-		var bar := Mix.new()
-		bar.parts = land.mixes.slice(k * Land.USED, (k + 1) * Land.USED)
-		bar.custom_minimum_size = Vector2(290, 12)
-		bar.tooltip_text = "\n".join(range(Land.USED).map(func(e): return "%s %.0f %%" % [called[e], bar.parts[e] * 100.0]))
-		_made.add_child(bar)
+	_chem_btn.text = "Chemistry: %s" % land.chem_name()
+	_sun.set_value_no_signal(land.sun)
+	(_sun.get_parent().get_child(-1) as Label).text = str(land.sun)
+	var air: PackedInt32Array = land.air_units()
+	for s in _gases:
+		_gases[s].set_value_no_signal(air[s] / 1e6)
+	_show_warm()
+	_held = -1
 
 
-func _line(t: String, c: Color) -> void:
-	var l := Label.new()
-	l.text = t
-	l.modulate = c
-	_made.add_child(l)
+## Takes the picked element out of the whole planet.
+func take_all() -> void:
+	if tool != ELEMENT or _stroke:
+		return
+	_keep()
+	var full: String = MatterPanel.FULL_NAMES[Stuff.EARTH[element][0]]
+	land.take_out(element)
+	land.refresh()
+	_show_all()
+	_count_late = _count_task >= 0
+	for e in Stuff.EARTH.size():                   # (counted again in a moment)
+		_totals.get_child(e * 2 + 1).text = "…"
+	_say("All the %s is gone" % full)
 
 
-## The parts of the elements life uses in a material; grey: the unused ones.
-class Mix extends Control:
-	var parts := PackedFloat32Array()
+func _set_gas(v: float, s: int) -> void:
+	var air: PackedInt32Array = land.air_units()
+	var u := roundi(v * 1e6)
+	if u == air[s]:
+		return
+	_keep()
+	air[s] = u
+	land.air = air
+	_show_warm()
 
-	func _draw() -> void:
-		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.15))
-		var x := 0.0
-		for e in parts.size():
-			var w := parts[e] * size.x
-			draw_rect(Rect2(x, 0, maxf(w - 1.0, 0.0), size.y), EvoRegistry.ELEMENT_COLORS[e])
-			x += w
+
+func _show_warm() -> void:
+	var s: RefCounted = Earths.stuff(land.chem)
+	s.far = land.sun
+	var k: float = s.warm(land.air_units()[Stuff.CARBON])
+	_warm.text = "Starts at %s%s" % [Earths.degrees(k), "" if not s.life else (": the sea is ice" if k < s.melts else (": the sea boils" if k > s.boils else ""))]
+
+
+## Colours of the view: true, or how much of an element.
+func look(e: int) -> void:
+	_look.select(e + 1)
+	var most: float = _shown.show_element(e)
+	_scale.visible = e >= 0
+	_look_said.visible = e >= 0
+	_look_said.text = "0 to %.0f atoms per block" % most
+
+
+## What point k of the ground holds: its compounds, then its elements by weight.
+func made_of(k: int) -> String:
+	var u: PackedInt32Array = land.at(k)
+	var out := PackedStringArray()
+	var weights := {}
+	var all := 0.0
+	for s in Land.SLOTS:
+		if u[s] == 0:
+			continue
+		out.append("%s  %d  %s" % [_formula(s), u[s], NAMES[s]])
+		var has: Array = Stuff.EARTH_HAS[s]
+		for e in has.size():
+			if has[e] > 0:
+				var w: float = u[s] * has[e] * land.chem.elements[e].weight
+				weights[Stuff.EARTH[e][0]] = weights.get(Stuff.EARTH[e][0], 0.0) + w
+				all += w
+	var names: Array = weights.keys()
+	names.sort_custom(func(a, b): return weights[a] > weights[b])
+	var top := "%.1f m of this, then %s\n" % [land.layer_at(k), "rock" if Stuff.grounds(land.without)[Blocks.ROCK][Stuff.GLASS] == 0 else "obsidian"]
+	if not land.pond.is_empty() and land.pond[k] > 0.005:
+		top = "Water, %.1f m deep, on\n" % land.pond[k] + top
+	if names.is_empty() and u[Stuff.GLASS] > 0:
+		return ("Water, %.1f m deep, on\n" % land.pond[k] if top.begins_with("Water") else "") + "Obsidian, the planet's floor\nNo element in it"
+	return top + "\n".join(out) + "\nBy weight: " + "  ".join(names.map(func(n):
+		var part: float = weights[n] / all * 100.0
+		return "%s %s" % [n, "%.0f %%" % part if part >= 1.0 else "< 1 %"]))
+
+
+func _formula(s: int) -> String:
+	return "Obsidian" if s == Stuff.GLASS else _stuff.name_of(s)
 
 
 func _title(v: Control, t: String) -> void:
@@ -355,9 +519,9 @@ func _title(v: Control, t: String) -> void:
 	v.add_child(l)
 
 
-func _grid(v: Control) -> GridContainer:
+func _grid(v: Control, columns: int) -> GridContainer:
 	var g := GridContainer.new()
-	g.columns = 3
+	g.columns = columns
 	v.add_child(g)
 	return g
 
@@ -418,21 +582,85 @@ func _say(t: String, bad := false) -> void:
 	_status.modulate = EvoTheme.BAD if bad else EvoTheme.DIM
 
 
-## Button k: a height tool, or a material to put.
+## Button k: a height tool, or an element.
 func _pick(k: int) -> void:
-	tool = mini(k, PAINT)
-	if k >= PAINT:
-		kind = k - PAINT
+	tool = mini(k, ELEMENT)
+	if k >= ELEMENT:
+		if element != k - ELEMENT or _as.item_count == 0:
+			element = k - ELEMENT
+			_as.clear()
+			for s in Land.GROUND:
+				if Land.atoms_in(element)[s] > 0.0:
+					_as.add_item("as %s, %s" % [_formula(s), NAMES[s]], s)
+			for x in _as.item_count:              # (oxygen: dark rock, rather than water)
+				if _as.get_item_id(x) == FIRST[element]:
+					_as.select(x)
+			compound = _as.get_selected_id()
+		if _follow_pick.button_pressed and _planet == null:
+			look(element)
+	for b in 2:
+		_way[b].set_pressed_no_signal(tool == ELEMENT and removing == (b == 1))
+	_as.disabled = tool != ELEMENT or removing
+	_all_out.disabled = tool != ELEMENT or _planet != null
 	for b in _buttons.size():
 		_buttons[b].set_pressed_no_signal(b == k)
-	_strength.editable = tool != PAINT
 
 
 # --- The camera and the brush -----------------------------------------------------------------
 
+## Atoms of each element in the planet a terrain makes, as it starts: ground, sea and air.
+static func count(l: RefCounted) -> PackedInt64Array:
+	var s: RefCounted = Earths.stuff(l.chem)
+	s.without = l.without
+	var u: PackedInt64Array = Blocks.held(l, s.ground())
+	var air: PackedInt32Array = l.air_units()
+	u.resize(Stuff.SLOTS)
+	for k in Stuff.SLOTS:
+		u[k] += air[k]
+	return s.atoms(u)
+
+
+## Counts again (on a thread) when the terrain changed.
+func _recount(d: float) -> void:
+	if _count_task >= 0:
+		if WorkerThreadPool.is_task_completed(_count_task):
+			WorkerThreadPool.wait_for_task_completion(_count_task)
+			_count_task = -1
+			if _count_late:                              # (of before "Remove all": count again)
+				_count_late = false
+				return
+			total = _count_out.atoms
+			for e in total.size():
+				_totals.get_child(e * 2 + 1).text = Loops.much(total[e])
+		return
+	_count_wait -= d
+	if _count_wait > 0.0 or _planet != null:
+		return
+	_count_wait = 0.4
+	var now := hash([land.heights, land.units, land.chem, land.layer, land.pond, land.air, land.without])
+	if now == _counted:
+		return
+	_counted = now
+	var l := Land.new()
+	l.from_dict(land.to_dict())
+	var out := {}
+	_count_out = out
+	_count_task = WorkerThreadPool.add_task(func():
+		out.atoms = count(l))
+
+
+func _exit_tree() -> void:
+	if _saving >= 0:
+		WorkerThreadPool.wait_for_task_completion(_saving)
+		_saving = -1
+	if _count_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_count_task)
+		_count_task = -1
+
+
 func _process(d: float) -> void:
-	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
-		_take_chemistry()
+	_recount(d)
+	_saved_moment()
 	var f := Vector3(sin(_yaw), 0, cos(_yaw))
 	var r := Vector3(cos(_yaw), 0, -sin(_yaw))
 	var go := Vector3.ZERO
@@ -442,57 +670,81 @@ func _process(d: float) -> void:
 		if Input.is_physical_key_pressed(KEY_A): go -= r
 		if Input.is_physical_key_pressed(KEY_D): go += r
 	_aim += go * _far * 0.6 * d
-	_aim.x = clampf(_aim.x, 0.0, land.size)
-	_aim.z = clampf(_aim.z, 0.0, land.size)
+	var l := _ground()
+	_aim.x = clampf(_aim.x, 0.0, l.size)
+	_aim.z = clampf(_aim.z, 0.0, l.size)
 	var at := _aim + Vector3(sin(_yaw) * cos(_pitch), sin(_pitch), cos(_yaw) * cos(_pitch)) * _far
-	at.y = maxf(at.y, land.height_at(at.x, at.z, _shown.span) + 1.0)
+	_cam.h_offset = _far * (0.09 if _edit_on.button_pressed else 0.22) if _planet != null else 0.0      # (beside the panel, not behind it)
+	at.y = maxf(at.y, l.height_at(at.x, at.z, _shown.span) + 1.0)
 	_cam.position = at
 	_cam.look_at(_aim)
 	var m := _holder.get_local_mouse_position()
 	var over := get_viewport().gui_get_hovered_control() == _holder or _stroke
 	var got := aim(m) if over else [false]
+	if _planet != null:
+		_follow(d, got)
+		return
 	if not got[0]:
 		_shown.brush(Vector3.ZERO, 0.0)
 		_here.text = "Point at the ground"
 		_last = Vector3.INF
 		return
 	var p: Vector3 = got[1]
-	_shown.brush(p, _radius.value, Land.KINDS[kind][1].lightened(0.4) if tool == PAINT else Color(1, 1, 0.6))
+	_shown.brush(p, _radius.value, Color(1, 0.55, 0.45) if tool == ELEMENT and _takes() else (Color(0.6, 1, 0.7) if tool == ELEMENT else Color(1, 1, 0.6)))
 	if _stroke:
 		dab(p, minf(d, 0.05))
 	var k: int = land.point_at(p.x, p.z, _shown.span)
-	_here.text = "Here: %.1f m, %s%s" % [land.heights[k], Land.KINDS[land.kinds[k]][0].to_lower(),
-			", under the sea" if land.has_sea and land.heights[k] < land.sea else ""]
+	_here.text = "Here: %.1f m%s" % [land.heights[k], ", under water" if not land.pond.is_empty() and land.pond[k] >= 0.5 else ""]
+	if k != _held or _stroke:
+		_held = k
+		_holds.text = made_of(k)
+	_look_wait -= d
+	if _stroke and _shown.element >= 0 and _look_wait <= 0.0:      # (the scale follows)
+		_look_wait = 0.3
+		look(_shown.element)
 
 
 ## [on the ground, where] under a point of the view. In a stroke: on the ground as it was when
 ## it started (else a hill rising under the mouse would run towards the camera).
 func aim(m: Vector2) -> Array:
-	var got: Array = land.hit(_cam.project_ray_origin(m), _cam.project_ray_normal(m), _shown.span,
-			_before if _stroke else PackedFloat32Array())
+	var l := _ground()
+	var got: Array = l.hit(_cam.project_ray_origin(m), _cam.project_ray_normal(m), _shown.span,
+			_top if _planet == null else (_before if _stroke else PackedFloat32Array()))
 	if got[0]:                                    # (only the terrain drawn, not its repeats)
 		var p: Vector3 = got[1]
-		got[0] = _stroke or (p.x >= 0.0 and p.z >= 0.0 and p.x <= land.size and p.z <= land.size)
+		got[0] = _stroke or (p.x >= 0.0 and p.z >= 0.0 and p.x <= l.size and p.z <= l.size)
 	return got
 
 
 func start_stroke(p: Vector3) -> void:
+	if _planet != null:                            # (on the running planet)
+		if _planet.gpu != null:
+			_before = _planet.land.heights.duplicate()
+			_level = _planet.gpu.height_now(p)     # (what is drawn may be a little late)
+			_planet.gpu.hand_start()
+			_stroke = true
+		return
 	_keep()
 	_before = land.heights.duplicate()
+	_pond_before = land.pond.duplicate()
+	_mass.clear()
+	_known.clear()
 	_level = land.height_at(p.x, p.z, _shown.span)
+	_floor = land.low() - Land.LAYER
 	_last = Vector3.INF
 	_stroke = true
 
 
-## The brush at p for d seconds; painting: along the way from its last place too.
+func _takes() -> bool:
+	return removing != Input.is_key_pressed(KEY_SHIFT)
+
+
+## The brush at p for d seconds.
 func dab(p: Vector3, d: float) -> void:
-	if tool != PAINT:
-		_shape(p, d)
+	if tool == ELEMENT:
+		dose(p, _strength.value * 10.0 * d, _takes())
 	else:
-		var from := p if _last == Vector3.INF else _last
-		var n := maxi(ceili(from.distance_to(p) / maxf(_radius.value * 0.5, 0.5)), 1)
-		for k in mini(n, 200):
-			_paint(from.lerp(p, (k + 1.0) / n))
+		_shape(p, d)
 	_last = p
 	land.refresh()
 
@@ -535,23 +787,192 @@ func _shape(p: Vector3, d: float) -> void:
 	land.heights = h
 
 
-func _paint(p: Vector3) -> void:
+## Adds or takes up to `much` units (at the brush's middle, per block of the layer) of the element. What is
+## added comes on top and is mixed in: the ground rises. What is taken leaves: it sinks, and when the layer
+## gets thin the rock under it joins in, down to the planet's floor: obsidian. Nothing else changes, so the other elements keep their amounts.
+## Water first fills what is empty in the ground, then stands on it; it is the first to go.
+func dose(p: Vector3, much: float, take: bool) -> void:
 	const N := Land.N
-	var a: PackedByteArray = land.kinds
+	const P := N * N * 4
+	const FULL := float(Land.FULL)
+	if land.layer.is_empty():
+		land.layer.resize(N * N)
+		land.layer.fill(Land.LAYER)
+	if land.pond.is_empty():
+		land.pond.resize(N * N)
+		land.wet()
+	if _mass.is_empty():
+		_mass.resize(N * N * Land.SLOTS)
+		_known.resize(N * N)
+		_known.fill(0)
+	var a: PackedByteArray = land.units
+	var hs: PackedFloat32Array = land.heights
+	var layer: PackedFloat32Array = land.layer
+	var pond: PackedFloat32Array = land.pond
+	var over: PackedByteArray = land.over
 	var cell: float = land.size / N
 	var r := maxf(_radius.value, cell * 0.5)
-	var R := mini(ceili(r / cell), N / 2)
+	var R := mini(ceili(r / cell), N / 2 - 1)
 	var cx := roundi(p.x / cell)
 	var cz := roundi(p.z / cell)
+	var with := Land.atoms_in(element)
+	var kinds := Stuff.grounds(land.without)
+	var rock: PackedInt32Array = kinds[Blocks.ROCK]
+	var sand: PackedInt32Array = kinds[Blocks.SAND]
+	var water := with[Stuff.SEA] > 0.0
+	var glass: bool = rock[Stuff.GLASS] > 0          # nothing but obsidian under the layer
+	var big := R > 24                             # (then a quarter of the points at a time, four times as much)
+	_turn += 1
+	var m := PackedFloat32Array()                 # units in the whole layer, per compound
+	m.resize(Land.SLOTS)
+	var u := PackedInt32Array()
+	u.resize(Land.SLOTS)
 	for z in range(cz - R, cz + R + 1):
 		for x in range(cx - R, cx + R + 1):
-			if Vector2(x * cell - p.x, z * cell - p.z).length_squared() <= r * r:
-				a[posmod(x, N) + posmod(z, N) * N] = kind
-	land.kinds = a
+			if big and (x + 2 * z + _turn) & 3 != 0:
+				continue
+			var far := Vector2(x * cell - p.x, z * cell - p.z).length() / r
+			if far >= 1.0:
+				continue
+			var q := much * Land.LAYER * (4.0 if big else 1.0) * (1.0 - far * far)
+			var k := posmod(x, N) + posmod(z, N) * N
+			var deep := layer[k]
+			var on := pond[k]
+			var h := hs[k]
+			var all := 0.0
+			if _known[k] == 1:
+				for s in Land.SLOTS:
+					m[s] = _mass[k * Land.SLOTS + s]
+					all += m[s]
+			else:
+				_known[k] = 1
+				var dry := 0.0
+				for s in Land.SLOTS:
+					m[s] = a[k * 4 + (s >> 2) * P + (s & 3)] * deep
+					all += m[s]
+					dry += m[s] if s != 1 else 0.0
+				if dry < Land.SOLID * deep:              # (painted water: a pool on sand, as on the planet)
+					deep = Land.LAYER - Blocks.POOL
+					h -= Blocks.POOL
+					on += Blocks.POOL
+					all = 0.0
+					for s in Land.SLOTS:
+						m[s] = sand[s] * deep if s < sand.size() else 0.0
+						all += m[s]
+			if not take:
+				var free := maxf(FULL * deep - all, 0.0)
+				if compound == Stuff.SEA:
+					var t := minf(q, free)
+					m[1] += t
+					on += (q - t) / FULL
+				else:
+					if h >= Land.HIGHEST or deep >= DEEPEST:
+						continue
+					var up := maxf(q - free, 0.0) / FULL
+					m[compound] += q
+					deep += up
+					h += up
+					if m[Stuff.GLASS] > 0.0:                 # (enough to stand on its own: the obsidian is under it again)
+						var alone := deep - m[Stuff.GLASS] / FULL
+						if glass and alone >= LEAST and all + q - m[Stuff.GLASS] - m[1] >= LOOSE * alone:
+							deep = alone
+							m[Stuff.GLASS] = 0.0
+			else:
+				if water:
+					var t := minf(q, on * FULL)
+					on -= t / FULL
+					q -= t
+				var turn := 0
+				while q > 0.01 and turn < 4:
+					turn += 1
+					var mine := 0.0
+					for s in Land.SLOTS:
+						if with[s] > 0.0:
+							mine += m[s]
+					var part := minf(q / mine, 1.0) if mine > 0.0 else 1.0
+					var gone := 0.0
+					for s in Land.SLOTS:
+						if with[s] > 0.0:
+							if s != 1:
+								gone += m[s] * part
+							m[s] *= 1.0 - part
+					q -= mine * part
+					var left := -m[1]
+					for s in Land.SLOTS:
+						left += m[s]
+					var sinks := minf(maxf(gone / FULL, deep - left / LOOSE), deep - LEAST)      # (what is left packs together)
+					deep -= sinks
+					h -= sinks
+					if mine <= 0.0 and rock_without(with, rock):
+						break
+					while not glass and deep < THIN and h - deep - 1.0 >= _floor + 0.001 and h > Land.LOWEST:                        # (the rock under it joins in)
+						deep += 1.0
+						for s in rock.size():
+							m[s] += rock[s]
+					if mine <= 0.0 and deep < THIN:
+						break
+				var firm_ := -m[1]
+				for s in Land.SLOTS:
+					firm_ += m[s]
+				if firm_ - m[Stuff.GLASS] < 1.0:           # (nothing left on the floor: obsidian)
+					for s in Land.SLOTS:
+						m[s] = m[s] if s == 1 else 0.0
+					m[Stuff.GLASS] = FULL * deep
+				elif firm_ < LOOSE * deep:                # (nearly nothing: mixed with it)
+					m[Stuff.GLASS] += LOOSE * deep - firm_
+				all = 0.0
+				for s in Land.SLOTS:
+					all += m[s]
+				if all > FULL * deep:                     # (the water it can't hold any more)
+					var t := minf(all - FULL * deep, m[1])
+					m[1] -= t
+					on += t / FULL
+			var sum := 0
+			var most := 0
+			for s in Land.SLOTS:
+				_mass[k * Land.SLOTS + s] = m[s]
+				u[s] = Blocks.whole(m[s] / deep, k, s)
+				sum += u[s]
+				if u[s] > u[most]:
+					most = s
+			u[most] -= maxi(sum - Land.FULL, 0)          # (whole units: never more than a block holds)
+			for s in Land.SLOTS:
+				a[k * 4 + (s >> 2) * P + (s & 3)] = clampi(u[s], 0, Land.FULL)
+			layer[k] = deep
+			pond[k] = on
+			hs[k] = h
+			var w := roundi(on * FULL)
+			over[k * 4] = mini(w, 255)
+			over[k * 4 + 1] = mini(w >> 8, 255)
+			over[k * 4 + 2] = w & 255
+	land.units = a
+	land.heights = hs
+	land.layer = layer
+	land.pond = pond
+	land.over = over
+
+
+static func rock_without(with: PackedFloat32Array, rock: PackedInt32Array) -> bool:
+	for s in rock.size():
+		if with[s] > 0.0 and rock[s] > 0:
+			return false
+	return true
 
 
 func end_stroke() -> void:
+	if _planet != null:
+		_stroke = false
+		_before = PackedFloat32Array()
+		return
+	if _stroke and not land.pond.is_empty():       # (the water finds its place)
+		land.settle(_before, _pond_before)
+		land.wet()
+		land.refresh()
+		_shown.water_moved()
 	_stroke = false
+	_top = land.surface()
+	_mass.clear()
+	_known.clear()
 	_before = PackedFloat32Array()
 
 
@@ -562,6 +983,9 @@ func _on_view_input(e: InputEvent) -> void:
 				end_stroke()
 				return
 			_name.release_focus()
+			_moment.release_focus()
+			if _planet != null and (not _edit_on.button_pressed or _planet.gpu == null):
+				return
 			var got := aim(e.position)
 			if got[0]:
 				start_stroke(got[1])
@@ -577,12 +1001,297 @@ func _on_view_input(e: InputEvent) -> void:
 
 
 func _unhandled_key_input(e: InputEvent) -> void:
-	if not e.pressed or not e.is_command_or_control_pressed():
+	if not e.pressed or not e.is_command_or_control_pressed() or _chem_window != null or _planet != null:
 		return
 	match e.keycode:
 		KEY_Z: _forward() if e.shift_pressed else _back()
 		KEY_Y: _forward()
 		KEY_S: _save()
+
+
+# --- Run ------------------------------------------------------------------------------------------
+
+func _run_bar() -> Control:
+	var p := PanelContainer.new()
+	_bar = p
+	p.set_anchors_and_offsets_preset(PRESET_CENTER_TOP)
+	p.grow_horizontal = GROW_DIRECTION_BOTH
+	p.offset_top = 10
+	var row := HBoxContainer.new()
+	p.add_child(row)
+	_button(row, _run, "Run", "Tries the terrain: it becomes a 3D planet with its water, air and cycles. The terrain itself doesn't change", func():
+		if _planet == null:
+			run()
+		else:
+			_leave_run(stop))
+	_button(row, _pause, "Pause", "", func(): _planet.paused = _pause.button_pressed)
+	_pause.toggle_mode = true
+	for x in [10, 30, 60]:
+		_speed.add_item("%d steps/s" % x)
+		_speed.set_item_metadata(-1, float(x))
+	_speed.select(1)
+	_speed.focus_mode = FOCUS_NONE
+	_speed.item_selected.connect(func(k):
+		if _planet != null:
+			_planet.rate = _speed.get_item_metadata(k))
+	row.add_child(_speed)
+	_slider(row, _sun_run, "Distance from sun", NEAR, FAR, 0.01, 1.0, SUN_TIP + ". For this run only: the terrain keeps its own")
+	_sun_run.custom_minimum_size.x = 110
+	_sun_run.value_changed.connect(func(x: float):
+		if _planet != null and _planet.stuff != null:
+			_planet.stuff.far = x)
+	_edit_on.text = "Edit"
+	_edit_on.tooltip_text = "Shows the tools: change the planet while it runs, or paused, and save moments of it"
+	_edit_on.button_pressed = true
+	_edit_on.focus_mode = FOCUS_NONE
+	_edit_on.toggled.connect(func(_on: bool):
+		end_stroke()
+		_run_state())
+	row.add_child(_edit_on)
+	_clouds_on.text = "Clouds"
+	_clouds_on.tooltip_text = "Where it rains. The more vapour in the air, the thicker they are"
+	_clouds_on.button_pressed = true
+	_clouds_on.focus_mode = FOCUS_NONE
+	_clouds_on.toggled.connect(func(on: bool):
+		if _planet != null:
+			_planet.clouds = on)
+	row.add_child(_clouds_on)
+	_plants_on.text = "With simple plants"
+	_plants_on.tooltip_text = "Without life most cycles stand still. (Not your own plants: they don't eat these elements yet)"
+	_plants_on.button_pressed = true
+	_plants_on.focus_mode = FOCUS_NONE
+	row.add_child(_plants_on)
+	_run_state()
+	return p
+
+
+func _run_state() -> void:
+	var on := _planet != null
+	_run.text = "Stop" if on else "Run"
+	_run.add_theme_color_override("font_color", EvoTheme.BAD if on else EvoTheme.GOOD)
+	_pause.visible = on
+	_pause.set_pressed_no_signal(on and _planet.paused)
+	_speed.visible = on
+	_sun_run.get_parent().visible = on
+	_plants_on.visible = not on
+	_clouds_on.visible = on
+	_edit_on.visible = on
+	_sides[0].visible = not on or _edit_on.button_pressed
+	_sides[0].offset_top = 62.0 if on else 0.0      # (under the bar)
+	_sides[1].visible = not on
+	_still.visible = not on
+	_keep_row.visible = on
+	_all_out.disabled = on or tool != ELEMENT
+	_bar.anchor_left = 0.32 if on else 0.5
+	_bar.anchor_right = _bar.anchor_left
+
+
+## The terrain seen: the running planet's, once it is there, or the one being made.
+func _ground() -> RefCounted:
+	return _planet.land if _planet != null and _planet.land != null else land
+
+
+func run(from := {}) -> void:
+	if _planet != null or _stroke or _chem_window != null:
+		return
+	_name.release_focus()
+	_kept = 0
+	_shown_was = _shown.element
+	_planet = PlanetView.new()
+	_planet.own_chemistry = true
+	_planet.alive = SOWN if (_plants_on.button_pressed if from.is_empty() else from.life) else 0.0
+	_planet.paused = not from.is_empty()
+	_planet.rate = _speed.get_item_metadata(_speed.selected)
+	_planet.visible = false
+	_planet.clouds = _clouds_on.button_pressed
+	_sun_run.value = land.sun if from.is_empty() else from.far
+	_view.add_child(_planet)
+	_planet.made.connect(func():
+		_aim *= Blocks.WIDE / land.size           # (the planet is 256 m wide)
+		_far *= Blocks.WIDE / land.size
+		_track.follow_error(_planet.error)
+		if _planet.error != "":
+			return
+		_planet.stuff.far = _sun_run.value
+		_map(_track.element() if _track.on_map() else -1))
+	if from.is_empty():
+		var l := Land.new()
+		l.set_planet(1, 0.0, land)
+		_planet.lay(l)
+	else:
+		_planet.go_on(from)
+	var side := MarginContainer.new()
+	side.set_anchors_and_offsets_preset(PRESET_RIGHT_WIDE)
+	side.offset_left = -470
+	side.mouse_filter = MOUSE_FILTER_IGNORE
+	for m in ["right", "top", "bottom"]:
+		side.add_theme_constant_override("margin_" + m, 10)
+	_track = TrackPanel.new()
+	_track.view = _planet
+	_track.map.connect(_map)
+	side.add_child(_track)
+	add_child(side)
+	_run_state()
+
+
+func stop() -> void:
+	if _planet == null:
+		return
+	end_stroke()
+	if _planet.land != null:
+		_aim *= land.size / _planet.land.size
+		_far *= land.size / _planet.land.size
+	_planet.queue_free()
+	_planet = null
+	_track.get_parent().queue_free()
+	_track = null
+	_shown.visible = true
+	_shown.lay(land, Vector2(land.size, land.size))
+	look(_shown_was)
+	_run_state()
+
+
+## The running planet as a map of element e (-1: as it is).
+func _map(e: int) -> void:
+	if _planet == null or _planet.land == null:
+		return
+	if e >= 0:
+		_planet.land.refresh()
+		_shown.lay(_planet.land, Vector2(_planet.land.size, _planet.land.size))
+		_shown.brush(Vector3.ZERO, 0.0)
+	_shown.show_element(e)
+	_shown.visible = e >= 0
+	_planet.see(e < 0)
+
+
+## Each frame while it runs.
+func _follow(d: float, got: Array) -> void:
+	if _planet.land == null:
+		return
+	var l: RefCounted = _planet.land
+	var e: int = _track.element()
+	_look_wait -= d
+	if _track.on_map() and _look_wait <= 0.0:
+		_look_wait = 1.0
+		l.refresh()
+		_shown.show_element(e)
+	if got[0]:
+		var k: int = l.point_at(got[1].x - 0.5, got[1].z - 0.5, Vector2(l.size, l.size))
+		_track.here("Under the mouse: %.0f m high, %d atoms of %s in the top block" % [l.heights[k], l.atoms(k, e), MatterPanel.FULL_NAMES[Stuff.EARTH[e][0]]])
+	else:
+		_track.here("Point at the ground")
+	if not got[0] or not _edit_on.button_pressed or _planet.gpu == null:
+		_planet.brush(Vector3.ZERO, 0.0)
+		_here.text = "Point at the ground"
+		return
+	var p: Vector3 = got[1]
+	_planet.brush(p, _radius.value, Color(1, 0.55, 0.45) if tool == ELEMENT and _takes() else (Color(0.6, 1, 0.7) if tool == ELEMENT else Color(1, 1, 0.6)))
+	_here.text = "Here: %.0f m" % l.heights[l.point_at(p.x - 0.5, p.z - 0.5, Vector2(l.size, l.size))]
+	if _stroke:
+		hand(p, minf(d, 0.05))
+
+
+## The brush on the running planet, for d seconds.
+func hand(p: Vector3, d: float) -> void:
+	var r := _radius.value
+	if tool != ELEMENT:
+		var what := tool
+		if Input.is_key_pressed(KEY_SHIFT) and what <= LOWER:
+			what = LOWER - what
+		_planet.hand([StuffGpu.UP, StuffGpu.DOWN, StuffGpu.SMOOTH, StuffGpu.FLATTEN][what], p, r, _strength.value * d * (1.0 if what <= LOWER else 0.5), 0, 0, _level)
+		return
+	var much := _strength.value * 10.0 * d * Land.LAYER      # (as on a terrain)
+	if not _takes():
+		_planet.hand(StuffGpu.ADD, p, r, much, compound)
+		return
+	var mask := 0
+	var with := Land.atoms_in(element)
+	for s in Land.SLOTS:
+		if with[s] > 0.0:
+			mask |= 1 << s
+	_planet.hand(StuffGpu.TAKE, p, r, much, 0, mask)
+
+
+# --- Moments ------------------------------------------------------------------------------------
+
+## Leaves the running planet, then does `then`; asks first if changes made to it by hand would be lost.
+func _leave_run(then: Callable) -> void:
+	if _planet != null and _planet.edited > _kept:
+		_question("You changed this planet while it ran. Without a saved moment, these changes are lost. Go on?", then)
+	else:
+		then.call()
+
+
+func _fill_moments(pick := "") -> void:
+	_moments.clear()
+	for n in Moment.names():
+		_moments.add_item(n)
+		if n == pick:
+			_moments.select(_moments.item_count - 1)
+	_moments.disabled = _moments.item_count == 0
+	if _moments.disabled:
+		_moments.text = "None saved yet"
+
+
+func _save_moment() -> void:
+	if _planet == null or _planet.gpu == null or _saving >= 0:
+		return
+	var n := _moment.text.strip_edges().validate_filename()
+	if n == "":
+		n = ("%s, step %d" % [_planet.land.name if _planet.land.name != "" else "Planet", _planet.gpu.steps]).validate_filename()
+	_moment.release_focus()
+	var go := func():
+		if _planet == null or _planet.gpu == null or _saving >= 0:
+			return
+		var d: Dictionary = _planet.moment()
+		_kept = _planet.edited
+		_say("Saving “%s”…" % n)
+		var out := {"name": n}
+		_saved_out = out
+		_saving = WorkerThreadPool.add_task(func(): out.bad = Moment.save(n, d))
+	if Moment.exists(n):
+		_question("There is already a moment “%s”. Replace it?" % n, go)
+	else:
+		go.call()
+
+
+## When it is written.
+func _saved_moment(wait := false) -> void:
+	if _saving < 0 or not (wait or WorkerThreadPool.is_task_completed(_saving)):
+		return
+	WorkerThreadPool.wait_for_task_completion(_saving)
+	_saving = -1
+	if _saved_out.bad != "":
+		_kept = -1
+		_say("Not saved: " + _saved_out.bad, true)
+		return
+	_moment.text = ""
+	_fill_moments(_saved_out.name)
+	_say("Saved the moment “%s”" % _saved_out.name)
+
+
+func _continue() -> void:
+	if _moments.selected < 0 or _moments.disabled:
+		return
+	_saved_moment(true)
+	var n := _moments.get_item_text(_moments.selected)
+	var d: Dictionary = Moment.open(n)
+	if d.is_empty():
+		_say("“%s” can't be read" % n, true)
+		return
+	stop()
+	run(d)
+	_say("“%s”, paused: press Pause to go on" % n)
+
+
+func _delete_moment() -> void:
+	if _moments.selected < 0 or _moments.disabled:
+		return
+	var n := _moments.get_item_text(_moments.selected)
+	_question("Delete the saved moment “%s”? This can't be undone." % n, func():
+		Moment.remove(n)
+		_fill_moments()
+		_say("Deleted “%s”" % n))
 
 
 # --- Undo --------------------------------------------------------------------------------------
@@ -632,17 +1341,14 @@ func _buttons_state() -> void:
 func _show_all() -> void:
 	_name.release_focus()                         # (else Ctrl+Z would act on the name)
 	_size.set_value_no_signal(land.size)
-	_sea.set_pressed_no_signal(land.has_sea)
-	_sea_level.set_value_no_signal(land.sea)
-	(_sea_level.get_parent().get_child(-1) as Label).text = str(land.sea)
+	_top = land.surface()
 	if _shown.land != land or _shown.span.x != land.size:
 		_aim = Vector3(land.size, 0.0, land.size) * 0.5
 		_far = land.size * 1.15
 	_shown.lay(land, Vector2(land.size, land.size))
-	_chem_on.set_pressed_no_signal(not land.chem.is_empty() or _task >= 0)
-	if not land.chem.is_empty():
-		Elements.show_in(_preset, land.chem.get("name", ""))
 	_show_matter()
+	if _shown.element >= 0:
+		look(_shown.element)
 	_buttons_state()
 
 
@@ -664,13 +1370,12 @@ func _new() -> void:
 	var old := land
 	land = Land.new()
 	land.size = old.size
-	land.amounts = old.amounts.duplicate()        # (made of the same matter)
-	land.mixes = old.mixes.duplicate()
 	land.chem = old.chem.duplicate(true)
+	land.empty()
 	_file = ""
 	_name.text = ""
 	_show_all()
-	_say("New terrain, not saved yet")
+	_say("An empty world, not saved yet: add elements to it")
 
 
 ## Saves, asking first if another terrain has this name. `after`: once saved.
@@ -709,6 +1414,8 @@ func _load() -> void:
 		_say("Not loaded: " + e, true)
 		return
 	_keep()
+	if not l.chem.has("elements"):                # (from before Earth's nine elements)
+		l.use_earth(Earths.earth())
 	land = l
 	_file = l.name
 	_name.text = l.name

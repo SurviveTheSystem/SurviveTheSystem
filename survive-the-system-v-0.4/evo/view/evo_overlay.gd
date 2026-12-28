@@ -34,7 +34,7 @@ var lines := false:                            # draw the cell borders
 
 ## label, kind, argument, group (the lab's layer menus). Kinds: soil (element, -1 = all),
 ## soil_mix, scent (channel, -1 = every element), smell (the inspected agent's food smell),
-## count (what), light, canopy
+## count (what), light, canopy, earth (one of the nine elements in the ground: EvoLand.units)
 const LAYERS := [
 	["Off", "", 0, ""],
 	["Soil: all elements", "soil", -1, "Soil"],
@@ -51,8 +51,13 @@ const LAYERS := [
 	["Corpses (mass per cell)", "count", 2, "Life"],
 	["Light: at the ground (under every leaf)", "light", 0, "Light"],
 	["Light: canopy (crowns)", "canopy", 0, "Light"],
+	["Element: hydrogen (H)", "earth", 0, "Elements"], ["Element: carbon (C)", "earth", 1, "Elements"],
+	["Element: nitrogen (N)", "earth", 2, "Elements"], ["Element: oxygen (O)", "earth", 3, "Elements"],
+	["Element: silicon (Si)", "earth", 4, "Elements"], ["Element: iron (Fe)", "earth", 5, "Elements"],
+	["Element: calcium (Ca)", "earth", 6, "Elements"], ["Element: sulfur (S)", "earth", 7, "Elements"],
+	["Element: phosphorus (P)", "earth", 8, "Elements"],
 ]
-const GROUPS := ["Soil", "Scent", "Life", "Light"]
+const GROUPS := ["Elements", "Soil", "Scent", "Life", "Light"]
 
 ## Filled by the last redraw: the values (one per cell), the grid, the scale.
 var values := PackedFloat32Array()
@@ -81,7 +86,8 @@ uniform sampler2D tex : filter_nearest, repeat_disable;
 uniform float opacity = 0.75;
 uniform bool lines = false;
 uniform vec2 cells = vec2(50.0, 50.0);
-uniform int mode = 0;            // 0: scale; 1: light under leaf area (sky exp(-k v)); 2: soil mix
+uniform float atoms[12];           // mode 3: in a unit of each compound
+uniform int mode = 0;            // 3: atoms, tex: EvoLand.units and the water on them (four pictures, one under the other); 0: scale; 1: light under leaf area (sky exp(-k v)); 2: soil mix
 uniform vec4 weights = vec4(1.0, 0.0, 0.0, 0.0);   // value = dot(weights, texel)
 uniform float max_value = 1.0;
 uniform float sky = 1.0;
@@ -89,6 +95,7 @@ uniform float k = 0.5;
 uniform bool land_on = false;                  // on a terrain (EvoWorld.land)
 uniform sampler2D land_tex : filter_linear, repeat_enable;
 uniform vec2 land_span = vec2(200.0);
+uniform bool land_blocks = false;              // a planet's: one height per block
 uniform vec3 el0; uniform vec3 el1; uniform vec3 el2; uniform vec3 el3;
 const vec3 R0 = vec3(0.18, 0.04, 0.33);
 const vec3 R1 = vec3(0.23, 0.32, 0.55);
@@ -104,12 +111,28 @@ vec3 ramp(float t) {
 }
 void vertex() {
 	if (land_on) {
-		VERTEX.y += textureLod(land_tex, (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz / land_span + 0.5 / 256.0, 0.0).r + 0.1;
+		vec2 at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz / land_span;
+		float up = textureLod(land_tex, at + 0.5 / 256.0, 0.0).r;
+		if (land_blocks) {                            // over the highest of the four blocks around
+			for (int q = 0; q < 4; q++) {
+				up = max(up, textureLod(land_tex, at + (vec2(float(q & 1), float(q >> 1)) - 0.5) / 256.0, 0.0).r);
+			}
+		}
+		VERTEX.y += up + 0.1;
 	}
 }
 void fragment() {
 	vec4 c = texture(tex, UV);
 	float v = dot(weights, c);
+	if (mode == 3) {
+		v = 0.0;
+		vec2 at = vec2(UV.x, min(UV.y, 0.99999) * 0.25);
+		for (int q = 0; q < 3; q++) {
+			vec4 u = textureLod(tex, at + vec2(0.0, 0.25 * float(q)), 0.0) * 255.0;
+			v += dot(u, vec4(atoms[q * 4], atoms[q * 4 + 1], atoms[q * 4 + 2], atoms[q * 4 + 3]));
+		}
+		v += textureLod(tex, at + vec2(0.0, 0.75), 0.0).r * 255.0 * atoms[1];
+	}
 	vec3 col;
 	if (mode == 2) {
 		float tot = max(c.r + c.g + c.b + c.a, 1e-6);
@@ -147,6 +170,7 @@ func _ready() -> void:
 	for e in EvoRegistry.ELEMENTS:
 		var c: Color = EvoRegistry.ELEMENT_COLORS[e]
 		_mat.set_shader_parameter("el%d" % e, Vector3(c.r, c.g, c.b))
+	_mat.render_priority = 1                      # (over the 3D planet's water)
 	_mesh.material_override = _mat
 	_mesh.visible = false
 	add_child(_mesh)
@@ -177,6 +201,11 @@ func value_at(p: Vector3) -> String:
 		return ""
 	var kind: String = LAYERS[layer][1]
 	var arg: int = LAYERS[layer][2]
+	if kind == "earth":
+		if world.land == null:
+			return ""
+		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / 256.0, p.z - 0.5 * world.size.y / 256.0, world.size)
+		return "%d %s" % [world.land.atoms(k, arg), unit]
 	var x := clampi(int(p.x / cell), 0, W - 1)
 	var z := clampi(int(p.z / cell), 0, H - 1)
 	var c := x + W * z
@@ -207,6 +236,9 @@ func _compute() -> void:
 	var N := EvoRegistry.ELEMENTS
 	var gpu := world.engine
 	note = ""
+	if kind == "earth":
+		_earth(arg)
+		return
 	var mode := 0
 	var weights := Vector4(1, 0, 0, 0)
 	match kind:
@@ -294,6 +326,32 @@ func _compute() -> void:
 	_mesh.visible = true
 
 
+## Element e in the ground's top block, with the water on it.
+func _earth(e: int) -> void:
+	unit = "atoms per block, with the water on it"
+	var l: RefCounted = world.land
+	_mesh.visible = l != null
+	if l == null:
+		note = "This flat ground holds none of them: load a terrain or make a 3D planet (Terrain)"
+		return
+	values = PackedFloat32Array([0.0])             # (value_at reads the terrain itself)
+	var bytes: PackedByteArray = l.units.duplicate()
+	var on: PackedByteArray = l.over
+	if on.is_empty():
+		on = PackedByteArray()
+		on.resize(l.N * l.N * 4)
+	bytes.append_array(on)
+	W = l.N
+	H = l.N
+	cell = world.size.x / l.N
+	_place(Image.create_from_data(l.N, l.N * 4, false, Image.FORMAT_RGBA8, bytes), world.size)
+	_mat.set_shader_parameter("atoms", l.atoms_in(e))
+	_max_seen = maxf(l.most(e), _max_seen * 0.97)
+	max_value = maxf(_max_seen, 1.0)
+	_mat.set_shader_parameter("mode", 3)
+	_mat.set_shader_parameter("max_value", max_value)
+
+
 ## Plants' mass (what 0), animals (1), corpses' mass (2) per cell, from the population.
 func _density(what: int) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
@@ -345,20 +403,25 @@ func _grid(w: int, h: int, c: float) -> void:
 
 ## The values as a texture (as they are: no loop per pixel), and the ground plane under it.
 func _upload(v: PackedFloat32Array, format: int) -> void:
-	var img := Image.create_from_data(W, H, false, format, v.to_byte_array())
+	_place(Image.create_from_data(W, H, false, format, v.to_byte_array()), Vector2(W, H) * cell)
+
+
+## This picture on the ground, `over` m from its corner.
+func _place(img: Image, over: Vector2) -> void:
 	var l: RefCounted = world.land
 	_mat.set_shader_parameter("land_on", l != null)
 	if l != null:
 		_mat.set_shader_parameter("land_tex", l.height_tex())
 		_mat.set_shader_parameter("land_span", world.size)
-	var key := "%d %d %d %.3f %s" % [W, H, format, cell, l != null]
+		_mat.set_shader_parameter("land_blocks", not l.planet.is_empty())
+	var key := "%s %d %s %s" % [img.get_size(), img.get_format(), over, l != null]
 	if key != _tex_key:
 		_tex_key = key
 		_tex = ImageTexture.create_from_image(img)
 		_mat.set_shader_parameter("tex", _tex)
 		_mat.set_shader_parameter("cells", Vector2(W, H))
 		var plane := PlaneMesh.new()
-		plane.size = Vector2(W * cell, H * cell)
+		plane.size = over
 		if l != null:                             # (it follows the ground)
 			plane.subdivide_width = l.N - 1
 			plane.subdivide_depth = l.N - 1
@@ -367,6 +430,6 @@ func _upload(v: PackedFloat32Array, format: int) -> void:
 		else:
 			_mesh.custom_aabb = AABB()
 		_mesh.mesh = plane
-		_mesh.position = Vector3(W * cell * 0.5, 0.03, H * cell * 0.5)
+		_mesh.position = Vector3(over.x * 0.5, 0.03, over.y * 0.5)
 	else:
 		_tex.update(img)

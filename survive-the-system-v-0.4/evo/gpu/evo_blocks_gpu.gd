@@ -92,6 +92,8 @@ func _make(k: String, bytes: int) -> void:
 func free_all() -> void:
 	if rd == null:
 		return
+	if _buf.has("air"):                            # (waits for the answers on their way: after the end they would crash it)
+		rd.buffer_get_data(_buf.air)
 	if _set.is_valid() and rd.uniform_set_is_valid(_set):
 		rd.free_rid(_set)
 	for k in _buf:

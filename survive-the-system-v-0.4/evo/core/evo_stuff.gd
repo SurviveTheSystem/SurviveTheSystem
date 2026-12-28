@@ -22,6 +22,8 @@ const DARK := 6                                # more slots, on an Earth: dark r
 const SULFIDE := 7
 const PHOSPHATE := 8
 const ACID := 9
+const GLASS := 11                              # obsidian: the planet's floor. No element is in it, nothing happens to it
+const BLACK := 255 << 24                       # how a block of it looks (EvoBlocks)
 const AIRY := 12                               # the first gas
 const SLOTS := 20
 const DOES := ["Catch light", "Use the store", "Build bodies", "Rot", "Make shells", "Shells crumble",
@@ -40,9 +42,18 @@ const EARTH_HAS := [[0, 1], [2, 0, 0, 1], [3, 0, 1], [0, 1, 0, 3, 0, 0, 1], [0, 
 const EARTH_DOES := [{13: -1, 0: 1, 12: 1}, {0: -1, 12: -1, 13: 1}, {14: -2, 1: -6, 2: 4, 12: 3}, {2: -4, 12: -3, 14: 2, 1: 6},
 		{6: -1, 13: -1, 3: 1, 4: 1}, {}, {6: -1, 13: -1, 3: 1, 4: 1}, {3: -1, 4: -1, 6: 1, 13: 1},
 		{7: -1, 1: -3, 5: 1, 15: 3}, {15: -2, 12: -3, 9: 2, 1: 2}, {5: -2, 9: -6, 0: -9, 7: 2, 13: 9}, {7: -2, 12: -9, 5: 2, 9: 6}]
+## Units per block at the start (slots 0-8: store, sea, living matter, shell, rock, ore, dark rock,
+## sulfide, phosphate): soil, rich soil, sand, rock, ore; then the sea
+const EARTH_GROUND := [[0, 25, 0, 0, 90, 20, 44, 0, 1], [0, 35, 0, 0, 80, 20, 43, 0, 2], [0, 8, 0, 6, 126, 6, 10, 5, 0],
+		[0, 2, 0, 0, 120, 11, 60, 6, 1], [0, 2, 0, 0, 38, 120, 0, 40, 0], [0, 200]]
 const MUCH := 3000000                          # units in the air at the start: what life takes
 const LITTLE := 300000                         # what life must make: the gas one breathes
 const VAPOUR := 500000
+const USUAL_AIR := {1: VAPOUR, 12: LITTLE, 13: MUCH, 14: MUCH}      # an Earth's, per slot
+const CARBON := 13                             # its gas that keeps the warmth in
+const HOLDS := 800000.0                        # units of vapour its air holds at most, at 250 K
+const HOLDS_K := 15.0                          # K more: it holds twice as much
+const WARMTH := 6.0                            # K more for twice as much of it
 
 var uni: RefCounted
 var t := 0.0
@@ -50,11 +61,15 @@ var slots := PackedInt32Array()                # per slot: a compound, -1: none
 var recipes: Array = []                        # per reaction: {} or r, back
 var frozen := false                            # the sea is ice
 var life := false
+var melts := 0.0                               # K, the sea (ten)
+var boils := 0.0
 var why := ""                                  # there can't be life
 var breath := -1                               # slot of the gas that is breathed, -1: none
 var energies := PackedFloat32Array()           # per reaction, in stores: > 0 given
 var hard := PackedFloat32Array()               # of store, sea, living matter, shell (0-10)
 var air := PackedInt32Array()                  # units at the start, per slot
+var far := 1.0                                 # from its sun, 1: where it is `t` with the usual air
+var without := PackedInt32Array()              # elements (as in EARTH) taken out of all its ground
 var ten := false                               # Earth's ten cycles
 
 
@@ -67,13 +82,18 @@ static func of(u: RefCounted, temp: float) -> RefCounted:
 
 
 ## Earth's ten cycles, at temp K.
-static func earth(temp: float) -> RefCounted:
+static func earth(temp: float, elements := []) -> RefCounted:
 	var s = new()
 	s.t = temp
 	s.ten = true
 	var c := Chem.new()
-	for e in EARTH:
-		c.elements.append({"name": e[0], "weight": e[1], "bonds": e[2], "pull": e[3], "strength": e[4], "share": 1.0 / EARTH.size()})
+	for k in EARTH.size():
+		var e: Array = EARTH[k]
+		var x := {"name": e[0], "weight": e[1], "bonds": e[2], "pull": e[3], "strength": e[4]}
+		if not elements.is_empty():                  # (changed ones: EvoEarths)
+			x = elements[k].duplicate()
+		x["share"] = 1.0 / EARTH.size()
+		c.elements.append(x)
 	c.temperature = temp
 	s.uni = Universe.new()
 	s.uni.chem = c
@@ -96,12 +116,19 @@ static func earth(temp: float) -> RefCounted:
 		s.recipes.append({"r": r, "back": false} if not r.is_empty() else {})
 	var sea: int = c.state(c.compounds[s.slots[SEA]], temp)
 	s.frozen = sea == Chem.SOLID
+	s.melts = c.compounds[s.slots[SEA]].melts
+	s.boils = c.compounds[s.slots[SEA]].boils
 	s.life = sea == Chem.LIQUID and c.state(c.compounds[s.slots[BODY]], temp) != Chem.GAS
 	if not s.life:
 		s.why = "%s is frozen" % s.name_of(SEA) if s.frozen else ("nothing is liquid" if sea == Chem.GAS else "%s is a gas" % s.name_of(BODY))
 		s.recipes[LIGHT] = {}                        # (then nothing lives, rots or weathers either)
 	s._numbers(c)
 	return s
+
+
+## K: with this much carbon gas in the air. `t` is with as much as usual.
+func warm(units: int) -> float:
+	return t / sqrt(far) + WARMTH * log((maxi(units, 0) + 5000.0) / (MUCH + 5000.0)) / log(2.0)
 
 
 func _sort() -> void:
@@ -251,15 +278,75 @@ func equation(k: int) -> String:
 
 ## What the ground is made of at the start, per kind of EvoBlocks (soil, rich, sand, rock, coal), then
 ## the sea: units per slot. Nothing has lived there: bare ground, and ore where the others have coal.
+## EARTH_GROUND without the compounds that have these elements: what is left takes their place; obsidian
+## if nothing is left of the rock.
+static func grounds(no: PackedInt32Array) -> Array:
+	var out: Array = []
+	for x in EARTH_GROUND:
+		var u := PackedInt32Array(x)
+		u.resize(AIRY)
+		out.append(u)
+	if no.is_empty():
+		return out
+	for k in [3, 0, 1, 2, 4, 5]:                   # (the rock first: it fills in where nothing is left)
+		var u: PackedInt32Array = out[k]
+		var full := 0
+		var left := 0
+		for s in AIRY:
+			full += u[s] if s != SEA else 0
+			if has_any(s, no):
+				u[s] = 0
+			left += u[s] if s != SEA else 0
+		if full > 0:
+			var from: PackedInt32Array = u if left > 0 else out[3]
+			var all := 0
+			for s in AIRY:
+				all += from[s] if s != SEA else 0
+			if all == 0 or from[GLASS] > 0:
+				out[k] = glass()
+				continue
+			var sum := 0
+			var most := 0
+			var v := PackedInt32Array()
+			v.resize(AIRY)
+			for s in AIRY:
+				if s != SEA:
+					v[s] = from[s] * full / all
+					sum += v[s]
+					if v[s] > v[most]:
+						most = s
+			v[most] += full - sum
+			v[SEA] = u[SEA]
+			u = v
+		out[k] = u
+	return out
+
+
+static func glass() -> PackedInt32Array:
+	var u := PackedInt32Array()
+	u.resize(AIRY)
+	u[GLASS] = Blocks.FULL
+	return u
+
+
+static func has_any(s: int, no: PackedInt32Array) -> bool:
+	if s < EARTH_HAS.size():
+		for e in no:
+			if e < EARTH_HAS[s].size() and EARTH_HAS[s][e] > 0:
+				return true
+	return false
+
+
 func ground() -> Array:
 	var out: Array = []
-	if ten:                                        # store, sea, living matter, shell, rock, ore, dark rock, sulfide, phosphate
-		for x in [[0, 25, 0, 0, 90, 20, 44, 0, 1], [0, 35, 0, 0, 80, 20, 43, 0, 2], [0, 8, 0, 6, 126, 6, 10, 5, 0],
-				[0, 2, 0, 0, 120, 11, 60, 6, 1], [0, 2, 0, 0, 38, 120, 0, 40, 0], [0, 200]]:
-			var u := PackedInt32Array(x)
-			u.resize(AIRY)
+	if ten:
+		for u: PackedInt32Array in grounds(without):
 			if uni.world.state(uni.world.compounds[slots[SEA]], t) == Chem.GAS:
 				u[SEA] = 0
+			for k in out.size():                     # (two that look the same: one kind)
+				if seen(out[k]) == seen(u):
+					u = out[k].duplicate()
+					break
 			out.append(u)
 		return out
 	for x in [[120, 35, 25], [100, 45, 35], [148, 3, 8], [198, 0, 2], [38, 160, 2], [0, 0, 200]]:
@@ -278,6 +365,8 @@ func ground() -> Array:
 ## Units of slots 0-11 as a block that is drawn and walked on (EvoBlocks's four bytes): store, sea,
 ## living matter (+ 64: much shell, + 128: ore), all the rest. (As the shader's see().)
 func seen(u: PackedInt32Array) -> int:
+	if ten and u[GLASS] * 2 > Blocks.FULL:
+		return Blocks.pack(0, u[SEA], 0, 255)
 	var w := u[SHELL]
 	for s in range(4, AIRY):
 		w += u[s]
@@ -286,6 +375,11 @@ func seen(u: PackedInt32Array) -> int:
 		var ice: bool = frozen and u[STORE] + u[SEA] + u[BODY] + w >= Blocks.SOLID
 		return Blocks.pack(250, 250, 250, 250) if ice else Blocks.pack(u[STORE], u[SEA], z, w)
 	return Blocks.pack(u[STORE], u[SEA], z + (64 if u[SHELL] * 4 > w else 0) + (128 if (u[ORE] + (u[SULFIDE] if ten else 0)) * 5 > w * 2 else 0), w)
+
+
+## Units of vapour the air holds at temperature k. The nearer to it, the slower water dries.
+static func holds(k: float) -> float:
+	return HOLDS * pow(2.0, (k - 250.0) / HOLDS_K)
 
 
 ## All that for the shader: see `book` there.
@@ -302,13 +396,15 @@ func book() -> PackedByteArray:
 	for s in range(AIRY, SLOTS):
 		if amount(LIGHT, s) < 0:
 			gas = s
-	for v in [int(not recipes[HARDEN].is_empty()), DARK if ten else ORE, gas, PHOSPHATE if ten else 0, int(ten and life), 0, 0, 0]:
+	for v in [int(not recipes[HARDEN].is_empty()), DARK if ten else ORE, gas, PHOSPHATE if ten else 0, int(ten and life), int(ten), 0, 0]:
 		out.put_32(v)
 	for u in ground():
 		for v in u:
 			out.put_32(v)
 	for u in ground():
 		out.put_32(seen(u))
+	for s in AIRY:                                 # how hard each is: what wears slowly
+		out.put_float(Mat.of(uni.world, slots[s]).hard if slots[s] >= 0 else 0.0)
 	return out.data_array
 
 
