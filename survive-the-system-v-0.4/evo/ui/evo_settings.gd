@@ -34,7 +34,8 @@ const RULE_INFO := {
 	"fly_height": "Cruising height at flight 1",
 	"soil_per_cell": "Of each element per 4 x 4 m of ground, at the start (restart, new ground)",
 	"seed_keep": "An adult plant's seeds are paid from its spare energy: it keeps this share of its energy store (energy_cap x its mass) and puts what it has above it into seeds, at most its growth gene x grow_rate x its mass per second (like its body's growth), and only as the soil under it gives the elements. Each unit of seed mass costs grow_cost + child_energy. A plant that earns more makes more seeds; seeds never put it in debt. Litter: how many it releases at once. 0.5: it seeds once its store is half full; 0: it spends all it earns, with no buffer for shade or night; 1: it seeds only what its full store can't hold",
-	"energy_cap": "Energy a body can hold, per unit of mass: income above it is lost (a newborn keeps the rest of what it was given as its seed reserve, see child_energy)",
+	"element_cap": "Elements a body can hold beyond its own (its stock), per unit of mass. Its next life stage's body and its seeds are made from it, so a jump can add at most this x its mass (5: up to 6 x heavier). It goes back to the soil with its body when it dies",
+	"energy_cap": "Energy a body can hold, per unit of mass: income above it is lost. A next life stage must fit: grow_cost x the extra mass + the share it keeps (stage_reserve) of the next body's store (10, 2 and 0.2: up to 3 x heavier). The designer warns (a newborn keeps the rest of what it was given as its seed reserve, see child_energy)",
 	"bite_rate": "Mass bitten per second, x bite gene x size",
 	"food_energy": "Energy per unit of digested mass",
 	"scent_scale": "How strong a smell reads (food scent input)",
@@ -524,7 +525,7 @@ const RULE_GROUPS := [
 	["Growth and soil", "Building a body from the soil, and dead bodies going back to it.",
 			["grow_rate", "grow_cost", "uptake_rate", "decay_rate"]],
 	["Energy and offspring", "What a body holds, what each offspring gets, where it lands and sprouts, how it varies.",
-			["energy_cap", "seed_keep", "child_energy", "seed_reach", "germ_window", "mutation_scale", "linked_mutation", "stage_mutation"]],
+			["energy_cap", "element_cap", "seed_keep", "child_energy", "seed_reach", "germ_window", "mutation_scale", "linked_mutation", "stage_mutation"]],
 	["Animals", "Moving, flying, eating, smelling.",
 			["move_cost", "flight_cost", "max_speed", "fly_height", "bite_rate", "food_energy", "scent_scale"]],
 ]

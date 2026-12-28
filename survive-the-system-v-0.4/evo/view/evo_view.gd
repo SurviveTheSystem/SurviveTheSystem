@@ -100,12 +100,18 @@ uniform float top_scale = 1.0;
 uniform float core_share = 0.0;                // the world's rules (EvoLight.solid_hit)
 uniform float core_min = 0.0;
 uniform float top_thickness = 0.0;
+uniform bool land_on = false;                  // on a terrain (EvoWorld.land): lifted to its ground
+uniform sampler2D land_tex : filter_linear, repeat_enable;
+uniform vec2 land_span = vec2(200.0);
 
 void vertex() {
 	// The instance's size (its scale) and place; the quad turned to the camera
 	vec3 sc = vec3(MODEL_MATRIX[0].x, MODEL_MATRIX[1].y, MODEL_MATRIX[2].z) * size_scale;
 	float top = MODEL_MATRIX[1].y;
 	vec4 origin = MODEL_MATRIX[3];
+	if (land_on) {
+		origin.y += textureLod(land_tex, origin.xz / land_span + 0.5 / 256.0, 0.0).r;
+	}
 	float ground = origin.y - 0.5 * top;
 	mat4 basis;
 	mat4 upright = mat4(vec4(normalize(cross(vec3(0.0, 1.0, 0.0), INV_VIEW_MATRIX[2].xyz)), 0.0),
@@ -185,6 +191,8 @@ var _slab_mat := ShaderMaterial.new()          # top + body: their solid tops (r
 var _slabs: Array[MultiMeshInstance3D] = []    # ... and again, as solid tops
 var _solid := Vector3(-1.0, -1.0, -1.0)        # the world's core_share, size_step, top_thickness drawn
 var _buf := PackedFloat32Array()
+var _land: RefCounted = null                   # the terrain drawn on, over _land_span m
+var _land_span := Vector2.ZERO
 var _still_timer := 0.0
 var _chunk := 0                                # plants: the next part to redraw
 var _redraw_all := true
@@ -237,6 +245,26 @@ func _sync_solid() -> void:
 	_param("core_min", v.y)
 	_param("top_thickness", v.z)
 	_apply_plant_shape()
+
+
+## The terrain under the shown world, if any.
+func _sync_land() -> void:
+	var l: RefCounted = world.land
+	if l == _land and world.size == _land_span:
+		return
+	_land = l
+	_land_span = world.size
+	_param("land_on", l != null)
+	if l != null:
+		_param("land_tex", l.height_tex())
+		_param("land_span", world.size)
+	for m in [_movers] + _still + _lids + _slabs:  # (else hidden when their flat place is off screen)
+		m.extra_cull_margin = maxf(l.top(), -l.bottom()) if l != null else 0.0
+
+
+## The ground's height at a place of the shown world (0: flat).
+func ground(p: Vector3) -> float:
+	return world.land.height_at(p.x, p.z, world.size) if world != null and world.land != null else 0.0
 
 
 func _ready() -> void:
@@ -396,6 +424,7 @@ func _process(delta: float) -> void:
 	if runner != null:
 		runner.sync()                             # the worlds' steps are done: safe to read
 	_sync_solid()
+	_sync_land()
 	_draw_flash()
 	# Plants: one part every still_every / CHUNKS seconds (every part on a new world)
 	var parts := PackedInt32Array()
@@ -459,6 +488,8 @@ func _draw_flash() -> void:
 			for k in 48:
 				var a := TAU * k / 48.0
 				pts.append(Vector3(c.x + cos(a) * rad, 0.05, c.z + sin(a) * rad))
+		for k in pts.size():
+			pts[k].y += ground(pts[k])
 		for k in pts.size():                      # (3 rings, a little apart: a thicker line)
 			for o in [0.0, 0.15, 0.3]:
 				var a: Vector3 = pts[k]
@@ -470,6 +501,154 @@ func _draw_flash() -> void:
 				_flash_mesh.surface_set_color(col)
 				_flash_mesh.surface_add_vertex(b + cb)
 	_flash_mesh.surface_end()
+
+
+# --- the agent under the mouse (Inspect) ------------------------------------------------------
+# The mouse ray against every agent's shape as drawn (SHADER above): the first one it meets is
+# picked. If it meets none, the one it passes closest to, within PICK_MISS pixels.
+
+const PICK_N := 24
+const PICK_MISS := 12.0
+
+
+## The mouse ray at this screen point and how agents are drawn, as both engines' pick reads it:
+## 0 origin, 3 direction, 6 camera's right, 9 its up, 12 size_scale, 13 body_scale,
+## 14 top_scale, 15 plant_shape, 16 round, 17 y billboard, 18 core_share, 19 least core,
+## 20 movers shown, 21 plants shown, 22 the largest miss (m per m away), 23 top_thickness.
+func pick_params(cam: Camera3D, screen: Vector2) -> PackedFloat32Array:
+	_sync_solid()
+	var o := cam.project_ray_origin(screen)
+	var d := cam.project_ray_normal(screen)
+	var X := cam.global_basis.x.normalized()
+	var Y := cam.global_basis.y.normalized()
+	var miss := d.angle_to(cam.project_ray_normal(screen + Vector2(PICK_MISS, 0.0)))
+	return PackedFloat32Array([o.x, o.y, o.z, d.x, d.y, d.z, X.x, X.y, X.z, Y.x, Y.y, Y.z,
+			size_scale, body_scale, top_scale, plant_shape, float(round_shape), float(billboard_y),
+			_solid.x, _solid.y, float(show_movers), float(show_still), miss, _solid.z])
+
+
+## The agent drawn under this screen point; -1 = none.
+func pick(cam: Camera3D, screen: Vector2) -> int:
+	if world == null:
+		return -1
+	var pp := pick_params(cam, screen)
+	if world.land != null:
+		return _pick_on_land(pp)
+	if world.engine != null:
+		return world.engine.pick(pp)
+	var best := -1
+	var best_k := 1e30
+	for i in world.pop.count:
+		var k := _agent_key(pp, i)
+		if k < best_k:
+			best_k = k
+			best = i
+	return best
+
+
+## The same on a terrain: the agents are lifted by their ground, so the ray goes down as much.
+## How much: the ground of each crest it passes, then of where it lands (nearest first); from
+## there, the ground of the agent found, until they agree.
+func _pick_on_land(pp: PackedFloat32Array) -> int:
+	var o := Vector3(pp[0], pp[1], pp[2])
+	var d := Vector3(pp[3], pp[4], pp[5])
+	var got: Array = world.land.hit(o, d, world.size)
+	for start: Vector3 in got[2] + [got[1]]:
+		var i := _pick_lifted(pp, o.y, ground(start))
+		if i < 0:
+			continue
+		var p := world.pop.pos[i]
+		var r := maxf(world.pop.size[i], 1.0)
+		if got[0] and (p + Vector3(0, ground(p), 0) - o).dot(d) > (got[1] - o).dot(d) + 2.0 * r:
+			continue                              # (behind the hill: not seen)
+		return i
+	return -1
+
+
+func _pick_lifted(pp: PackedFloat32Array, eye: float, lift: float) -> int:
+	var i := -1
+	for k in 6:
+		pp[1] = eye - lift
+		var j := -1
+		if world.engine != null:
+			j = world.engine.pick(pp)
+			if j >= 0:
+				world.engine.pull_agent(world, j)
+		else:
+			var best_k := 1e30
+			for a in world.pop.count:
+				var key := _agent_key(pp, a)
+				if key < best_k:
+					best_k = key
+					j = a
+		if j < 0:
+			break
+		i = j
+		var h := ground(world.pop.pos[i])
+		if absf(h - lift) < 0.02:
+			break
+		lift = h
+	return i
+
+
+## Agent i's key (as the GPU's pick_key): how far the ray meets it; over 1e6: a near miss
+## (more: further off); 1e30: none.
+func _agent_key(pp: PackedFloat32Array, i: int) -> float:
+	var p := world.pop
+	var st := p.state[i]
+	if st == EvoPopulation.FREE:
+		return 1e30
+	var mover := st == EvoPopulation.ALIVE and p.tier[i] == 1
+	if pp[20 if mover else 21] < 0.5:             # (its layer is hidden)
+		return 1e30
+	var sw := maxf(p.size[i], 0.15)
+	var sh := sw
+	if p.gene(i, "photo") > 0.05:
+		var bd := EvoLight.body(p.genome, i * p.genes, p.size[i], world.light.lme)
+		sw = maxf(2.0 * bd.z, 0.15)
+		sh = maxf(bd.w, 0.15)
+	var q := p.pos[i]
+	var X := Vector3(pp[6], pp[7], pp[8])
+	var U := Vector3.UP
+	var sc := pp[12]
+	if mover or pp[15] < 0.5:                     # one shape
+		return _quad_key(pp, q + U * sh * 0.5, X, U if pp[17] > 0.5 else Vector3(pp[9], pp[10], pp[11]),
+				0.5 * sw * sc, 0.5 * sh * sc, pp[16] > 0.5)
+	var r := 0.5 * sw * sc
+	var bh := sh * sc
+	var top := r * pp[14]
+	var bw := (maxf(pp[18] * r, minf(pp[19] * 0.5 * sc, r)) if pp[18] > 0.0 else r) * pp[13]
+	var k := _quad_key(pp, q + U * bh * 0.5, X, U, bw, bh * 0.5, false)   # its body
+	k = minf(k, _quad_key(pp, q + U * (bh + 0.01), Vector3.RIGHT, Vector3.FORWARD, top, top, true))   # its top
+	var th := minf(pp[23] * sc, bh)
+	if th > 0.0:                                  # its solid top
+		k = minf(k, _quad_key(pp, q + U * (bh - th * 0.5), X, U, top, th * 0.5, false))
+	return k
+
+
+## The ray's key on a quad (or ellipse) centred at c: axes X and Y, half sizes hw and hh.
+static func _quad_key(pp: PackedFloat32Array, c: Vector3, X: Vector3, Y: Vector3, hw: float, hh: float, rnd: bool) -> float:
+	var o := Vector3(pp[0], pp[1], pp[2])
+	var d := Vector3(pp[3], pp[4], pp[5])
+	var n := X.cross(Y)
+	var dn := d.dot(n)
+	if absf(dn) < 1e-5:
+		return 1e30
+	var t := (c - o).dot(n) / dn
+	if t <= 0.0:
+		return 1e30
+	var v := o + d * t - c
+	var x := v.dot(X)
+	var y := v.dot(Y)
+	var miss := 0.0
+	if rnd:
+		var r := Vector2(x / hw, y / hh).length()
+		miss = 0.0 if r <= 1.0 else Vector2(x, y).length() * (1.0 - 1.0 / r)
+	else:
+		miss = Vector2(maxf(absf(x) - hw, 0.0), maxf(absf(y) - hh, 0.0)).length()
+	if miss <= 0.0:
+		return t
+	return 1e6 * (1.0 + miss / t) if miss / t <= pp[22] else 1e30
 
 
 ## A multimesh from an instance buffer made on the GPU ([data, how many]).

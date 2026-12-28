@@ -52,9 +52,8 @@ var scent_dir: Array[Vector3] = []          # direction of the best food smell
 var inputs: Array[float] = []             # NI brain inputs per agent (last think)
 var light: Array[float] = []              # shade (0..1): light passing the leaves above it (EvoLight)
 var reserve: Array[float] = []            # its seed reserve: energy it was born with above its cap, used when it runs short
-var seed_store: Array[float] = []         # its litter store: offspring mass built for its next litter (once full size, filled at its growth rate: a plant from the soil, a mover from food and roots); its elements are in elem
 var share: Array[float] = []              # its share of what its layer makes (1: alone; 1/n: n crowns as tall)
-var build: Array[float] = []              # its building store: matter gathered for its next life stage's body (a plant: from the soil, a mover: from food); its elements are in elem
+var stock: Array[float] = []              # its element stock: matter it holds beyond its body (at most rule element_cap x its mass), for its next life stage's body and its seeds (from the soil, from food); its elements are in elem
 var stage_t: Array[float] = []            # time (s) in its current life stage
 var brood: Array[int] = []                # children made so far: picks its next child's mutations, the same until it can pay for it
 
@@ -71,8 +70,8 @@ const PER_AGENT := [
 	["stage", 1, 0], ["nstages", 1, 1], ["age", 1, 0.0], ["lineage", 1, 0], ["parent", 1, -1], ["born", 1, 0], ["clade", 1, -1],
 	["mode", 1, 0], ["food", 1, -1], ["threat", 1, -1], ["wander", 1, 0.0],
 	["kin_off", 1, Vector3.ZERO], ["scent_dir", 1, Vector3.ZERO], ["inputs", NI, 0.0],
-	["light", 1, 1.0], ["share", 1, 1.0], ["reserve", 1, 0.0], ["seed_store", 1, 0.0], ["_mover_at", 1, -1],
-	["build", 1, 0.0], ["stage_t", 1, 0.0], ["brood", 1, 0],
+	["light", 1, 1.0], ["share", 1, 1.0], ["reserve", 1, 0.0], ["_mover_at", 1, -1],
+	["stock", 1, 0.0], ["stage_t", 1, 0.0], ["brood", 1, 0],
 ]
 
 var _free := PackedInt32Array()                # reusable slots
@@ -146,6 +145,8 @@ func spawn(g: PackedFloat32Array, p: Vector3, body: PackedFloat32Array, e: float
 ## Agent i dies: a corpse on the ground (EvoWorld.kill calls this, then tells the systems).
 func die(i: int) -> void:
 	state[i] = CORPSE
+	biomass[i] += stock[i]                        # its stock goes with its body: back to the soil as it decays, or eaten
+	stock[i] = 0.0
 	vel[i] = Vector3.ZERO
 	var q := pos[i]
 	q.y = 0.0
@@ -173,8 +174,7 @@ func _reset(i: int) -> void:
 	light[i] = 1.0
 	share[i] = 1.0
 	reserve[i] = 0.0
-	seed_store[i] = 0.0
-	build[i] = 0.0
+	stock[i] = 0.0
 	stage_t[i] = 0.0
 	kids[i] = 0
 	brood[i] = 0

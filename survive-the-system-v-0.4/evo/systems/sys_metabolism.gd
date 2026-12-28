@@ -17,11 +17,8 @@ var _mob := EvoRegistry.index_of("mobility")
 var _fly := EvoRegistry.index_of("flight")
 var _def := EvoRegistry.index_of("defence")
 var _maxs := EvoRegistry.index_of("max_size")
-var _seeds := EvoRegistry.index_of("seeds")
-var _sres := EvoRegistry.index_of("stage_reserve")
 var _growth := EvoRegistry.index_of("growth")
 var _comp := EvoRegistry.index_of("comp_0")      # comp_0 .. comp_N-1 follow each other
-var _litter := EvoRegistry.index_of("litter")
 var _aging := EvoRegistry.index_of("age_speed")
 
 
@@ -44,9 +41,7 @@ var _energy: Array[float] = []
 var _elem: Array[float] = []
 var _biomass: Array[float] = []
 var _size: Array[float] = []
-var _stage: Array[int] = []
-var _build: Array[float] = []                    # per agent: its building store (next stage's matter)
-var _pop: EvoPopulation
+var _stock: Array[float] = []                    # per agent: its element stock
 var _comp_v := PackedFloat32Array()
 var _shade: Array[float] = []                    # per agent: canopy shade (EvoLight)
 var _share: Array[float] = []                    # per agent: its share of its layer (EvoLight)
@@ -61,8 +56,6 @@ var _age_save := 0.5                              # aging_max_saving
 var _shh := 0.9                                  # shape_height
 var _shslope := 0.8                              # shape_slope
 var _shk := 1.2                                  # shape_strictness
-var _child_e := 6.0                               # child_energy
-var _store: Array[float] = []
 var _lme := 0.5                                   # leaf_mass_exp
 var _excl := false                                # plants take room (EvoWorld.solid)
 var _move_c := 0.0
@@ -73,7 +66,7 @@ var _grow_rate := 0.0
 var _uptake_rate := 0.0
 var _grow_cost := 1.0
 var _cap := 0.0
-var _keep := 0.5                                 # seed_keep: share of its store an adult plant keeps
+var _ecap := 5.0                                 # element_cap
 var _inv_speed := 0.0
 
 
@@ -91,9 +84,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_elem = p.elem
 	_biomass = p.biomass
 	_size = p.size
-	_stage = p.stage
-	_build = p.build
-	_pop = p
+	_stock = p.stock
 	_comp_v.resize(EvoRegistry.ELEMENTS)
 	_sun = w.soil.light
 	_rate = r.photo_rate
@@ -110,8 +101,6 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_shh = maxf(float(r.get("shape_height", 0.9)), 1e-3)
 	_shslope = float(r.get("shape_slope", 0.8))
 	_shk = float(r.get("shape_strictness", 1.2))
-	_child_e = float(r.child_energy)
-	_store = p.seed_store
 	_move_c = r.move_cost
 	_fly_c = r.flight_cost
 	_def_c = r.defence_cost
@@ -122,7 +111,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_uptake_rate = r.uptake_rate
 	_grow_cost = maxf(r.grow_cost, 1e-6)
 	_cap = r.energy_cap
-	_keep = float(r.get("seed_keep", 0.5))
+	_ecap = float(r.get("element_cap", 5.0))
 	_inv_speed = 1.0 / maxf(r.max_speed, 0.01)
 	var G := p.genes
 
@@ -200,32 +189,17 @@ func tick(w: EvoWorld, dt: float) -> void:
 				+ mass * (def_step * gen[o + _def]
 					+ mob_step * gen[o + _mob] + fly_step * gen[o + _fly]))
 		# Its body is its life stage's (it changes only at a stage jump: sys_lifecycle). Below
-		# it (bitten): it heals back to it, continuously. Then: its building store fills (the
-		# next stage's extra matter) and, in a stage that makes seeds, its seeds, paid from its
-		# spare energy: what it has above seed_keep x its store's size (energy_cap x its mass)
-		# goes into seed mass, at most its growth gene x grow_rate x its mass per s and as the
-		# soil under it gives the elements. Each unit costs grow_cost + child_energy (the
-		# energy each seed carries): a plant that earns more makes more seeds, and seeds never
-		# put it in debt. A litter's worth in its store: it breeds (sys_reproduction). A seed
-		# is a newborn with its first stage's body.
+		# it (bitten): it heals back to it, continuously. Whole: its element stock fills, up to
+		# element_cap x its mass; its next body (sys_lifecycle) and its seeds (sys_reproduction)
+		# are made from it, and paid from its energy then.
 		if e > 0.0 and gen[o + _uptake] > 0.0:
 			e = _grow(i, o, mass, s * s, e, step, adult)
-		var jump_e := _fill_build(i, o, mass, adult, s * s, step)
-		if mass >= adult * 0.999 and gen[o + _seeds] >= 0.5:   # seeds: once healed, in a seeding stage
-			var per := _grow_cost + _child_e
-			var lit := _pop.stage_mass(i, 0, _lme) * maxi(int(gen[o + _litter]), 1)
-			var spare := e - _keep * biomass[i] * cap
-			# (up to 20 litters held: it releases every whole litter it holds, sys_reproduction)
-			var want := minf(minf(gen[o + _growth] * _grow_rate * mass * step, spare / per), 20.0 * lit - _store[i])
-			if want > 1e-6:
-				var built := _build_seed(i, o, want)
-				_store[i] += built
-				e -= built * per
+		_fill_stock(i, o, mass, adult, s * s, step)
 		if e < 0.0 and reserve[i] > 0.0:              # short: its seed reserve pays
 			var take := minf(reserve[i], -e)
 			e += take
 			reserve[i] -= take
-		e = minf(e, maxf(biomass[i] * cap, jump_e))   # a full belly holds no more (or what its next jump needs)
+		e = minf(e, biomass[i] * cap)             # its store holds no more
 		energy[i] = e
 		if e < 0.0:
 			if i == w.immortal:
@@ -262,22 +236,12 @@ func _mover(i: int, o: int, step: float) -> void:
 	var adult := EvoLight.adult_mass(_gen, o, _lme)
 	if e > 0.0 and _gen[o + _uptake] > 0.0:
 		e = _grow(i, o, mass, s * s, e, step, adult)
-	var jump_e := _fill_build(i, o, mass, adult, s * s, step)
-	# In a stage that makes seeds: its litter fills at its growth rate, as a plant's, here
-	# from the soil if it has roots (and from what it eats: sys_act), at grow_cost +
-	# child_energy per unit
-	if _gen[o + _uptake] > 0.0 and mass >= adult * 0.999 and _gen[o + _seeds] >= 0.5:
-		var lit := _pop.stage_mass(i, 0, _lme) * maxi(int(_gen[o + _litter]), 1)
-		var want := minf(_gen[o + _growth] * _grow_rate * lit * step, 2.0 * lit - _store[i])
-		if want > 1e-6:
-			var built := _build_seed(i, o, want)
-			_store[i] += built
-			e -= built * (_grow_cost + _child_e)
+	_fill_stock(i, o, mass, adult, s * s, step)
 	if e < 0.0 and _reserve[i] > 0.0:               # short: its reserve pays
 		var take := minf(_reserve[i], -e)
 		e += take
 		_reserve[i] -= take
-	e = minf(e, maxf(_biomass[i] * _cap, jump_e))
+	e = minf(e, _biomass[i] * _cap)
 	_energy[i] = e
 	if e < 0.0:
 		if i == _w.immortal:
@@ -287,13 +251,17 @@ func _mover(i: int, o: int, step: float) -> void:
 			_w.kill(i, "starved")
 
 
-## Growth with elements from the soil under it, in the body's proportions (composition
-## genes): a plant towards its adult mass (its life stages come with age), a mover towards
-## this stage's. Exclusion (rule): a plant only grows if its new body touches no other
-## plant (EvoWorld.fits); if it would, it stays as it is. Returns the energy left.
-## Seed mass built into a plant's seed store: elements from the soil under it, in its body's
-## proportions (they join its elements: its seeds take them when it breeds). Returns how much.
-func _build_seed(i: int, o: int, want: float) -> float:
+## Its element stock: once its body is whole, matter comes in from the soil under it through
+## its roots (uptake x uptake_rate x size² per s), at most its growth gene x grow_rate x its
+## mass per s, in its body's proportions, until it holds element_cap x its mass. (What a
+## mover eats fills it too: sys_act.)
+func _fill_stock(i: int, o: int, mass: float, adult: float, leaf: float, step: float) -> void:
+	if mass < adult * 0.999 or _gen[o + _uptake] <= 0.0:
+		return
+	var want := minf(minf(_gen[o + _growth] * _grow_rate * mass * step, _ecap * mass - _stock[i]),
+			_gen[o + _uptake] * _uptake_rate * leaf * step)
+	if want <= 1e-6:
+		return
 	var N := EvoRegistry.ELEMENTS
 	var total := 0.0
 	for k in N:
@@ -302,30 +270,7 @@ func _build_seed(i: int, o: int, want: float) -> float:
 	total = maxf(total, 1e-6)
 	for k in N:
 		_comp_v[k] /= total
-	return _soil.grow_into(_soil.cell_at(_pos[i]), _comp_v, want, _elem, i * N)
-
-
-## Its building store: once its body is whole, matter for its next life stage's extra mass
-## (if bigger) comes in from the soil under it, through its roots (uptake x uptake_rate x
-## size² per s), at most its growth gene x grow_rate x its mass per s, in its body's
-## proportions (no energy now: it pays grow_cost per unit at the jump). A mover without
-## roots fills it from food (sys_act). Returns the energy its next jump needs (its cost +
-## stage_reserve x the next body's store), 0 if none: its store can hold that much.
-func _fill_build(i: int, o: int, mass: float, adult: float, leaf: float, step: float) -> float:
-	var s := _stage[i]
-	if s >= _pop.nstages[i] - 1:
-		return 0.0
-	var m2 := _pop.stage_mass(i, s + 1, _lme)
-	var need := m2 - mass
-	var jump_e := maxf(need, 0.0) * _grow_cost + _gen[o + _sres] * _cap * m2
-	need -= _build[i]
-	if need <= 1e-6 or mass < adult * 0.999 or _gen[o + _uptake] <= 0.0:
-		return jump_e
-	var want := minf(minf(_gen[o + _growth] * _grow_rate * mass * step, need),
-			_gen[o + _uptake] * _uptake_rate * leaf * step)
-	if want > 1e-6:
-		_build[i] += _build_seed(i, o, want)
-	return jump_e
+	_stock[i] += _soil.grow_into(_soil.cell_at(_pos[i]), _comp_v, want, _elem, i * N)
 
 
 ## Healing: a body below its life stage's (bitten) grows back to it, with elements from the

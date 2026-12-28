@@ -48,6 +48,36 @@ static func adult_mass(g: PackedFloat32Array, rules := {}) -> float:
 	return EvoLight.adult_mass(g, 0, leaf_exp(rules))
 
 
+## What a body of mass m can hold: x = elements beyond its own (its stock: rule element_cap),
+## y = energy (rule energy_cap).
+static func holds(m: float, rules: Dictionary) -> Vector2:
+	return Vector2(float(rules.get("element_cap", 5.0)), float(rules.energy_cap)) * m
+
+
+## What a body of mass m must have in its stores to become one of mass m2 (its next life
+## stage): x = elements (the extra mass), y = energy (grow_cost x that + its gene stage_reserve
+## x the next body's energy store). Nothing for a smaller body.
+static func jump_needs(m: float, m2: float, reserve: float, rules: Dictionary) -> Vector2:
+	if m2 <= m:
+		return Vector2.ZERO
+	return Vector2(m2 - m, (m2 - m) * float(rules.grow_cost) + reserve * float(rules.energy_cap) * m2)
+
+
+## Can its stores ever hold `need`? (a hair more: float rounding)
+static func can_hold(m: float, need: Vector2, rules: Dictionary) -> bool:
+	var h := holds(m, rules)
+	return need.x <= h.x * 1.00001 + 1e-4 and need.y <= h.y * 1.00001 + 1e-4
+
+
+## Offspring mass a body of mass m can pay now, from its stock and energy: what they hold
+## above what its next jump needs (`keep`: jump_needs, or nothing if there is none or its
+## stores can never hold it) and, for energy, above seed_keep x its store. (sys_reproduction,
+## evo_gpu_shader k_repro)
+static func seed_mass(m: float, stock: float, e: float, keep: Vector2, rules: Dictionary) -> float:
+	var per := maxf(float(rules.grow_cost) + float(rules.child_energy), 1e-6)
+	return minf(stock - keep.x, (e - maxf(float(rules.get("seed_keep", 0.5)) * holds(m, rules).y, keep.y)) / per)
+
+
 ## A child's mass: born with its first life stage's body (g: the whole genome).
 static func child_mass(g: PackedFloat32Array, rules := {}) -> float:
 	return adult_mass(EvoGenome.stage(g, 0), rules)
@@ -195,17 +225,17 @@ static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	d["litter_cost"] = child * litter * (float(rules.grow_cost) + float(rules.child_energy))
 	d["reach"] = float(rules.get("seed_reach", 5.0)) / pow(maxf(child, 1e-6), 1.0 / 3.0)   # how far beyond its crown its offspring land, at most
 	d["spread"] = body_at(g, d["mass"], rules).z + d["reach"]   # from its centre: 0 .. this
-	# what its seeds draw per second once full size: a plant, from its spare energy (its net,
-	# once its store is past seed_keep), at most growth x grow_rate x its mass of seed per s; a
-	# mover, at its growth rate x its litter's mass (a fixed draw)
+	# what its seeds draw per second once full size: its spare energy (its net, once its store
+	# is past seed_keep), at most what its stock takes in: growth x grow_rate x its mass per s,
+	# and its roots (an eater: its food, not counted here)
 	var per := float(rules.grow_cost) + float(rules.child_energy)
-	var rate := gene(g, "growth") * float(rules.grow_rate)
+	var rate := gene(g, "growth") * float(rules.grow_rate) * m
+	if gene(g, "bite") <= 0.05:
+		rate = minf(rate, gene(g, "uptake") * float(rules.uptake_rate) * pow(m, 2.0 / 3.0))
 	if gene(g, "seeds") < 0.5:
 		d["seed_draw"] = 0.0                      # (this stage makes no seeds)
-	elif is_plant(g):
-		d["seed_draw"] = clampf(d["net"], 0.0, rate * d["mass"] * per)
 	else:
-		d["seed_draw"] = child * litter * per * rate
+		d["seed_draw"] = clampf(d["net"], 0.0, rate * per)
 	d["litter_time"] = child * litter * per / d["seed_draw"] if d["seed_draw"] > 1e-9 else -1.0
 	return d
 
@@ -314,10 +344,10 @@ static func compute(g: PackedFloat32Array) -> Dictionary:
 ## One agent's life from birth, in steps of `dt` seconds (plenty of soil; the light, food
 ## and time spent moving / eating of `env`), through its life stages (g: the whole genome,
 ## EvoGenome) as the engines run them (sys_metabolism, sys_act, sys_lifecycle): born with its
-## first stage's body; in each stage its body stays, energy comes in, its building store
-## fills (roots, food) and, if the stage makes seeds, its seed store; it jumps to its next
-## stage after stage_time once its store holds the extra matter and it can pay it and keep
-## stage_reserve of the next store. Returns the curves (t, mass, energy, births) and what
+## first stage's body; in each stage its body stays, energy comes in, its element
+## stock fills (roots, food; at most element_cap x its mass); it jumps to its next stage after
+## stage_time once its stock holds the extra matter and it can pay it and keep stage_reserve of
+## the next store; what is left over makes seeds, if the stage makes them. Returns the curves (t, mass, energy, births) and what
 ## happened: when it reached its last stage, first bred, how many offspring, how it ended.
 ## in_debt: it doesn't die when its energy runs out: it goes on (to its lifespan) paying in
 ## debt; "debt" is what it owes at the end (the Designer's energy totals).
@@ -344,9 +374,8 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var soil_short := false
 	var m := child
 	var e := child * float(rules.child_energy)
-	var store := 0.0                              # its seed store
 	var reserve := 0.0                            # its reserve (out of a seed: energy its store can't hold)
-	var build := 0.0                              # its building store (next stage's matter)
+	var stock := 0.0                              # its element stock
 	var stage := 0
 	var in_stage := 0.0
 	var t := 0.0
@@ -417,50 +446,28 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 			for k in EvoRegistry.ELEMENTS:
 				if comp[k] > 1e-6:
 					by_food = minf(by_food, d["bite_mass"] * dt * fcomp[k] / comp[k])
-		# Its building store: the next stage's extra matter (paid at the jump)
-		var jump_e := 0.0
-		if stage < n - 1 and not dorm:
-			var m2 := masses[stage + 1]
-			jump_e = maxf(m2 - m, 0.0) * grow_cost + gene(gs, "stage_reserve") * cap_r * m2
-			var need := m2 - m - build
-			if need > 1e-6:
-				var want := minf(rate * m * dt, need)
-				var got := want if ideal else minf(want, by_soil + by_food)
+		# Its element stock, up to what its body can hold
+		var hold2 := holds(m, rules)
+		var m2n := masses[stage + 1] if stage < n - 1 else 0.0   # (its next body)
+		var jump := jump_needs(m, m2n, gene(gs, "stage_reserve"), rules) if not dorm else Vector2.ZERO
+		var able := can_hold(m, jump, rules)      # (else it never leaves this stage)
+		if not dorm and stock < hold2.x - 1e-6:
+			var want := minf(rate * m * dt, hold2.x - stock)
+			var got := want if ideal else minf(want, by_soil + by_food)
+			if stock < jump.x - 1e-4 and able:    # (what its next body waits for)
 				if got >= want * 0.999:
 					b.lim_gene += dt
 				else:
 					b.lim_soil += dt
-				if got > 0.0:
-					var from_soil := minf(got, by_soil)
-					var comp := EvoGenome.composition(gs)
-					for k in EvoRegistry.ELEMENTS:
-						soil[k] -= from_soil * comp[k]
-					by_soil -= from_soil
-					by_food = maxf(by_food - (got - from_soil), 0.0)
-					build += got
-				if got < want * 0.01 and by_food <= 0.0 and gene(gs, "uptake") > 0.0 and not ideal:
-					soil_short = true
-		# Its seeds, in a stage that makes them (grow_cost + child_energy per unit of offspring
-		# mass): a plant from its spare energy (above seed_keep x its store's size), at most
-		# growth x grow_rate x its mass per s, never in debt; a mover at its growth rate x its
-		# litter's mass, from what it eats and its roots, as much as they bring
-		var litter := maxi(int(gene(gs, "litter")), 1)
-		if gene(gs, "seeds") >= 0.5 and not dorm:
-			var per := grow_cost + float(rules.child_energy)
-			var want := minf(rate * child * litter * dt, 2.0 * child * litter - store)
-			if plant:
-				var spare := e - float(rules.get("seed_keep", 0.5)) * m * cap_r
-				want = minf(minf(rate * m * dt, spare / per), 20.0 * child * litter - store)
-				if ideal:
-					want = minf(rate * m * dt, 20.0 * child * litter - store)
-			if not ideal:
-				want = minf(want, by_soil + by_food)
-			if want > 1e-6:
-				store += want
-				e -= want * per
-				b.seeds += want * per
-				s_acc += want * per
-		var hold := maxf(m * cap_r, jump_e)
+			if got > 0.0:
+				var from_soil := minf(got, by_soil)
+				var comp := EvoGenome.composition(gs)
+				for k in EvoRegistry.ELEMENTS:
+					soil[k] -= from_soil * comp[k]
+				stock += got
+			if got < want * 0.01 and by_food <= 0.0 and gene(gs, "uptake") > 0.0 and not ideal:
+				soil_short = true
+		var hold := hold2.y
 		if dorm:
 			hold = maxf(hold, e)                  # (a seed keeps what it was given)
 		if e > hold:
@@ -496,32 +503,44 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 						reserve += e - cap2
 						e = cap2
 			elif dm > 0.0:
-				go = build >= dm - 1e-4 and (ideal or e + 1e-4 >= dm * grow_cost + gene(gs, "stage_reserve") * cap_r * m2)
+				go = able and stock >= dm - 1e-4 and (ideal or e >= jump.y * 0.99999 - 1e-4)
 				if go:
-					var take := minf(dm, build)
-					build -= take
+					var take := minf(dm, stock)
+					stock -= take
 					e -= take * grow_cost
 					b.growth += take * grow_cost
 					g_acc += take * grow_cost
-				elif build >= dm - 1e-4:
+				elif able and stock >= dm - 1e-4:
 					b.lim_energy += dt                # its store is full: it waits for energy
 			if go:
 				by.append(_so_far(b, t, births))
 				m = m2
+				stock = minf(stock, holds(m, rules).x)   # (a smaller body: the rest to the soil)
 				stage += 1
 				in_stage = 0.0
 				jumps.append(t)
 				if stage == n - 1:
 					adult_at = t
-		# Breeding: once its seed store holds a litter
-		if gene(stages[stage], "seeds") >= 0.5 and gene(stages[stage], "dormant") <= 0.5:
-			var lit := maxi(int(gene(stages[stage], "litter")), 1)
-			if store >= child * lit - 1e-4:
-				births += lit
-				litters += 1
+		# Breeding (sys_reproduction): every whole litter it can pay from what its stores hold
+		# beyond its next body's needs and seed_keep
+		gs = stages[stage]
+		if gene(gs, "seeds") >= 0.5 and gene(gs, "dormant") <= 0.5:
+			var lit := maxi(int(gene(gs, "litter")), 1)
+			var keep := jump_needs(m, masses[stage + 1], gene(gs, "stage_reserve"), rules) if stage < n - 1 else Vector2.ZERO
+			if not can_hold(m, keep, rules):
+				keep = Vector2.ZERO
+			var have := stock - keep.x if ideal else seed_mass(m, stock, e, keep, rules)
+			if have >= child * lit - 1e-4:
+				var k := clampi(int(floor((have + 1e-4) / (child * lit))), 1, 20 if is_plant(gs) else 1)
+				var pay := child * lit * k * (grow_cost + float(rules.child_energy))
+				births += lit * k
+				litters += k
 				last_breed = t
 				breed_t.append(t)
-				store -= child * lit
+				stock = maxf(stock - child * lit * k, 0.0)
+				e -= pay
+				b.seeds += pay
+				s_acc += pay
 				if first_breed < 0.0:
 					first_breed = t
 		if t >= next_sample:
@@ -540,6 +559,8 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var span := max_age if is_finite(max_age) else t_max   # (its lifespan, even if it died early: starved; immortal: the run)
 	if end == "":
 		end = "lives on (end of the run)"
+	if stage < n - 1 and gene(stages[stage], "dormant") <= 0.5 and not can_hold(m, jump_needs(m, masses[stage + 1], gene(stages[stage], "stage_reserve"), rules), rules):
+		end += ", stuck in stage %d: can't store enough for the next" % (stage + 1)
 	if soil_short and adult_at < 0.0:
 		end += ", stunted: its soil cell ran out"
 	elif soil_short:
@@ -574,6 +595,41 @@ static func germ_range(g: PackedFloat32Array, rules: Dictionary) -> Vector2:
 	return Vector2(lo / wdw, lo * wdw)
 
 
+## What its stores can never hold (rules energy_cap, element_cap x its mass): each stage's next
+## body, then each seeding stage's litter.
+static func store_warnings(whole: PackedFloat32Array, rules: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
+	whole = EvoGenome.snap_size(whole, float(rules.get("size_step", 0.25)))
+	var n := EvoGenome.stage_count(whole)
+	var child := child_mass(whole, rules)
+	for k in n:
+		var g := EvoGenome.stage(whole, k)
+		if gene(g, "dormant") > 0.5:
+			continue
+		var m := adult_mass(g, rules)
+		var h := holds(m, rules)
+		var need := Vector2.ZERO
+		if k < n - 1:
+			need = jump_needs(m, adult_mass(EvoGenome.stage(whole, k + 1), rules), gene(g, "stage_reserve"), rules)
+			if not can_hold(m, Vector2(0.0, need.y), rules):
+				out.append("Stage %d can't store enough energy for stage %d: needs %.2f, holds %.2f. It never leaves stage %d." % [k + 1, k + 2, need.y, h.y, k + 1])
+			if not can_hold(m, Vector2(need.x, 0.0), rules):
+				out.append("Stage %d can't store enough elements for stage %d: needs %.2f, holds %.2f. It never leaves stage %d." % [k + 1, k + 2, need.x, h.x, k + 1])
+			if not can_hold(m, need, rules):
+				need = Vector2.ZERO
+		if gene(g, "seeds") < 0.5:
+			continue
+		var lit := child * maxi(int(gene(g, "litter")), 1)
+		var per := float(rules.grow_cost) + float(rules.child_energy)
+		var free_e := h.y - maxf(float(rules.get("seed_keep", 0.5)) * h.y, need.y)
+		var after := " beyond what stage %d needs" % (k + 2) if need.y > 0.0 else ""
+		if lit * per > free_e + 1e-4:
+			out.append("Stage %d can't store enough energy for a litter of %d: needs %.2f, has room for %.2f%s (it keeps seed_keep of its store). It makes no seeds in this stage." % [k + 1, int(gene(g, "litter")), lit * per, free_e, after])
+		if lit > h.x - need.x + 1e-4:
+			out.append("Stage %d can't store enough elements for a litter of %d: needs %.2f, has room for %.2f%s. It makes no seeds in this stage." % [k + 1, int(gene(g, "litter")), lit, h.x - need.x, after])
+	return out
+
+
 ## Why the design can't live or breed, as short sentences (empty: none found).
 static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> PackedStringArray:
 	var out := PackedStringArray()
@@ -595,6 +651,7 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 				var m2 := adult_mass(EvoGenome.stage(whole, k + 1), rules)
 				if m2 > m1 + 1e-4:
 					out.append("Stage %d is a seed (%.3f) lighter than stage %d (%.3f): a seed builds nothing (no leaves, no roots), so it never germinates. Make the seed heavier or the next stage smaller." % [k + 1, m1, k + 2, m2])
+	out.append_array(store_warnings(whole, rules))
 	if not any_seeds:
 		out.append("No life stage makes seeds: it never breeds.")
 	if n == 1:
@@ -632,9 +689,6 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 			out.append("Its seedlings sprout only in light %.2f .. %.2f: neither in the open (1) nor under two crowns (%.2f)." % [gr.x, gr.y, under * under])
 	if en["net"] < 0.0:
 		out.append("The adult loses energy (%.2f / s) even here: it starves." % en["net"])
-	elif not plant and en["net"] < en["seed_draw"]:
-		out.append("Its %s draw%s %.2f / s once full size, more than its adult makes (%.2f / s): it starves once it starts %s. A smaller or lighter litter, a slower growth, or more %s." % [
-				"seeds" if plant else "litter", "" if plant else "s", en["seed_draw"], en["net"], "seeds" if plant else "breeding", "leaf" if plant else "food"])
 	if gene(g, "uptake") > 0.0 and not eats:
 		var nu := nutrients(g, rules)
 		var short := PackedStringArray()

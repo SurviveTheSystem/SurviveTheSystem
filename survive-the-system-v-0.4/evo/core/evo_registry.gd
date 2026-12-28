@@ -22,7 +22,8 @@ class_name EvoRegistry
 
 ## Number of abstract elements: bodies, soil and food are made of them.
 const ELEMENTS := 4
-const ELEMENT_NAMES := ["α", "β", "γ", "δ"]
+const GREEK := ["α", "β", "γ", "δ"]
+static var ELEMENT_NAMES: Array = GREEK        # on a terrain with a chemistry: "α (C)"... (the lab, for the shown world)
 const ELEMENT_COLORS := [Color(0.3, 0.85, 0.35), Color(0.9, 0.35, 0.3), Color(0.35, 0.5, 0.95), Color(0.95, 0.85, 0.3)]
 
 ## Most life stages a genome can have (EvoGenome: a genome = 1..MAX_STAGES stages of
@@ -74,8 +75,8 @@ const BASE_GENES := [
 	# LIFE CYCLE
 	{"id": "growth", "group": "lifecycle", "min": 0.01, "max": 1.0, "default": 0.2, "mut": 0.05, "label": "Growth speed"},
 	# Life stages (EvoGenome: a genome is a list of stages, each a full set of these genes).
-	# Leaving this stage for the next: after at least stage_time s in it, once it can pay
-	# the next body and still keep stage_reserve x the next body's store. seeds: this stage
+	# Leaving this stage for the next: after at least stage_time s in it, once its
+	# stores (element_cap, energy_cap x its mass at most) can pay the next body and still keep stage_reserve x the next body's store. seeds: this stage
 	# makes seeds (0: it doesn't).
 	{"id": "seeds", "group": "lifecycle", "min": 0, "max": 1, "default": 1, "mut": 0.02, "int": true, "label": "Makes seeds in this stage"},
 	{"id": "stage_time", "group": "lifecycle", "min": 1.0, "max": 2000.0, "default": 20.0, "mut": 0.06, "log": true, "label": "Min time in this stage (s)"},

@@ -14,7 +14,13 @@ extends Node3D
 ## (grass, grazers, hunters).
 @export var start_empty := true
 
+const Land := preload("res://evo/core/evo_land.gd")
+const LandView := preload("res://evo/view/evo_land_view.gd")
+const LandPanel := preload("res://evo/ui/evo_land_panel.gd")
+
 var runner := EvoRunner.new()
+var land_view := LandView.new()                # the shown world's terrain (EvoWorld.land), else _ground
+var land_panel := LandPanel.new()
 var view := EvoView.new()
 var overlay := EvoOverlay.new()                # a grid drawn on the ground (soil, scent...)
 var cam := Camera3D.new()
@@ -81,6 +87,7 @@ const EYE := 0.3                               # the camera's lowest height (m)
 const PITCH_UP := 1.2                          # how far up it can look (about 70 degrees)
 var _dist := 220.0
 var _target := Vector3(100, 0, 100)
+var _lift := 0.0                               # the ground's height there (followed smoothly)
 ## Play / control (EvoWorld.take_control): the world whose agent the keys drive (null: none)
 const PLAY_LINE := 900000000                   # lineage of the Play entities
 var _ctrl_world: EvoWorld = null
@@ -101,6 +108,9 @@ func _ready() -> void:
 	add_child(overlay)
 	for k in world_count:
 		_add_world()
+	if Land.chosen != null:                       # (from the terrain editor)
+		runner.worlds[0].land = Land.chosen
+		Land.chosen = null
 	_build_ui()
 	runner.worlds_changed.connect(_on_worlds_changed)
 	_show_world(0)
@@ -163,6 +173,7 @@ func _show_world(k: int) -> void:
 	settings.world = view.world
 	strategies.world = view.world
 	perturb.world = view.world
+	land_panel.world = view.world
 	runs.world = view.world
 	analysis.world = view.world
 	_world_title.text = view.world.name
@@ -215,7 +226,7 @@ func _process(delta: float) -> void:
 		w.engine.pull_agent(w, a)
 	_marker.visible = a >= 0 and a < w.pop.count and w.pop.state[a] != EvoPopulation.FREE
 	if _marker.visible:
-		_marker.global_position = w.pop.pos[a] + Vector3(0, 0.05, 0)
+		_marker.global_position = w.pop.pos[a] + Vector3(0, view.ground(w.pop.pos[a]) + 0.05, 0)
 		var s := maxf(w.pop.size[a], 0.3) * 1.4
 		_marker.scale = Vector3(s, 1, s)
 	_update_brush()
@@ -223,6 +234,11 @@ func _process(delta: float) -> void:
 	_update_layer_info()
 	if w.size != _ground_size:
 		_fit_ground(w.size)
+	if land_view.land != w.land or land_view.span != w.size:
+		land_view.lay(w.land, w.size)
+		_ground.visible = w.land == null
+		var called: Array = w.land.element_names() if w.land != null else []
+		EvoRegistry.ELEMENT_NAMES = called if not called.is_empty() else EvoRegistry.GREEK
 	_sun.light_energy = 0.15 + w.soil.light
 
 
@@ -255,6 +271,8 @@ func _build_world_scene() -> void:
 	plane.material = gm
 	_ground.mesh = plane
 	add_child(_ground)
+	land_view.visible = false
+	add_child(land_view)
 	var ring := TorusMesh.new()
 	ring.inner_radius = 0.45
 	ring.outer_radius = 0.5
@@ -308,7 +326,8 @@ func _move_camera(delta: float) -> void:
 	# its tilt: level, then up
 	var down := minf(_pitch, 0.0)
 	var at := _target + Vector3(sin(_yaw) * cos(down), -sin(down), cos(_yaw) * cos(down)) * _dist
-	at.y = maxf(at.y, EYE)
+	_lift = lerpf(_lift, view.ground(_target), 1.0 - exp(-8.0 * delta))
+	at.y = maxf(at.y + _lift, view.ground(at) + EYE)
 	cam.global_position = at
 	cam.look_at(at + Vector3(-sin(_yaw) * cos(_pitch), sin(_pitch), -cos(_yaw) * cos(_pitch)))
 
@@ -455,6 +474,9 @@ func _over_ui() -> bool:
 
 ## The point of the ground under a screen position, or null.
 func _ground_at(screen: Vector2):
+	if view.world != null and view.world.land != null:
+		var got: Array = view.world.land.hit(cam.project_ray_origin(screen), cam.project_ray_normal(screen), view.world.size)
+		return got[1] if got[0] else null
 	return Plane(Vector3.UP, 0.0).intersects_ray(cam.project_ray_origin(screen),
 			cam.project_ray_normal(screen))
 
@@ -467,37 +489,31 @@ func _brush_radius() -> float:
 ## The ring under the mouse, for Place and Erase (hidden over the UI).
 func _update_brush() -> void:
 	_brush.visible = false
+	var on_land := view.world.land != null
+	if on_land:
+		land_view.brush(Vector3.ZERO, 0.0)
 	if _tool == TOOL_INSPECT or _tool == TOOL_NONE or _over_ui():
 		return
 	var hit = _ground_at(get_viewport().get_mouse_position())
 	if hit == null:
 		return
 	var r := maxf(_brush_radius(), 0.5)
+	if on_land:                                   # (a ring that follows the ground)
+		land_view.brush(hit, r, Color(1, 0.35, 0.3) if _tool == TOOL_ERASE else Color(0.5, 1, 0.5))
+		return
 	_brush.visible = true
 	_brush.global_position = hit + Vector3(0, 0.08, 0)
 	_brush.scale = Vector3(r, 1, r)
 	_brush_mat.albedo_color = Color(1, 0.35, 0.3, 0.85) if _tool == TOOL_ERASE else Color(0.5, 1, 0.5, 0.7)
 
 
-## Inspect: the closest agent to a point of the ground (alive first, else a corpse; -1:
-## none within 4 m). GPU: that one agent is read back.
-func _pick_at(w: EvoWorld, hit: Vector3) -> int:
-	var best := -1
-	var best_d := 4.0
+## Inspect: the agent drawn under this screen point (EvoView.pick; -1: none).
+## GPU: that one agent is read back.
+func _pick_at(w: EvoWorld, screen: Vector2) -> int:
+	var i := view.pick(cam, screen)
 	if w.engine != null:
-		best = w.engine.nearest(w, hit)
-		w.engine.pull_agent(w, best)
-		return best
-	for i in w.pop.count:
-		if w.pop.state[i] == EvoPopulation.FREE:
-			continue
-		var d: float = w.delta(hit, w.pop.pos[i]).length() - w.pop.size[i] * 0.5
-		if w.pop.state[i] == EvoPopulation.CORPSE:
-			d += 1.0
-		if d < best_d:
-			best_d = d
-			best = i
-	return best
+		w.engine.pull_agent(w, i)
+	return i
 
 
 ## Inspect: a ring on the agent a click would pick (on a plant's crown, at its top), a few
@@ -518,25 +534,25 @@ func _update_hover(delta: float) -> void:
 
 ## The ring on the agent a click at this screen point would pick (hidden if none).
 func _hover_at(m: Vector2) -> void:
-	var hit = _ground_at(m)
 	var w := view.world
-	if hit == null or w == null:
+	if w == null:
 		_hover.visible = false
 		return
 	runner.sync()
-	var i := _pick_at(w, hit)
+	var i := _pick_at(w, m)
 	_hover.visible = i >= 0 and i < w.pop.count and w.pop.state[i] != EvoPopulation.FREE
 	if not _hover.visible:
 		return
 	var p := w.pop.pos[i]
 	var r := maxf(w.pop.size[i], 0.3) * 0.75
-	var y := p.y + 0.08
+	var up := view.ground(p)
+	var y := p.y + up + 0.08
 	var G := w.pop.genes
 	if w.pop.state[i] == EvoPopulation.ALIVE and w.pop.tier[i] == 0 \
 			and w.pop.genome[i * G + EvoRegistry.index_of("photo")] > 0.05:
 		var bd := EvoLight.body(w.pop.genome, i * G, w.pop.size[i], w.light.lme)
 		r = maxf(bd.z, 0.3) * 1.08                # its crown's edge, at its top
-		y = p.y + bd.w
+		y = p.y + up + bd.w
 	_hover.global_position = Vector3(p.x, y, p.z)
 	r = maxf(r, cam.global_position.distance_to(_hover.global_position) * 0.012)   # (seen from far too)
 	_hover.scale = Vector3(r, 1, r)
@@ -545,9 +561,18 @@ func _hover_at(m: Vector2) -> void:
 func _click(screen: Vector2) -> void:
 	if _tool == TOOL_NONE:
 		return
+	if _tool == TOOL_INSPECT:                     # (what is drawn there, not the ground behind it)
+		if view.world == null:
+			return
+		runner.sync()
+		inspector.agent = _pick_at(view.world, screen)
+		if inspector.agent >= 0:
+			_open_tab(inspector)
+		return
 	var hit = _ground_at(screen)
 	if hit == null:
 		return
+	hit.y = 0.0                                   # (the worlds are flat inside: the terrain is drawn)
 	if _dragging:
 		# Painting: act again only once the mouse has moved about a brush radius
 		var gap := maxf(_brush_radius(), 1.0) * 0.8
@@ -564,13 +589,7 @@ func _click(screen: Vector2) -> void:
 				_replace.button_pressed)
 	elif _tool == TOOL_ERASE:
 		w.erase(hit, _erase_radius.value, _erase_pick.selected, _erase_how.selected == 0)
-	if _tool == TOOL_PLACE or _tool == TOOL_ERASE:
-		view.redraw_now()                         # (shown at once, paused too)
-	else:
-		var best := _pick_at(w, hit)
-		inspector.agent = best
-		if best >= 0:
-			_open_tab(inspector)
+	view.redraw_now()                             # (shown at once, paused too)
 
 
 # --- UI ----------------------------------------------------------------------------------
@@ -853,12 +872,13 @@ func _build_ui() -> void:
 	_dock.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_dock.visible = false
 	_dock.add_child(_tabs)
+	_tabs.add_theme_font_size_override("font_size", 12)   # (seven tabs and the close button in a row)
 	# Close: on the tabs' row, at the right (the dock fits it there: shrink flags)
 	var close := _close_button("Close this panel", func(): _dock.visible = false)
 	close.size_flags_horizontal = Control.SIZE_SHRINK_END
 	close.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_dock.add_child(close)
-	for tab in [inspector, settings, perf, strategies, perturb, runs]:
+	for tab in [inspector, settings, perf, strategies, perturb, runs, land_panel]:
 		var c: Control = tab
 		c.add_theme_stylebox_override("panel", StyleBoxEmpty.new())  # (the dock draws it)
 		_tabs.add_child(c)
@@ -868,6 +888,9 @@ func _build_ui() -> void:
 	_tabs.set_tab_title(3, "Strategies")
 	_tabs.set_tab_title(4, "Perturb")
 	_tabs.set_tab_title(5, "Runs")
+	_tabs.set_tab_title(6, "Terrain")
+	land_panel.runner = runner
+	land_panel.world = view.world
 	runs.runner = runner
 	runs.world = view.world
 	runs.strategies = strategies
@@ -1041,6 +1064,8 @@ func _build_layer_bar(parent: Control) -> void:
 			else:
 				view.show_movers = on)
 		row.add_child(b)
+	row.add_child(VSeparator.new())
+	row.add_child(_button("Terrain", "A terrain from the terrain editor under the shown world", func(): _toggle_tab(land_panel)))
 	bar.position = Vector2(8, 60)                 # top left, under the top bar (the dock can't cover it)
 
 

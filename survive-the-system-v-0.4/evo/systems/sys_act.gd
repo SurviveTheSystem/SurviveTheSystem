@@ -20,10 +20,7 @@ var _scav := EvoRegistry.index_of("scavenge")
 var _comp := EvoRegistry.index_of("comp_0")
 var _maxs := EvoRegistry.index_of("max_size")
 var _wid := EvoRegistry.index_of("width")
-var _seeds := EvoRegistry.index_of("seeds")
-var _litter := EvoRegistry.index_of("litter")
 var _growth := EvoRegistry.index_of("growth")
-var _store: Array[float] = []
 var _ids: Array = []                           # action index -> id
 
 
@@ -44,7 +41,6 @@ var _size: Array[float] = []
 var _elem: Array[float] = []
 var _biomass: Array[float] = []
 var _energy: Array[float] = []
-var _stage: Array[int] = []
 var _mode: Array[int] = []
 var _food: Array[int] = []
 var _threat: Array[int] = []
@@ -65,8 +61,6 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_elem = p.elem
 	_biomass = p.biomass
 	_energy = p.energy
-	_store = p.seed_store
-	_stage = p.stage
 	_mode = p.mode
 	_food = p.food
 	_threat = p.threat
@@ -161,13 +155,14 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 	var amount := minf(_gen[o + _bite] * r.bite_rate * maxf(_size[i], 0.2) * dt, have)
 	var share := amount / have
 	var corpse := _state[f] == EvoPopulation.CORPSE
+	var of_body := have / maxf(have + w.pop.stock[f], 1e-6)   # (a bite takes body: its elements less its stock's, same proportions)
 	var digest: float = _gen[o + _dig]
 	var scav: float = _gen[o + _scav]
 	var gained := 0.0
 	var got := PackedFloat32Array()
 	got.resize(N)
 	for k in N:
-		var v := _elem[f * N + k] * share
+		var v := _elem[f * N + k] * of_body * share
 		_elem[f * N + k] -= v
 		got[k] = v
 		var d: float = _gen[o + _diet + k]
@@ -176,7 +171,7 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 		gained += v * d
 	_biomass[f] = have - amount
 	if _tier[f] != 0 or _state[f] != EvoPopulation.ALIVE:   # (a living plant keeps its shape)
-		_size[f] = EvoPopulation.size_of(_biomass[f])
+		_size[f] = minf(_size[f], EvoPopulation.size_of(_biomass[f]))   # (a corpse's stores count in its mass: it never grows)
 	var cap: float = _biomass[i] * r.energy_cap
 	_energy[i] = minf(_energy[i] + gained * digest * r.food_energy, maxf(cap, _energy[i]))
 
@@ -200,14 +195,12 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 			_biomass[i] = mass + g
 			_size[i] = EvoPopulation.size_of(mass + g)
 			_energy[i] -= g * r.grow_cost
-	# Its building store (its next life stage's extra matter, paid at the jump:
-	# sys_lifecycle): what it eats beyond its body fills it, in its proportions, at its growth
-	# rate at most (growth x grow_rate x its mass per s)
+	# Its element stock (for its next life stage's body and its offspring: sys_lifecycle,
+	# sys_reproduction): what it eats beyond its body fills it, in its proportions, at its
+	# growth rate at most (growth x grow_rate x its mass per s), up to element_cap x its mass
 	var p: EvoPopulation = w.pop
-	var whole := _biomass[i] >= target * 0.999
-	if whole and _stage[i] < p.nstages[i] - 1:
-		var need := p.stage_mass(i, _stage[i] + 1, w.light.lme) - _biomass[i] - p.build[i]
-		var put := minf(_gen[o + _growth] * float(r.grow_rate) * _biomass[i] * dt, need)
+	if _biomass[i] >= target * 0.999:
+		var put := minf(_gen[o + _growth] * float(r.grow_rate) * _biomass[i] * dt, EvoCosts.holds(_biomass[i], r).x - p.stock[i])
 		var total := 0.0
 		for k in N:
 			total += _gen[o + _comp + k]
@@ -220,27 +213,7 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 				var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
 				_elem[i * N + k] += c * put
 				got[k] -= c * put
-			p.build[i] += put
-	# In a stage that makes seeds: what it eats beyond that fills its litter, in its
-	# proportions, at its growth rate at most (as a plant's seeds; grow_cost + child_energy
-	# per unit). A child: a newborn with its first stage's body.
-	if whole and _gen[o + _seeds] >= 0.5:
-		var lit := p.stage_mass(i, 0, w.light.lme) * maxi(int(_gen[o + _litter]), 1)
-		var put := minf(_gen[o + _growth] * float(r.grow_rate) * lit * dt, 2.0 * lit - _store[i])
-		var total := 0.0
-		for k in N:
-			total += _gen[o + _comp + k]
-		for k in N:
-			var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
-			if c > 1e-6:
-				put = minf(put, got[k] / c)
-		if put > 1e-6:
-			for k in N:
-				var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
-				_elem[i * N + k] += c * put
-				got[k] -= c * put
-			_store[i] += put
-			_energy[i] -= put * (float(r.grow_cost) + float(r.child_energy))
+			p.stock[i] += put
 	# The rest: droppings, back to the soil
 	var cell: int = w.soil.cell_at(_pos[i])
 	for k in N:

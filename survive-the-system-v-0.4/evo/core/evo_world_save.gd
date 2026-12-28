@@ -9,6 +9,7 @@ extends RefCounted
 
 const DIR := "user://worlds"
 const VERSION := 1
+const Land := preload("res://evo/core/evo_land.gd")
 
 
 static func names() -> PackedStringArray:
@@ -52,7 +53,8 @@ static func save(w: EvoWorld, save_name: String) -> String:
 			"sow_time": w.sow_time, "lin_base": w.lin_base, "lin_stats": w.lin_stats,
 			"deaths": w.deaths, "births": w.births, "pop": pd,
 			"clades": [w.clade_parent, w.clade_born, w.clade_line, w.clade_found], "soil": w.soil.amount,
-			"scent": w.scent.field, "stats": st}
+			"scent": w.scent.field, "stats": st,
+			"land": w.land.to_dict() if w.land != null else {}}
 	DirAccess.make_dir_recursive_absolute(DIR)
 	var f := FileAccess.open(path_of(save_name), FileAccess.WRITE)
 	if f == null:
@@ -149,6 +151,9 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 			v.assign(pd[a[0]])                    # (typed arrays: element by element)
 		else:
 			p.set(a[0], pd[a[0]])
+	if not pd.has("stock") and pd.has("build"):  # (saved when seeds and the next body had a store each)
+		for i in p.count:
+			p.stock[i] = float(pd["build"][i]) + float(pd["seed_store"][i])
 	if pd.has("life") and int(pd["life"].size()) == p.capacity * p.genes * EvoRegistry.MAX_STAGES:
 		p.life = pd["life"]
 	else:
@@ -158,6 +163,11 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		w.soil.amount = d["soil"]
 	if d["scent"].size() == w.scent.field.size():
 		w.scent.field = d["scent"]
+	w.land = null
+	if not d.get("land", {}).is_empty():
+		var l := Land.new()
+		if l.from_dict(d["land"]) == "":
+			w.land = l
 	w.name = d["name"]
 	w.world_seed = int(d["world_seed"])
 	w.tick = int(d["tick"])

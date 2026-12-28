@@ -24,11 +24,9 @@ const F_AGE := 27
 const F_LIGHT := 28
 const F_SHARE := 33
 const F_RESERVE := 34                           # seed reserve
-const F_STORE := 35                             # seed store: a plant's seed mass for its next litter (its elements are in F_ELEM)
-const F_SREQ := 48                              # seed mass it asks the soil for this step
-const F_BUILD := 49                             # building store: matter for its next life stage (EvoPopulation.build)
+const F_STOCK := 35                             # its element stock (EvoPopulation.stock; its elements are in F_ELEM)
+const F_SREQ := 48                              # stock it asks the soil for this step
 const F_STAGET := 50                            # time in its life stage (EvoPopulation.stage_t)
-const F_BREQ := 51                              # building matter it asks the soil for this step
 const F_WANDER := 29
 const F_INPUTS := 36
 const I_STATE := 0
@@ -71,6 +69,8 @@ const H_MOVERS := 20                           # movers alive in the last step
 const H_DLOG := 22                             # plants that died, in "dlog" (EvoWorld.death_log)
 const H_GATHER := 23
 const GATH_MAX := 4096
+const H_PICK := 29                             # the agent under the mouse (pick()): its key, its slot
+const P_PICK := 80                             # ... and where the mouse ray is in "p"
 const HDR_SIZE := 32
 const DEATH_CAUSES := ["starved", "eaten", "old age", "erased", "cut off", "shaded out"]
 
@@ -87,7 +87,7 @@ enum { K_GRID_CLEAR, K_GRID_COUNT, K_GRID_SCAN, K_GRID_SCATTER, K_LIGHT_CLEAR, K
 		K_ACT, K_BITE_RESOLVE, K_EAT, K_METAB_REQUEST, K_SOIL_SCALE, K_METAB_APPLY, K_LIFE,
 		K_REPRO, K_DECAY, K_SPAWN, K_FIXUP, K_DRAW, K_STATS, K_SAMPLE, K_ERASE, K_PERTURB,
 		K_LIN_CLEAR, K_LIN_LIGHT, K_GATHER, K_EXCL_CULL, K_CLADE_CLEAR, K_CLADE_COUNT,
-		K_JUMP_CHECK, K_JUMP_UNDO, K_GRID_SCAN3 }
+		K_JUMP_CHECK, K_JUMP_UNDO, K_GRID_SCAN3, K_PICK }
 const GBLK := 256                              # cells per block of the grids' scan (shader GBLK)
 
 ## Buffers, in binding order (EvoGpuShader: binding = index here)
@@ -489,6 +489,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[36] = float(r.get("size_step", 0.25))
 	p[32] = float(r.get("side_light", 1.0))
 	p[62] = float(r.get("seed_keep", 0.5))
+	p[63] = float(r.get("element_cap", 5.0))
 	p[52] = float(r.get("stage_mutation", 0.02))
 	for k in _pert.size():                        # the perturbation being run (perturb())
 		p[40 + k] = _pert[k]
@@ -613,8 +614,7 @@ func push_all(w: EvoWorld) -> void:
 		af[b + F_SDIR] = sd.x; af[b + F_SDIR + 1] = sd.y; af[b + F_SDIR + 2] = sd.z
 		af[b + F_ENERGY] = p.energy[i]
 		af[b + F_RESERVE] = p.reserve[i]
-		af[b + F_STORE] = p.seed_store[i]
-		af[b + F_BUILD] = p.build[i]
+		af[b + F_STOCK] = p.stock[i]
 		af[b + F_STAGET] = p.stage_t[i]
 		af[b + F_BIOMASS] = p.biomass[i]
 		af[b + F_SIZE] = p.size[i]
@@ -712,7 +712,7 @@ func push_all(w: EvoWorld) -> void:
 	_make_empty("draws", cap * 64)
 	_make_empty("part", (cap / 64 + 1) * 64)
 	_make_empty("samp", SAMPLE_MAX * (G + 1) * 4)   # genes, then biomass
-	_make_empty("p", 80 * 4)
+	_make_empty("p", (P_PICK + EvoView.PICK_N) * 4)
 	_make_empty("pi", 64 * 4)
 	_make("ginfo", ginfo.to_byte_array())
 	_make("lin", _lin_bytes(w))
@@ -764,8 +764,7 @@ func pull_all(w: EvoWorld) -> void:
 		p.scent_dir[i] = Vector3(af[b + F_SDIR], af[b + F_SDIR + 1], af[b + F_SDIR + 2])
 		p.energy[i] = af[b + F_ENERGY]
 		p.reserve[i] = af[b + F_RESERVE]
-		p.seed_store[i] = af[b + F_STORE]
-		p.build[i] = af[b + F_BUILD]
+		p.stock[i] = af[b + F_STOCK]
 		p.stage_t[i] = af[b + F_STAGET]
 		p.biomass[i] = af[b + F_BIOMASS]
 		p.size[i] = af[b + F_SIZE]
@@ -933,8 +932,7 @@ func pull_agent(w: EvoWorld, i: int) -> void:
 		p.elem[i * N + e] = af[F_ELEM + e]
 	p.energy[i] = af[F_ENERGY]
 	p.reserve[i] = af[F_RESERVE]
-	p.seed_store[i] = af[F_STORE]
-	p.build[i] = af[F_BUILD]
+	p.stock[i] = af[F_STOCK]
 	p.stage_t[i] = af[F_STAGET]
 	p.biomass[i] = af[F_BIOMASS]
 	p.size[i] = af[F_SIZE]
@@ -1289,26 +1287,18 @@ func sample_stats(w: EvoWorld) -> void:
 			_soil_totals(), wsum, wtot)
 
 
-## The agent nearest to p (alive first, else a corpse), as the lab's Inspect tool; -1 = none.
-func nearest(w: EvoWorld, p: Vector3) -> int:
-	if lost:
+## The agent under the mouse (EvoView.pick; pp: EvoView.pick_params); -1 = none.
+## Two passes: the smallest key, then whose it is.
+func pick(pp: PackedFloat32Array) -> int:
+	if lost or count <= 0:
 		return -1
-	var af := _read("af", 0, maxi(count, 1) * AFS * 4).to_float32_array()
-	var ai := _read("ai", 0, maxi(count, 1) * AIS * 4).to_int32_array()
-	var best := -1
-	var best_d := 4.0
-	for i in count:
-		var st := ai[i * AIS]
-		if st == EvoPopulation.FREE:
-			continue
-		var b := i * AFS
-		var d := w.delta(p, Vector3(af[b], af[b + 1], af[b + 2])).length() - af[b + F_SIZE] * 0.5
-		if st == EvoPopulation.CORPSE:
-			d += 1.0
-		if d < best_d:
-			best_d = d
-			best = i
-	return best
+	var pb := pp.to_byte_array()
+	rd.buffer_update(_buf["p"], P_PICK * 4, pb.size(), pb)
+	_set_hdr(H_PICK, 0x7f7fffff)                  # (the largest float)
+	_set_hdr(H_PICK + 1, -1)
+	_run([[K_PICK, count, 0], [K_PICK, count, 1]])
+	var got := _read("hdr", (H_PICK + 1) * 4, 4).to_int32_array()
+	return got[0] if got.size() == 1 else -1
 
 
 ## Per cell of a grid (w x h cells of `cell` m): plants' mass (what 0), animals (1),

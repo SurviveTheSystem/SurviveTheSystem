@@ -86,6 +86,9 @@ uniform vec4 weights = vec4(1.0, 0.0, 0.0, 0.0);   // value = dot(weights, texel
 uniform float max_value = 1.0;
 uniform float sky = 1.0;
 uniform float k = 0.5;
+uniform bool land_on = false;                  // on a terrain (EvoWorld.land)
+uniform sampler2D land_tex : filter_linear, repeat_enable;
+uniform vec2 land_span = vec2(200.0);
 uniform vec3 el0; uniform vec3 el1; uniform vec3 el2; uniform vec3 el3;
 const vec3 R0 = vec3(0.18, 0.04, 0.33);
 const vec3 R1 = vec3(0.23, 0.32, 0.55);
@@ -98,6 +101,11 @@ vec3 ramp(float t) {
 	if (t < 2.0) return mix(R1, R2, t - 1.0);
 	if (t < 3.0) return mix(R2, R3, t - 2.0);
 	return mix(R3, R4, t - 3.0);
+}
+void vertex() {
+	if (land_on) {
+		VERTEX.y += textureLod(land_tex, (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz / land_span + 0.5 / 256.0, 0.0).r + 0.1;
+	}
 }
 void fragment() {
 	vec4 c = texture(tex, UV);
@@ -338,7 +346,12 @@ func _grid(w: int, h: int, c: float) -> void:
 ## The values as a texture (as they are: no loop per pixel), and the ground plane under it.
 func _upload(v: PackedFloat32Array, format: int) -> void:
 	var img := Image.create_from_data(W, H, false, format, v.to_byte_array())
-	var key := "%d %d %d %.3f" % [W, H, format, cell]
+	var l: RefCounted = world.land
+	_mat.set_shader_parameter("land_on", l != null)
+	if l != null:
+		_mat.set_shader_parameter("land_tex", l.height_tex())
+		_mat.set_shader_parameter("land_span", world.size)
+	var key := "%d %d %d %.3f %s" % [W, H, format, cell, l != null]
 	if key != _tex_key:
 		_tex_key = key
 		_tex = ImageTexture.create_from_image(img)
@@ -346,6 +359,13 @@ func _upload(v: PackedFloat32Array, format: int) -> void:
 		_mat.set_shader_parameter("cells", Vector2(W, H))
 		var plane := PlaneMesh.new()
 		plane.size = Vector2(W * cell, H * cell)
+		if l != null:                             # (it follows the ground)
+			plane.subdivide_width = l.N - 1
+			plane.subdivide_depth = l.N - 1
+			_mesh.custom_aabb = AABB(Vector3(-plane.size.x * 0.5, l.LOWEST, -plane.size.y * 0.5),
+					Vector3(plane.size.x, l.HIGHEST - l.LOWEST, plane.size.y))
+		else:
+			_mesh.custom_aabb = AABB()
 		_mesh.mesh = plane
 		_mesh.position = Vector3(W * cell * 0.5, 0.03, H * cell * 0.5)
 	else:

@@ -373,7 +373,7 @@ func _rebuild_stages() -> void:
 	head.text = "Life\nstages"
 	head.modulate = EvoTheme.DIM
 	head.tooltip_text = ("Its life, stage by stage: each stage has its own genes (click a card to edit it). Its body stays the same " +
-			"during a stage; energy comes in, and its building store gathers the next body's matter. Between two cards: when it " +
+			"during a stage; energy comes in, and its element stock fills (at most rule element_cap x its mass). Between two cards: when it " +
 			"jumps. Its children are born with the first stage's body (a small first stage: a seed).")
 	head.mouse_filter = Control.MOUSE_FILTER_PASS
 	_stage_bar.add_child(head)
@@ -499,11 +499,17 @@ func _refresh_stages() -> void:
 			continue
 		if dm >= 0.0:
 			var res := design[s * G + EvoRegistry.index_of("stage_reserve")] * float(rules.energy_cap) * masses[s + 1]
-			lab.text = "mass ×%.2f (+%.2f)\nneeds %.2f energy" % [masses[s + 1] / maxf(masses[s], 1e-6), dm,
-					dm * float(rules.grow_cost) + res]
-			lab.tooltip_text = ("Its building store must gather %.2f of matter (roots, food), then it pays %.2f energy for it " +
-					"(grow_cost) and keeps %.2f (its reserve): its store can hold that much while it waits.") % [dm, dm * float(rules.grow_cost), res]
+			var need := EvoCosts.jump_needs(masses[s], masses[s + 1], EvoCosts.gene(gs, "stage_reserve"), rules)
+			var h := EvoCosts.holds(masses[s], rules)
+			var no_e := not EvoCosts.can_hold(masses[s], Vector2(0.0, need.y), rules)
+			var no_x := not EvoCosts.can_hold(masses[s], Vector2(need.x, 0.0), rules)
+			lab.text = "mass ×%.2f (+%.2f)\nenergy %.2f of %.2f%s\nelements %.2f of %.2f%s" % [masses[s + 1] / maxf(masses[s], 1e-6), dm,
+					need.y, h.y, " ✗" if no_e else "", need.x, h.x, " ✗" if no_x else ""]
+			lab.modulate = EvoTheme.BAD if no_e or no_x else EvoTheme.DIM
+			lab.tooltip_text = ("Needed of what stage %d's stores can hold (✗: too much, it never gets there). Its stock must hold %.2f of matter " +
+					"(roots, food); it then pays %.2f energy for it (grow_cost) and keeps %.2f (its reserve).") % [s + 1, dm, dm * float(rules.grow_cost), res]
 		else:
+			lab.modulate = EvoTheme.DIM
 			lab.text = "mass ×%.2f\ndrops %.2f (to the soil)" % [masses[s + 1] / maxf(masses[s], 1e-6), -dm]
 			lab.tooltip_text = "A smaller body: after its min time it drops the rest to the soil (no energy back)."
 
@@ -1418,17 +1424,17 @@ func _update_costs() -> void:
 	_energy_box.add_child(nl)
 	# as an adult, one line (the long version: its tooltip)
 	var lt: String = ("%.1f s" % en["litter_time"]) if en["litter_time"] >= 0.0 else "never"
-	var al := _text("Adult: holds %.1f · litter of %d, %.1f energy, fills in %s (%.2f / s) · lands up to %.1f m" % [
+	var al := _text("Adult: holds %.1f · litter of %d, %.1f energy, one every %s (%.2f / s) · lands up to %.1f m" % [
 			en["cap"], en["litter"], en.get("litter_cost", 0.0), lt, en["seed_draw"], en["spread"]], EvoTheme.DIM, 12, true)
 	if plant:
 		al.tooltip_text = ("Holds up to %.1f energy. One breeding: %d offspring, %.1f energy; they land up to %.1f m from its centre (its crown's radius + rule seed_reach / seed size). " +
 				"Growth until full size; then its seeds are paid from its spare energy: in full sun it nets %.2f / s, all of it into seeds once its store is past seed_keep " +
-				"(at most growth x grow_rate x its mass of seed per s). A litter costs %.1f (its mass + their energy), so one every %s. Seeds never put it in debt; " +
+				"(at most what its stock takes in: growth x grow_rate x its mass per s, and its roots). A litter costs %.1f (its mass + their energy), so one every %s. Seeds never put it in debt; " +
 				"in shade it makes fewer.") % [en["cap"], en["litter"], en["breed_energy"], en["spread"], en["seed_draw"], en.get("litter_cost", 0.0), lt]
 	else:
-		al.tooltip_text = ("Holds up to %.1f energy. One breeding: %d offspring, %.1f energy. Growth until full size; then its litter fills, all in parallel, at its growth rate: a litter costs %.1f " +
-				"(its mass + their energy) and takes %s, so it draws %.2f / s, paid even from its store (it starves if it can't). " +
-				"Full: it breeds.") % [en["cap"], en["litter"], en["breed_energy"], en.get("litter_cost", 0.0), lt, en["seed_draw"]]
+		al.tooltip_text = ("Holds up to %.1f energy. One breeding: %d offspring, %.1f energy. A litter costs %.1f " +
+				"(its mass + their energy), paid from its stock and its spare energy (above seed_keep), so one every %s here (%.2f / s). " +
+				"Seeds never put it in debt.") % [en["cap"], en["litter"], en["breed_energy"], en.get("litter_cost", 0.0), lt, en["seed_draw"]]
 	al.mouse_filter = Control.MOUSE_FILTER_PASS
 	_energy_box.add_child(al)
 

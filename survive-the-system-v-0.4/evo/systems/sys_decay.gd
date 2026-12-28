@@ -37,6 +37,6 @@ func tick(w: EvoWorld, dt: float) -> void:
 			elem[i * N + k] = v - out
 			left += v - out
 		biomass[i] = left
-		size[i] = EvoPopulation.size_of(left)
+		size[i] = minf(size[i], EvoPopulation.size_of(left))   # (its stores are in `left` too: never bigger than when it died)
 		if gone:
 			p.free_slot(i)

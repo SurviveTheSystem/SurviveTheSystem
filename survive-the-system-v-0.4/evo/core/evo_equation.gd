@@ -48,7 +48,7 @@ static func values(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	var bd := EvoCosts.body_at(last, M, rules)
 	out.crown = PI * bd.z * bd.z
 	out.K_space = PACK / maxf(out.crown, 1e-6)
-	out.K_soil = soil_adults(last, M, soil)
+	out.K_soil = soil_adults(last, M, soil, rules)
 	# Its seeds sprout in this light? (the first stage that isn't a seed)
 	for k in n:
 		var gs := EvoGenome.stage(g, k)
@@ -74,14 +74,15 @@ static func values(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	return out
 
 
-## Adults per m² this soil's matter could build, their young included.
-static func soil_adults(last: PackedFloat32Array, M: float, soil: float) -> float:
+## Adults per m² this soil's matter could build, their young included, each body with its element
+## stock full.
+static func soil_adults(last: PackedFloat32Array, M: float, soil: float, rules: Dictionary) -> float:
 	var comp := EvoGenome.composition(last)
 	var matter := INF                             # the most plant matter a m² of ground can make
 	for k in EvoRegistry.ELEMENTS:
 		if comp[k] > 1e-6:
 			matter = minf(matter, soil / (EvoWorld.SOIL_REF * EvoWorld.SOIL_REF) / comp[k])
-	return matter / maxf(M * YOUNG, 1e-6)
+	return matter / maxf(M * YOUNG * (1.0 + float(rules.get("element_cap", 5.0))), 1e-6)
 
 
 ## One life, alone in this light (0..1) and soil: T (first seeds at), B (seeds per s from

@@ -1,0 +1,252 @@
+class_name EvoGenesis
+## From a few elements to a world, step by step (screen evo_genesis.tscn). On its own: the
+## simulation doesn't use it.
+##   1  elements: rolled within limits (one family each, FAMILIES), from a preset, or typed in
+##   2  a pool: n of the compounds they can make and y of the reactions between them
+##   3  the fill: how much of each compound a tile gets at the start (the world: EvoGenesisGpu)
+##   4  life: each living thing its own reactions from the pool (later)
+
+const Chem := preload("res://evo/core/evo_chemistry.gd")
+const MOST := 60                               # elements: the bits of a number, one each
+## name, what it is like, then least and most: weight, bonds, pull, strength, part of all atoms;
+## then the elements of Earth like it, and what these make there
+const FAMILIES := [
+	["Light", "tiny, one bond: makes gases and seas", [1.0, 3.0], [1, 1], [2.0, 2.4], [380.0, 450.0], [0.15, 0.45],
+			"hydrogen (H)", "water H₂O, hydrogen gas H₂"],
+	["Taker", "pulls hard on electrons: burns the others", [14.0, 20.0], [2, 2], [3.4, 3.7], [200.0, 270.0], [0.35, 0.6],
+			"oxygen (O)", "breathable air O₂, water H₂O, most rocks"],
+	["Metal", "holds its electrons loosely: rock with the taker, metal alone", [24.0, 70.0], [2, 3], [0.9, 1.65], [180.0, 300.0], [0.08, 0.2],
+			"iron (Fe), magnesium (Mg), aluminium (Al)", "rust and ore Fe₂O₃, iron Fe"],
+	["Builder", "many bonds: complex molecules", [9.0, 15.0], [4, 4], [2.4, 2.8], [300.0, 380.0], [0.03, 0.15],
+			"carbon (C)", "coal C, carbon dioxide CO₂, all living matter"],
+	["Quiet", "strong bonds with itself: an air that hardly reacts", [13.0, 19.0], [3, 3], [2.9, 3.2], [270.0, 310.0], [0.04, 0.15],
+			"nitrogen (N)", "most of the air N₂, ammonia NH₃"],
+	["Rock", "makes hard nets", [24.0, 36.0], [4, 4], [1.75, 2.1], [190.0, 240.0], [0.08, 0.2],
+			"silicon (Si)", "sand and quartz SiO₂"],
+]
+const LEAST := 3                               # elements: fewer make no ground
+const FIRM := 900.0                            # K: rock melts above this, or the heat below turns all into gas
+enum { SETTLED, HALF, PURE }
+const FILLS := ["Compounds, already settled", "Half elements, half compounds", "Pure elements"]
+
+var chem: RefCounted
+var picked := PackedInt32Array()               # the compounds of the pool, the heaviest first: slot -> compound
+var used := PackedInt32Array()                 # the reactions of the pool (their number in the chemistry)
+
+
+static func of(c: RefCounted, n: int, y: int) -> RefCounted:
+	var g = new()
+	g.chem = c
+	g.choose(n, y)
+	return g
+
+
+# --- 1: elements ----------------------------------------------------------------------------
+
+## `count` elements, one per family, in the order of FAMILIES: not fully random. With more elements
+## than families: heavier cousins with weaker bonds, as down a column of the periodic table.
+static func roll(count: int, rng: RandomNumberGenerator) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for k in clampi(count, LEAST, MOST):
+		var f: Array = FAMILIES[k % FAMILIES.size()]
+		var down := k / FAMILIES.size()
+		out.append({"weight": snappedf(minf(rng.randf_range(f[2][0], f[2][1]) * pow(2.2, down), 250.0), 0.1),
+				"bonds": rng.randi_range(f[3][0], f[3][1]), "pull": snappedf(rng.randf_range(f[4][0], f[4][1]), 0.01),
+				"strength": roundf(rng.randf_range(f[5][0], f[5][1]) * pow(0.85, down)), "share": rng.randf_range(f[6][0], f[6][1]) * pow(0.4, down)})
+	out.sort_custom(func(a, b): return a.weight < b.weight)
+	var sum := 0.0
+	for x in out:
+		sum += x.share
+	for k in out.size():
+		out[k].name = char(65 + k % 26) + ("" if k < 26 else char(96 + k / 26))
+		out[k].share /= sum
+	return out
+
+
+## Rolled again until the planet has a gas, a liquid and firm rock (at most 20 times: then the last one).
+static func roll_world(count: int, rng: RandomNumberGenerator, keep := 0) -> RefCounted:
+	var c: RefCounted
+	for turn in 20:
+		c = Chem.from_elements(roll(count, rng), maxi(keep, kept(count)))
+		if Chem.halt or c.checks(c.temperature).slice(0, 3).all(func(x): return x[1]) and rock(c) >= FIRM:
+			break
+	return c
+
+
+## Compounds looked for with this many elements, if no more are asked: about one for each two of them.
+static func kept(count: int) -> int:
+	return maxi(Chem.KEEP, count + count * (count - 1) / 2)
+
+
+## Where its most common solid melts, K (0: it has none).
+static func rock(c: RefCounted) -> float:
+	var best := {}
+	for x in c.compounds:
+		if x.share > 0.05 and c.state(x, c.temperature) == Chem.SOLID and (best.is_empty() or x.share > best.share):
+			best = x
+	return best.get("melts", 0.0)
+
+
+## The family an element is in, or the closest one (its place in FAMILIES).
+static func family(x: Dictionary) -> int:
+	var best := 0
+	var least := INF
+	for k in FAMILIES.size():
+		var f: Array = FAMILIES[k]
+		var d := _away(x.pull, f[4]) / 0.5 + _away(x.bonds, f[3]) + _away(x.strength, f[5]) / 150.0 \
+				+ _away(log(x.weight), [log(f[2][0]), log(f[2][1])])
+		if d < least:
+			least = d
+			best = k
+	return best
+
+
+static func _away(v: float, lim: Array) -> float:
+	return maxf(maxf(lim[0] - v, v - lim[1]), 0.0)
+
+
+# --- 2: the pool ----------------------------------------------------------------------------
+
+## The pure elements, what they settle into, then those that take part in the most reactions with these.
+func choose(n: int, y: int) -> void:
+	var in_ := {}
+	var votes := PackedFloat64Array()             # per compound: reactions that miss only this one, the simple ones more
+	votes.resize(chem.compounds.size())
+	var misses := PackedInt32Array()              # per reaction: how many of its compounds aren't in
+	var with_: Array = []                          # per compound: its reactions
+	for i in chem.compounds.size():
+		with_.append(PackedInt32Array())
+	for q in chem.reactions.size():
+		misses.append(chem.reactions[q].c.size())
+		for i in chem.reactions[q].c:
+			with_[i].append(q)
+	var add := func(i: int):
+		in_[i] = true
+		for q in with_[i]:
+			misses[q] -= 1
+			if misses[q] == 1:
+				for x in chem.reactions[q].c:
+					if not in_.has(x):
+						votes[x] += 1.0 / chem.reactions[q].size
+	for e in chem.elements.size():
+		add.call(e)
+	var rest := range(chem.elements.size(), chem.compounds.size())
+	rest.sort_custom(func(a, b): return chem.compounds[a].share > chem.compounds[b].share)
+	n = clampi(n, in_.size(), chem.compounds.size())
+	for i in rest:
+		if in_.size() < n and chem.compounds[i].share > 0.001:
+			add.call(i)
+	while in_.size() < n:
+		var best := -1
+		for i in rest:
+			if not in_.has(i) and (best < 0 or votes[i] > votes[best]):
+				best = i
+		add.call(best)
+	_take(in_.keys())
+	choose_reactions(y)
+
+
+func _take(list: Array) -> void:
+	list.sort_custom(func(a, b): return chem.compounds[a].weight > chem.compounds[b].weight)
+	picked = PackedInt32Array(list)
+
+
+## The reactions possible with the compounds of the pool, the simplest first.
+func possible() -> PackedInt32Array:
+	var out := PackedInt32Array()
+	var in_ := {}
+	for i in picked:
+		in_[i] = true
+	for q in chem.reactions.size():
+		if in_.has_all(chem.reactions[q].c.keys()):
+			out.append(q)
+	return out
+
+
+## First one for each compound that has none yet, then the simplest ones left.
+func choose_reactions(y: int) -> void:
+	var can := possible()
+	y = clampi(y, 0, can.size())
+	var got := {}
+	var met := {}
+	for turn in 2:
+		for q in can:
+			var r: Dictionary = chem.reactions[q]
+			if got.size() < y and not got.has(q) and (turn == 1 or not met.has_all(r.c.keys())):
+				got[q] = true
+				for i in r.c:
+					met[i] = true
+	used = PackedInt32Array(got.keys())
+	used.sort()
+
+
+## Adds or removes a compound; false if it can't be. Its reactions leave with it.
+func toggle_compound(i: int, on: bool) -> bool:
+	if i < chem.elements.size() or on == picked.has(i):
+		return false
+	var list := Array(picked)
+	if on:
+		list.append(i)
+	else:
+		list.erase(i)
+	_take(list)
+	var can := possible()
+	used = PackedInt32Array(Array(used).filter(func(q): return can.has(q)))
+	return true
+
+
+func toggle_reaction(q: int, on: bool) -> bool:
+	if on == used.has(q):
+		return false
+	var list := Array(used)
+	if on:
+		list.append(q)
+	else:
+		list.erase(q)
+	list.sort()
+	used = PackedInt32Array(list)
+	return true
+
+
+# --- 3: the fill ----------------------------------------------------------------------------
+
+## Part of a tile's units per slot (sums to 1): each element in the planet's proportions.
+func fill(kind: int) -> PackedFloat64Array:
+	var parts := PackedFloat64Array()             # of the atoms, per compound
+	parts.resize(chem.compounds.size())
+	var shares := PackedFloat64Array()
+	for e in chem.elements:
+		shares.append(e.share)
+	if kind != PURE:
+		var c: RefCounted = Chem.new_empty()        # (only with what is in the pool)
+		c.elements = chem.elements
+		c.compounds = chem.compounds
+		for q in possible():
+			c.reactions.append(chem.reactions[q])
+		parts = c.combine(shares)
+	for e in shares.size():
+		if kind == PURE:
+			parts[e] = shares[e]
+		elif kind == HALF:
+			parts[e] = 0.5 * parts[e] + 0.5 * shares[e]
+	if kind == HALF:
+		for i in range(shares.size(), parts.size()):
+			parts[i] *= 0.5
+	var out := PackedFloat64Array()
+	var sum := 0.0
+	for i in picked:
+		out.append(parts[i] / chem.compounds[i].atoms.size())
+		sum += out[-1]
+	for s in out.size():
+		out[s] /= sum
+	return out
+
+
+## Atoms of each element in these units (per slot).
+func atoms(units: PackedInt64Array) -> PackedInt64Array:
+	var out := PackedInt64Array()
+	out.resize(chem.elements.size())
+	for s in picked.size():
+		for e in out.size():
+			out[e] += units[s] * int(chem.compounds[picked[s]].n[e])
+	return out

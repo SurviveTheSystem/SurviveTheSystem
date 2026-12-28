@@ -1,0 +1,909 @@
+extends "res://evo/gpu/evo_blocks_gpu.gd"
+class_name EvoStuffGpu
+## The small living planet (EvoBlocksGpu) with real compounds instead of four elements (EvoStuff):
+## what blocks, plants and the air hold changes only by whole balanced reactions, so every atom is
+## conserved. Water, rain, light, shade and genes follow the same rules as there; what differs:
+##   energy     nothing but the store: light makes it, and living, growing and rotting use it up
+##              with a gas of the air. When this gas is gone, plants and rot both stop
+##   body       made from the air and water (dear), or taken ready from the ground (cheap)
+##   shell      made from ore of the ground; when dead it slowly turns back into ore
+## With Earth's ten cycles (EvoStuff.earth), more:
+##   phosphate  a plant's living matter needs 1 for 6; it only comes from rock and from what died
+##   rock       rain washes ground away, it sinks in the sea; volcanoes melt the sea floor and bring it back
+##   sulfur     volcano gas burns to acid, which comes down as rain; bad air dims the light plants use
+## The edits have 12 amounts.
+
+const Stuff := preload("res://evo/core/evo_stuff.gd")
+const MAKE := 8
+const VOLCANO := 9
+const COUNTS := 40                             # in `air`: how often each reaction was done, from here
+
+var stuff: RefCounted                          # EvoStuff
+var volcanoes: Array[Vector2i] = []            # their columns
+var heat := 0.25                               # blocks brought up per step
+
+
+func _init(w: RefCounted, bytes: PackedByteArray, mm: RID, s: RefCounted) -> void:
+	stuff = s
+	_kinds = Stuff.AIRY
+	_flag = float(s.frozen)
+	super(w, bytes, mm)
+	var rng := RandomNumberGenerator.new()         # three volcanoes, far from each other
+	rng.seed = hash("volcanoes %.1f" % w.sea)
+	for turn in 200:
+		var at_ := Vector2i(rng.randi() % w.n, rng.randi() % w.n)
+		if volcanoes.size() < 3 and volcanoes.all(func(v): return Vector2(v - at_).length() > w.n * 0.3):
+			volcanoes.append(at_)
+	if error != "":
+		return
+	var cl := _begin()
+	for k in ceili(w.high / 8.0):
+		_go(cl, MAKE, k)
+	rd.compute_list_end()
+
+
+func _code() -> String:
+	return STUFF
+
+
+func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
+	var cols: int = w.n * w.n
+	_make("blocks", bytes.size() * 3)
+	_make("changed", w.cubes.size() * 4)
+	air = stuff.air.duplicate()
+	air.resize(64)
+	_buf.air = rd.storage_buffer_create(256, air.to_byte_array())
+	_make("ground", cols * 56)
+	_make("plants", cols * SLOT * 4)
+	_make("shape", cols * 16)
+	_make("edits", EDITS * 64)
+	var b: PackedByteArray = stuff.book()
+	_buf.book = rd.storage_buffer_create(b.size(), b)
+	_buf.seen = rd.storage_buffer_create(bytes.size(), bytes)
+	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen"]
+
+
+## (After each step's rain: a volcano, each in turn.)
+func _step_more(cl: int) -> void:
+	if stuff.ten and stuff.life and not volcanoes.is_empty():
+		var v := volcanoes[tick % volcanoes.size()]
+		_go(cl, VOLCANO, v.x, v.y)
+
+
+func heat_() -> float:
+	return heat
+
+
+func sow(part: float) -> void:
+	if stuff.life:
+		super(part)
+
+
+func ask_cube(i: int, then: Callable) -> void:
+	rd.buffer_get_data_async(_buf.seen, func(d: PackedByteArray):
+		if then.is_valid():
+			then.call(d.to_int32_array()), i * 16384, 16384)
+
+
+## What is in a block (then: called with its 12 amounts). Nothing if the last such question isn't back.
+func ask_block(p: Vector3i, then: Callable) -> void:
+	if _asked.has("one"):
+		return
+	_asked.one = true
+	var c: int = (p.x >> 4) + world.cubes_n * ((p.z >> 4) + world.cubes_n * (p.y >> 4))
+	var i := c * 4096 + (p.x & 15) + 16 * ((p.z & 15) + 16 * (p.y & 15))
+	rd.buffer_get_data_async(_buf.blocks, func(d: PackedByteArray):
+		_asked.erase("one")
+		if then.is_valid():
+			then.call(PackedInt32Array(Array(d))), i * 12, 12)
+
+
+## The gas one breathes, 1: a healthy planet. (Nothing to breathe with: always 1.)
+func oxygen() -> float:
+	return 1.0 if stuff.breath < 0 else float(air[stuff.breath]) / OXY_FULL
+
+
+## Units of everything there is, per slot, without the bag. (Slow: for the tests.)
+func units() -> PackedInt64Array:
+	var out := PackedInt64Array()
+	out.resize(Stuff.SLOTS)
+	var b := read("blocks").to_int32_array()
+	for k in 3:
+		for i in range(k, b.size(), 3):
+			var v := b[i]
+			if v != 0:
+				out[k * 4] += v & 255
+				out[k * 4 + 1] += v >> 8 & 255
+				out[k * 4 + 2] += v >> 16 & 255
+				out[k * 4 + 3] += v >> 24 & 255
+	var a := read("air").to_int32_array()
+	var g := read("ground").to_int32_array()
+	var p := read("plants").to_int32_array()
+	for s in out.size():
+		out[s] += a[s]
+	for c in g.size() / 14:
+		for s in Stuff.AIRY:
+			out[s] += g[c * 14 + s]
+		if p[c * SLOT] != 0:
+			for s in 4:
+				out[s] += p[c * SLOT + 4 + s]
+			if stuff.ten:
+				out[Stuff.PHOSPHATE] += p[c * SLOT + 18]
+	return out
+
+
+## Atoms of each element, everywhere.
+func totals() -> PackedInt64Array:
+	return stuff.atoms(units())
+
+
+const STUFF := """
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(push_constant, std430) uniform P { int op, n, high, cn, tick, a, b, strong; float size, part, frozen, f3; } p;
+layout(set = 0, binding = 0, std430) coherent buffer B0 { uint blk[]; };     // three per block: slots 0-3, 4-7, 8-11
+layout(set = 0, binding = 1, std430) buffer B1 { int changed[]; };
+layout(set = 0, binding = 2, std430) coherent buffer B2 { int air[]; };      // 20 slots, 14 numbers; from 40: 12 counts of reactions, then water rained, phosphate taken and given back, ground washed away, blocks from volcanoes
+layout(set = 0, binding = 3, std430) coherent buffer B3 { int ground[]; };   // per column: dead matter x 12, ground block, water on it
+layout(set = 0, binding = 4, std430) coherent buffer B4 { int pl[]; };
+layout(set = 0, binding = 5, std430) buffer B5 { vec4 shape[]; };            // top (m), crown radius (m), shade, foot (m)
+layout(set = 0, binding = 6, std430) buffer B6 { int ed[]; };
+layout(set = 0, binding = 7, std430) buffer B7 { float mm[]; };
+layout(set = 0, binding = 8, std430) readonly buffer B8 { int book[]; };     // 12 reactions x 20 slots, 12 energies, 4 hardnesses, shells?, what they are made from, light's gas, phosphate's slot, ten cycles?, ..., the ground's 6 kinds x 12, how these 6 look
+layout(set = 0, binding = 9, std430) buffer B9 { uint seen[]; };             // what is drawn, as EvoBlocks's blocks
+
+const int FULL = 200;
+const int S = 24;                             // a plant: 0 state (0 none, 1 lives, 2 new, 3 gone), 1 ground block, 2 age,
+                                              // 4 store, sea, body, shell, 8 energy at hand, 9 mix x 4, 13 adult (units), 14 slender, 15 roots (m), 16 seed (units), 17 kin colour, 18 phosphate
+const int G = 14, NB = 12, NS = 20;             // numbers per column, slots of blocks, all slots
+const int LIGHT = 0, USE = 1, BUILD = 2, ROT = 3, HARDEN = 4, CRUMBLE = 5, WEATHER = 6, MELT = 7, FUME = 8, SMOKE = 9, SINK = 10, RUST = 11;
+const int ACID = 9, H2S = 15;
+const int PER = 6;                            // living matter per phosphate in a plant
+const ivec3 AROUND[6] = ivec3[](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
+
+uint seed;
+float rnd() {
+	seed = seed * 747796405u + 2891336453u;
+	uint w = ((seed >> ((seed >> 28) + 4u)) ^ seed) * 277803737u;
+	return float((w >> 22) ^ w) / 4294967296.0;
+}
+void start(uint a, uint b) { seed = a * 1973u ^ (uint(p.tick) * 9277u + b * 26699u); rnd(); seed ^= a; rnd(); }
+int some(float v) { return int(floor(v + rnd())); }          // a whole number, v on average
+
+struct U { ivec4 a, b, c; };                   // a: store, sea, living matter, shell; b: rock, ore, two more; c: four more
+
+ivec4 un(uint b) { return ivec4(b & 255u, b >> 8 & 255u, b >> 16 & 255u, b >> 24); }
+uint pk(ivec4 u) { return uint(u.x) | uint(u.y) << 8 | uint(u.z) << 16 | uint(u.w) << 24; }
+int sum(ivec4 u) { return u.x + u.y + u.z + u.w; }
+U get(int i) { return U(un(blk[i * 3]), un(blk[i * 3 + 1]), un(blk[i * 3 + 2])); }
+int bytes(uint v) { v = (v & 0xFF00FFu) + (v >> 8 & 0xFF00FFu); return int((v & 0xFFFFu) + (v >> 16)); }
+int rawdry(int i) { return bytes(blk[i * 3] & 0xFFFF00FFu) + bytes(blk[i * 3 + 1]) + bytes(blk[i * 3 + 2]); }
+int all(U u) { return sum(u.a) + sum(u.b) + sum(u.c); }
+int dry(U u) { return all(u) - u.a.y; }
+bool solid(U u) { return dry(u) >= 60 || (p.frozen > 0.5 && all(u) >= 60); }
+int cap(U u) { return FULL - dry(u); }                         // the most water it can hold
+int hold(U u) { return int(float(cap(u)) * (u.a.x > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it
+int cube(ivec3 c) { return (c.x >> 4) + p.cn * ((c.z >> 4) + p.cn * (c.y >> 4)); }
+int at(ivec3 c) { return cube(c) * 4096 + (c.x & 15) + 16 * ((c.z & 15) + 16 * (c.y & 15)); }
+int look(U u) { return solid(u) ? 100 + u.a.y / 24 + 10 * (u.a.x / 32) + 100 * (u.a.w / 32) : (u.a.y < 12 ? 0 : 1 + u.a.y / 20); }
+// As EvoBlocks has it: store, sea, living matter (+ 64: much shell, + 128: ore), all the rest. Ice: 250 x 4
+uint see(U u) {
+	int w = u.a.w + sum(u.b) + sum(u.c);
+	if (dry(u) < 60 && solid(u)) return 0xFAFAFAFAu;
+	int z = min(u.a.z, 63);
+	if (dry(u) >= 60) z += (u.a.w * 4 > w ? 64 : 0) + ((u.b.y + (book[260] == 1 ? u.b.w : 0)) * 5 > w * 2 ? 128 : 0);
+	return pk(ivec4(u.a.x, u.a.y, z, w));
+}
+void write(int i, U u) { blk[i * 3] = pk(u.a); blk[i * 3 + 1] = pk(u.b); blk[i * 3 + 2] = pk(u.c); seen[i] = see(u); }
+void put(ivec3 c, int i, U was, U now) {
+	write(i, now);
+	if (look(was) != look(now)) changed[cube(c)] = p.tick;
+}
+bool same(U x, U y) { return x.a == y.a && x.b == y.b && x.c == y.c; }
+
+// Moves t water from A to B, with its part of what is in it.
+void carry(inout U A, inout U B, int t) {
+	float f = float(t) / float(max(A.a.y, 1));
+	A.a.y -= t; B.a.y += t;
+	if (dry(A) == 0) return;
+	for (int k = 0; k < 4; k++) {
+		if (k != 1 && A.a[k] > 0) { int q = min(min(A.a[k], some(float(A.a[k]) * f)), FULL - all(B)); A.a[k] -= q; B.a[k] += q; }
+		if (A.b[k] > 0) { int q = min(min(A.b[k], some(float(A.b[k]) * f)), FULL - all(B)); A.b[k] -= q; B.b[k] += q; }
+		if (A.c[k] > 0) { int q = min(min(A.c[k], some(float(A.c[k]) * f)), FULL - all(B)); A.c[k] -= q; B.c[k] += q; }
+	}
+}
+
+int part(U u, int s) { return s < 4 ? u.a[s] : (s < 8 ? u.b[s - 4] : u.c[s - 8]); }
+void more(inout U u, int s, int v) { if (s < 4) u.a[s] += v; else if (s < 8) u.b[s - 4] += v; else u.c[s - 8] += v; }
+bool melts_away(int s) { return s == 1 || s == 2 || (book[260] == 1 && s == ACID); }     // (carried by water, never settles)
+// One unit of what is solid in it, by chance; -1: none. from: the first slot that counts
+int grain(U u, int from) {
+	int t = 0;
+	for (int s = from; s < NB; s++) if (!melts_away(s)) t += part(u, s);
+	int q = int(rnd() * float(t));
+	for (int s = from; s < NB; s++) if (!melts_away(s)) { q -= part(u, s); if (q < 0) return s; }
+	return -1;
+}
+
+void upright() {
+	if (p.frozen > 0.5) return;
+	ivec3 lo = ivec3(gl_GlobalInvocationID.x, gl_GlobalInvocationID.z * 2 + p.a, gl_GlobalInvocationID.y);
+	ivec3 hi = lo + ivec3(0, 1, 0);
+	if (hi.y >= p.high) return;
+	int ia = at(hi), ib = at(lo);
+	if ((blk[ia * 3] | blk[ia * 3 + 1] | blk[ia * 3 + 2]) == 0u) return;     // (most blocks are air or deep rock: out at once)
+	if (rawdry(ia) >= 190 && rawdry(ib) >= 190) return;
+	U A = get(ia), B = get(ib);
+	start(uint(ia), 1u);
+	U A0 = A, B0 = B;
+	bool sa = solid(A), sb = solid(B);
+	int room = FULL - all(B);
+	if (!sa) {
+		if (A.a.y == 0) {                                 // dry dust falls
+			for (int k = 0; k < 4; k++) {
+				int q = min(A.a[k], FULL - all(B)); A.a[k] -= q; B.a[k] += q;
+				q = min(A.b[k], FULL - all(B)); A.b[k] -= q; B.b[k] += q;
+				q = min(A.c[k], FULL - all(B)); A.c[k] -= q; B.c[k] += q;
+			}
+		} else {
+			carry(A, B, min(A.a.y, sb ? min(room, 3) : room));
+			if (sb && A.a.y > 20 && B.a.z > 0 && rnd() < 0.0002 * float(B.a.z) && all(A) < FULL) { B.a.z--; A.a.z++; }
+			if (book[260] == 1 && sb && A.c.y > 0 && all(B) < FULL && rnd() < 0.03) { A.c.y--; B.c.y++; }     // acid goes into the mud
+			if (book[260] == 1) {                         // mud: thin running water takes some, still water lets it sink
+				bool thin = A.a.y < 120 && dry(A) * 3 < A.a.y;
+				if (sb && thin && A.a.y > 8 && all(A) < FULL && rnd() < (dry(B) >= 190 ? 0.003 : 0.012)) {
+					int k = grain(B, 0);
+					if (k >= 0) { more(B, k, -1); more(A, k, 1); atomicAdd(air[55], 1); }
+				} else if (!thin || A.a.y <= 8) for (int t = 0; t < 3 && dry(A) > 0; t++) {
+					int k = grain(A, 0);
+					if (k < 0 || dry(B) >= 185) break;
+					if (all(B) < FULL) { more(A, k, -1); more(B, k, 1); }
+					else if (B.a.y > 0) { more(A, k, -1); more(B, k, 1); B.a.y--; A.a.y++; }      // (it takes the place of water)
+				}
+			}
+		}
+	} else if (sb) {
+		int t = A.a.y > hold(A) ? min(min(A.a.y - hold(A), room), 2) : 0;
+		if (t > 0) {
+			A.a.y -= t; B.a.y += t;
+			if (A.a.z > 0 && all(B) < FULL && rnd() < 0.0005 * float(A.a.z)) { A.a.z--; B.a.z++; }
+		} else if (B.a.y > A.a.y + 6 && all(A) < FULL && rnd() < 0.03) { B.a.y--; A.a.y++; }
+		if (dry(B) >= 190 && A.a.y > 5 && all(A) < FULL && rnd() < 2e-6) {     // rock wears
+			int k = grain(B, 3);
+			if (k >= 0) { more(B, k, -1); more(A, k, 1); }
+		}
+	} else if (A.a.y > hold(A) && room > 0) { A.a.y--; B.a.y++; }
+	if (!same(A, A0)) put(hi, ia, A0, A);
+	if (!same(B, B0)) put(lo, ib, B0, B);
+}
+
+void side() {
+	if (p.frozen > 0.5) return;
+	ivec3 c = ivec3(gl_GlobalInvocationID.x * 2 + p.b, gl_GlobalInvocationID.z, gl_GlobalInvocationID.y);
+	ivec3 d = c + ivec3(1, 0, 0);
+	if (p.a == 1) { c = c.zyx; d = d.zyx; }
+	d.x &= p.n - 1; d.z &= p.n - 1;
+	int ia = at(c), ib = at(d);
+	if (blk[ia * 3] == blk[ib * 3] && blk[ia * 3 + 1] == blk[ib * 3 + 1] && blk[ia * 3 + 2] == blk[ib * 3 + 2]) return;
+	if (rawdry(ia) >= 190 && rawdry(ib) >= 190) return;
+	U A = get(ia), B = get(ib);
+	U A0 = A, B0 = B;
+	bool sa = solid(A), sb = solid(B);
+	start(uint(ia), 2u + uint(p.a));
+	if (!sa && !sb) {
+		int t = (A.a.y - B.a.y) / 2;
+		if (t > 0) carry(A, B, min(t, FULL - all(B)));
+		else if (t < 0) carry(B, A, min(-t, FULL - all(A)));
+	} else if (sa && sb) {
+		if (abs(A.a.y - B.a.y) > 10 && rnd() < 0.1) {
+			if (A.a.y > B.a.y && all(B) < FULL) { A.a.y--; B.a.y++; }
+			else if (B.a.y > A.a.y && all(A) < FULL) { B.a.y--; A.a.y++; }
+		}
+		if (book[260] == 1 && A.c.y + B.c.y > 0 && max(A.a.x, B.a.x) >= 9 && rnd() < 0.2) {     // what lives in mud rich in dead matter gathers the acid
+			bool to_a = A.a.x > B.a.x;
+			if (to_a ? (B.c.y > 0 && all(A) < FULL) : (A.c.y > 0 && all(B) < FULL)) { int v = to_a ? 1 : -1; A.c.y += v; B.c.y -= v; }
+		}
+	} else if (rnd() < 0.2) {
+		if (sb) { U t = A; A = B; B = t; }                // A: the ground, B: open
+		if (B.a.y > 0 && all(A) < FULL && A.a.y < cap(A) - 2) carry(B, A, 1);
+		else if (A.a.y >= cap(A) - 2 && A.a.y > max(B.a.y, 4) && all(B) < FULL) { A.a.y--; B.a.y++; }     // a spring
+		if (sb) { U t = A; A = B; B = t; }
+	}
+	if (!same(A, A0)) put(c, ia, A0, A);
+	if (!same(B, B0)) put(d, ib, B0, B);
+}
+
+int from_air(int e, int t) {
+	if (t <= 0) return 0;
+	int had = atomicAdd(air[e], -t);
+	if (had >= t) return t;
+	atomicAdd(air[e], t);
+	return 0;
+}
+
+float energy(int k) { return intBitsToFloat(book[240 + k]); }    // in stores, > 0: given
+
+// Reaction k, n times or as often as V (the slots of blocks) allows; gases from and to the air. Whole
+// reactions only: atoms are conserved. How many were done.
+int react(int k, int n, inout int V[12]) {
+	int o = k * NS;
+	for (int s = 0; s < NB; s++) if (book[o + s] < 0) n = min(n, V[s] / -book[o + s]);
+	if (n <= 0 || energy(k) == 0.0) return 0;
+	for (int s = NB; s < NS; s++) if (book[o + s] < 0 && from_air(s, -book[o + s] * n) == 0) {
+		for (int q = NB; q < s; q++) if (book[o + q] < 0) atomicAdd(air[q], -book[o + q] * n);
+		return 0;                                             // (none of that gas left)
+	}
+	for (int s = 0; s < NB; s++) V[s] += book[o + s] * n;
+	for (int s = NB; s < NS; s++) if (book[o + s] > 0) atomicAdd(air[s], book[o + s] * n);
+	atomicAdd(air[40 + k], n);
+	return n;
+}
+int count(int u[12]) { int v = 0; for (int e = 0; e < NB; e++) v += u[e]; return v; }
+int grows(int k) { int v = 0; for (int s = 0; s < NB; s++) v += book[k * NS + s]; return v; }
+void open_(U u, out int V[12]) { for (int s = 0; s < 4; s++) { V[s] = u.a[s]; V[s + 4] = u.b[s]; V[s + 8] = u.c[s]; } }
+U close_(int V[12]) { return U(ivec4(V[0], V[1], V[2], V[3]), ivec4(V[4], V[5], V[6], V[7]), ivec4(V[8], V[9], V[10], V[11])); }
+
+// Rain, drying up, rotting: a quarter of the columns at each step.
+void columns() {
+	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	int col = c.x + p.n * c.y;
+	if (p.a == 0 && ((c.x + 2 * c.y + p.tick) & 3) != 0) return;
+	start(uint(col), 5u);
+	int y = p.high - 1;
+	while (y > 0 && seen[at(ivec3(c.x, y, c.y))] == 0u) y--;
+	int g = y;
+	while (g > 0 && !solid(get(at(ivec3(c.x, g, c.y))))) g--;
+	int o = col * G;
+	ground[o + NB] = g;
+	ground[o + NB + 1] = g < p.high - 1 ? get(at(ivec3(c.x, g + 1, c.y))).a.y : 0;
+	if (p.a == 1 || p.frozen > 0.5) return;
+	ivec3 q = ivec3(c.x, y, c.y);
+	int i = at(q);
+	U T = get(i), T0 = T;
+	// Drying: open water fast, the ground by how wet it is
+	float dr = solid(T) ? 0.25 * float(T.a.y) / float(max(cap(T), 20)) : (T.a.y > 0 ? 1.0 : 0.0);
+	int e = min(some(dr), T.a.y);
+	if (e > 0) { T.a.y -= e; atomicAdd(air[1], e); }
+	// What lived and lies in the ground, or in the sea, reacts slowly
+	bool ten = book[260] == 1;
+	if (T.a.x + T.a.z + T.a.w > 0 || ten) {
+		int V[12];
+		open_(T, V);
+		float wet = clamp(float(T.a.y) / 40.0, 0.0, 1.0);
+		int full = all(T);
+		if (rnd() < 0.0006 * float(T.a.x - 4) * wet && full + grows(USE) <= FULL) full += grows(USE) * react(USE, 1, V);
+		if (rnd() < (solid(T) ? 0.0004 : 0.005) * float(T.a.z) * wet && full + grows(ROT) <= FULL) full += grows(ROT) * react(ROT, 1, V);
+		if (rnd() < 0.0003 * float(T.a.w) && full + grows(CRUMBLE) <= FULL) react(CRUMBLE, 1, V);
+		if (ten) {
+			if (rnd() < 0.0001 * float(V[6]) * wet) {              // (dark rock, sulfide: EvoStuff's slots)
+				if (count(V) + grows(WEATHER) > FULL && V[1] > 0) { V[1]--; atomicAdd(air[1], 1); }     // (it takes the place of water)
+				if (count(V) + grows(WEATHER) <= FULL) react(WEATHER, 1, V);
+			}
+			if (rnd() < 0.002 * float(V[7]) && count(V) + grows(RUST) <= FULL) react(RUST, 1, V);     // (a block is never overfull)
+			if (rnd() < 0.02 * float(V[ACID]) * min(wet * 3.0, 1.0)) {     // (the wetter, the more)
+				int lack = max(-book[SINK * NS] - V[0], 0);        // dead matter lying on it helps
+				if (lack <= ground[o]) {
+					V[0] += lack;
+					if (react(SINK, 1, V) > 0) {
+						ground[o] -= lack;
+						// The sulfide goes one block down, where no oxygen comes, and sand from there takes its place
+						ivec3 dc = ivec3(c.x, g - 1, c.y);
+						if (y == g && g > 0) {
+							int id = at(dc);
+							U D = get(id), D0 = D;
+							int v = min(V[7], D.b.x);
+							if (solid(D) && v > 0) { D.b.x -= v; D.b.w += v; V[4] += v; V[7] -= v; put(dc, id, D0, D); }
+						}
+					} else V[0] -= lack;
+				}
+			}
+		}
+		T = close_(V);
+	}
+	if (!same(T, T0)) put(q, i, T0, T);
+	if (ten && y > g) {                                   // the mud under the water
+		ivec3 mc = ivec3(c.x, g, c.y);
+		int im = at(mc);
+		U M = get(im), M0 = M;
+		if (M.c.y >= 6 && M.a.x >= 9 && rnd() < 0.02 * float(M.c.y)) {
+			int V[12];
+			open_(M, V);
+			react(SINK, 1, V);
+			M = close_(V);
+			if (!same(M, M0)) put(mc, im, M0, M);
+		}
+	}
+	// Rain: in showers that wander, more on high ground
+	vec2 w = vec2(c) * 6.2831853 / float(p.n);
+	float t = float(p.tick) * 0.004;
+	float cloud = max(0.0, sin(w.x * 2.0 + t) + sin(w.y * 3.0 - t * 1.3) + sin(w.x + w.y * 2.0 + t * 0.7) - 0.6);
+	float rain = float(max(air[1], 0)) * 0.012 / float(p.n * p.n) * 4.0 * cloud * (0.4 + 2.0 * float(g) / float(p.high));
+	int r = from_air(1, min(some(rain), 40));
+	if (r > 0) {
+		ivec3 k = solid(T) ? q + ivec3(0, 1, 0) : q;
+		int in_ = 0;
+		if (k.y < p.high) {
+			int ik = at(k);
+			U K = get(ik), K0 = K;
+			in_ = min(r, FULL - all(K));
+			K.a.y += in_;
+			if (in_ > 0) put(k, ik, K0, K);
+		}
+		if (in_ < r) atomicAdd(air[1], r - in_);
+		if (in_ > 0) {
+			atomicAdd(air[52], in_);
+			if (ten && air[ACID] > 0) {                          // acid rain: it takes its part of the acid in the air
+				int v = from_air(ACID, some(float(air[ACID]) * float(in_) / float(max(air[1], 0) + 100000)));
+				int ik = at(k);
+				U K = get(ik);
+				int go = min(v, FULL - all(K));
+				if (go > 0) { more(K, ACID, go); write(ik, K); }
+				if (go < v) atomicAdd(air[ACID], v - go);
+			}
+		}
+	}
+	// Dead matter: a part goes into the ground as it is, the rest rots, faster when wet
+	int L[12];
+	int left = 0;
+	for (int k = 0; k < NB; k++) { L[k] = ground[o + k]; left += L[k]; }
+	if (left == 0) return;
+	ivec3 gc = ivec3(c.x, g, c.y);
+	int ig = at(gc);
+	U D = get(ig), D0 = D;
+	int V[12];
+	open_(D, V);
+	float wet = clamp(float(D.a.y) / float(max(cap(D), 10)), 0.0, 1.0);
+	float rate = 0.025 * (0.15 + wet);
+	react(USE, some(float(L[0]) * rate * 0.85 / float(max(-book[USE * NS], 1))), L);
+	react(ROT, some(float(L[2]) * rate * 0.5 / float(max(-book[ROT * NS + 2], 1))), L);
+	for (int k = 0; k < NB; k++) {
+		if (k == 1) { int v = min(some(float(L[1]) * rate * 2.0), L[1]); L[1] -= v; atomicAdd(air[1], v); continue; }
+		int v = min(some(float(L[k]) * rate * (k == 0 ? 0.15 : (k == 2 ? 0.5 : 1.0))), L[k]);
+		int room = FULL;
+		for (int s = 0; s < NB; s++) room -= V[s];
+		int out_ = clamp(v - room, 0, V[1]);                  // (soaked ground: it takes the place of water)
+		V[1] -= out_; atomicAdd(air[1], out_);
+		v = min(v, room + out_);
+		L[k] -= v; V[k] += v;
+	}
+	for (int k = 0; k < NB; k++) ground[o + k] = L[k];
+	D = close_(V);
+	if (!same(D, D0)) put(gc, ig, D0, D);
+}
+
+float pf(int s, int k) { return intBitsToFloat(pl[s * S + k]); }
+void sf(int s, int k, float v) { pl[s * S + k] = floatBitsToInt(v); }
+float M3() { return p.size * p.size * p.size / 200.0; }                     // m3 per unit
+float hardness(int k) { return intBitsToFloat(book[252 + k]); }
+
+// A plant's height, crown radius (m) from what is built.
+vec2 body(float B, vec4 m, float slender) {
+	float v = pow(max(B, 0.0) * M3(), 1.0 / 3.0);
+	float h = 3.0 * v * slender;
+	if (p.strong == 1) {                                    // the taller, the stronger it must be: how hard its solids are
+		float st = (m.x * hardness(0) + m.z * hardness(2) + m.w * hardness(3)) * (1.0 - m.z) * (1.0 - m.z);
+		h = min(h, 0.3 * st * st);
+	}
+	return vec2(h, min(v / sqrt(slender), 4.0));
+}
+float active_(vec4 m) { return min(25.0 * m.x * m.y * m.z, 1.0); }
+bool shells() { return book[256] == 1; }
+
+// How much is built, whole: every part of the mix there. (y: without the store)
+vec2 built(ivec4 E, vec4 m) {
+	vec4 q = vec4(E) / max(m, vec4(1e-4));
+	float rest = min(q.y, q.z);
+	if (shells()) rest = min(rest, q.w);
+	return vec2(min(q.x, rest), rest);
+}
+
+// Up to `want` units of slot e from a block of the ground; 0 if there is none to spare.
+int from_ground(int i, int e, int want) {
+	int w = i * 3 + (e >> 2), f = e & 3;
+	for (int k = 0; k < 4; k++) {
+		U u = get(i);
+		ivec4 v = e < 4 ? u.a : (e < 8 ? u.b : u.c);
+		uint old = pk(v);
+		if (!solid(u)) return 0;
+		int d = dry(u);
+		int have = e == 1 ? u.a.y - cap(u) / 10 : min(v[f], d - 100);
+		if (e > 3 && d >= 190) have = v[f] > 0 && rnd() < 0.05 ? 1 : 0;
+		int t = min(want, have);
+		if (t <= 0) return 0;
+		v[f] -= t;
+		if (atomicCompSwap(blk[w], old, pk(v)) == old) {
+			seen[i] = see(get(i));
+			return t;
+		}
+	}
+	return 0;
+}
+
+void to_dead(int col, int k, int v) { if (v != 0) atomicAdd(ground[col * G + k], v); }
+
+void life() {
+	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	int s = c.x + p.n * c.y, o = s * S;
+	if (pl[o] != 1) return;
+	start(uint(s), 6u);
+	int V[12];
+	for (int k = 0; k < NB; k++) V[k] = k < 4 ? pl[o + 4 + k] : 0;
+	int phos = pl[o + 18], ps = book[259];                   // (0: this universe has no phosphate)
+	vec4 m = vec4(pf(s, 9), pf(s, 10), pf(s, 11), pf(s, 12));
+	float charge = pf(s, 8), adult = pf(s, 13), slender = pf(s, 14), roots = pf(s, 15), seed_ = pf(s, 16);
+	int g = ground[s * G + NB];
+	int age = pl[o + 2] + 1;
+	vec2 BB = built(ivec4(V[0], V[1], V[2], V[3]), m);
+	float B = BB.x;
+	bool dies = g != pl[o + 1] || p.a == 1 || (age > 1000 && rnd() < 0.002);
+	if (!dies) {
+		vec2 hr = body(B, m, slender);
+		float act = active_(m), foot = float(g + 1) * p.size, top = foot + hr.x;
+		// Light: what stands higher and over it takes its part
+		float over = 0.0;
+		int R = min(int(ceil((hr.y + 4.0) / p.size)), 6);
+		for (int z = -R; z <= R; z++) for (int x = -R; x <= R; x++) {
+			if (x == 0 && z == 0) continue;
+			ivec2 q = (c + ivec2(x, z)) & (p.n - 1);
+			vec4 t = shape[q.x + p.n * q.y];
+			if (t.y <= 0.0 || t.x < foot) continue;
+			float d = length(vec2(x, z)) * p.size;
+			float r = min(t.y, hr.y);
+			float lap = clamp((t.y + hr.y - d) / (2.0 * r), 0.0, 1.0) * min(1.0, t.y * t.y / (hr.y * hr.y));
+			over += lap * t.z * smoothstep(-0.2, 0.2, (t.x - top) / max(hr.x, 0.1));
+		}
+		float area = 3.1416 * hr.y * hr.y;
+		float light = ground[s * G + NB + 1] > 150 ? 0.0 : exp(-2.5 * over);
+		// The roots: water to breathe out (without it, no light is used), water, living matter and
+		// shell ready to take, ore
+		int far = max(int(ceil(hr.y / p.size)), 1), deep = max(int(roots / p.size), 1);
+		float goal = min(B * 1.06 + 3.0, adult * 1.15 + seed_);
+		ivec4 want = max(ivec4(ceil(m * goal)) - ivec4(V[0], V[1], V[2], V[3]), ivec4(0));
+		if (!shells()) want.w = 0;
+		int need_p = 0;
+		if (ps > 0) {                                              // living matter needs its phosphate
+			need_p = max((V[2] + want.z + PER - 1) / PER - phos, 0);
+			want.z = min(want.z, max(phos * PER - V[2], 0));
+		}
+		int drink = 0;                                             // what its reactions will use
+		if (want.z > 0) drink += max(-book[BUILD * NS + 1], 0);
+		if (want.w > 0) drink += max(-book[HARDEN * NS + 1], 0);
+		drink += max(-book[LIGHT * NS + 1], 0) * 3;
+		int thirst = some(area * act * light * 0.04), drunk = 0;
+		want.y += drink;
+		int ore = book[257], ores = want.w > 0 ? -book[HARDEN * NS + ore] : 0;
+		float work = 0.0;
+		float purse = float(V[0]) - m.x * B + charge - 0.1 * B - 0.5;     // (never spends what keeps it alive)
+		for (int k = 0; k < 6; k++) {
+			ivec3 q = ivec3((c.x + int(floor((rnd() * 2.0 - 1.0) * float(far) + 0.5))) & (p.n - 1), max(g - int(rnd() * float(deep)), 1),
+					(c.y + int(floor((rnd() * 2.0 - 1.0) * float(far) + 0.5))) & (p.n - 1));
+			int i = at(q);
+			float dist = float(g - q.y) * p.size, each = 0.1 + 0.1 * dist;
+			if (drunk < thirst) drunk += from_ground(i, 1, min(thirst - drunk, 6));
+			if (want.y > 0) { int t = from_ground(i, 1, min(want.y, 6)); V[1] += t; want.y -= t; work += float(t) * 0.05; }
+			for (int e = 2; e < 4; e++) if (want[e] > 0 && purse - work > 3.0 * each) {
+				int t = from_ground(i, e, min(want[e], 3));
+				V[e] += t; want[e] -= t; work += float(t) * each;
+			}
+			if (need_p > 0 && purse - work > each) {
+				int t = from_ground(i, ps, 1);
+				phos += t; need_p -= t; work += float(t) * each;
+				if (t > 0) atomicAdd(air[53], t);
+			}
+			if (ores > V[ore] && want.w > 0 && (ps == 0 || rnd() < 0.05) && purse - work > float(ores) * each - energy(HARDEN)) {
+				int t = from_ground(i, ore, ores - V[ore]);
+				V[ore] += t; work += float(t) * each;
+			}
+		}
+		atomicAdd(air[1], drunk);
+		float fed = thirst == 0 ? 1.0 : float(drunk) / float(thirst);
+		// What isn't there ready is made, and paid with the store
+		if (want.z > 0 && energy(BUILD) != 0.0) {
+			int per = book[BUILD * NS + 2];
+			int n = min((want.z + per - 1) / per, int((purse - work) / max(-energy(BUILD), 0.01)));
+			work -= float(react(BUILD, n, V)) * min(energy(BUILD), 0.0);
+		}
+		if (want.w > 0 && purse - work > -energy(HARDEN)) work -= float(react(HARDEN, 1, V)) * min(energy(HARDEN), 0.0);
+		// Light into the store
+		int per = max(book[LIGHT * NS], 1), gas = book[258];
+		if (float(V[0]) < m.x * goal + 0.5 * B + 8.0) {
+			float rich = gas > 0 ? min(float(max(air[gas], 0)) / 2e6, 1.5) : 1.0;
+			float clean = ps > 0 ? 1.0 / (1.0 + float(max(air[ACID], 0) + max(air[H2S], 0)) / 3e5) : 1.0;     // (bad air)
+			react(LIGHT, some(1.15 / (M3() * 200.0) * area * act * light * fed * rich * clean / float(per)), V);
+		}
+		// Living: the store is used, with the gas it needs
+		work += B * (0.001 + 0.003 * act) + 0.002 * roots * sqrt(B);
+		if (charge < work) {
+			float one = max(energy(USE), 0.01) * 0.7;                 // (the rest is lost as heat)
+			int can = int((float(V[0]) - 0.5 * m.x * BB.y) / float(max(-book[USE * NS], 1)));
+			charge += float(react(USE, min(int(ceil((work - charge) / one)), can), V)) * one;
+		}
+		charge -= work;
+		dies = charge < 0.0;
+		// It wears out a little, and lets go of what it doesn't need
+		for (int k = 0; k < 4; k++) {
+			int v = min(some(float(V[k]) * 0.0006 * (0.5 + act)), V[k]);
+			if (k == 1) { v = max(v, V[1] - int(ceil(m.y * max(goal, BB.y * 1.06 + 3.0))) - drink); atomicAdd(air[1], v); } else to_dead(s, k, v);
+			V[k] -= v;
+		}
+		if (ps > 0 && phos > 0 && rnd() < float(V[2]) / float(PER) * 0.0006 * (0.5 + act)) { phos--; to_dead(s, ps, 1); atomicAdd(air[54], 1); }
+		for (int k = 4; k < NB; k++) if (k != ore) { to_dead(s, k, V[k]); V[k] = 0; }
+		if (V[ore] > 0) { to_dead(s, ore, V[ore]); V[ore] = 0; }
+		// A seed
+		int gift = int(ceil(seed_ * 0.6)) + 2;                      // (store to start with)
+		if (!dies && B >= adult && float(V[0]) - m.x * B > float(gift)
+				&& (ps == 0 || phos > 0)) {
+			ivec4 child = ivec4(ceil(m * seed_));
+			int cp = ps == 0 ? 0 : min((child.z + PER - 1) / PER, phos);
+			phos -= cp;
+			child.x += gift;
+			if (!shells()) child.w = 0;
+			for (int k = 0; k < 4; k++) { child[k] = min(child[k], V[k]); V[k] -= child[k]; }
+			float a = rnd() * 6.2831853, r = rnd() < 0.05 ? 40.0 * rnd() : hr.y + (hr.x * 1.5 + 2.0) * rnd();
+			ivec2 q = (c + ivec2(round(vec2(cos(a), sin(a)) * r / p.size))) & (p.n - 1);
+			int to = q.x + p.n * q.y, ot = to * S;
+			bool ok = ground[to * G + NB + 1] < 40 && ground[to * G + NB] > 0 && atomicCompSwap(pl[ot], 0, 2) == 0;
+			if (ok) {
+				for (int k = 0; k < 4; k++) pl[ot + 4 + k] = child[k];
+				vec4 n = m;
+				if (rnd() < 0.3) { int k = int(rnd() * 4.0) & 3; n[k] += (rnd() - rnd()) * 0.08; n = max(n, vec4(0.005)); if (!shells()) n.w = 0.0; n /= n.x + n.y + n.z + n.w; }
+				for (int k = 0; k < 4; k++) sf(to, 9 + k, n[k]);
+				pl[ot + 18] = cp;
+				sf(to, 8, 0.0);
+				float ad = clamp(adult * (rnd() < 0.3 ? exp((rnd() - rnd()) * 0.3) : 1.0), 10.0, 3000.0);
+				sf(to, 13, ad);
+				sf(to, 14, clamp(slender * (rnd() < 0.3 ? exp((rnd() - rnd()) * 0.2) : 1.0), 0.4, 3.0));
+				sf(to, 15, clamp(roots * (rnd() < 0.3 ? exp((rnd() - rnd()) * 0.2) : 1.0), 0.5, 8.0));
+				sf(to, 16, clamp(seed_ * (rnd() < 0.3 ? exp((rnd() - rnd()) * 0.2) : 1.0), 5.0, min(ad * 0.6, 120.0)));
+				sf(to, 17, fract(pf(s, 17) + (rnd() - rnd()) * 0.01));
+				pl[ot + 1] = ground[to * G + NB];
+				pl[ot + 2] = 0;
+				atomicAdd(air[30], 1);
+			} else {
+				for (int k = 0; k < 4; k++) to_dead(to, k, child[k]);
+				if (cp > 0) { to_dead(to, ps, cp); atomicAdd(air[54], cp); }
+			}
+		}
+	}
+	if (dies) {
+		for (int k = 0; k < NB; k++) to_dead(s, k, V[k]);
+		if (phos > 0) { to_dead(s, ps, phos); atomicAdd(air[54], phos); }
+		pl[o] = 3;
+		atomicAdd(air[31], 1);
+		return;
+	}
+	for (int k = 0; k < 4; k++) pl[o + 4 + k] = V[k];
+	pl[o + 2] = age;
+	pl[o + 18] = phos;
+	sf(s, 8, charge);
+}
+
+vec3 hue(float h) { return clamp(abs(fract(h + vec3(0.0, 0.667, 0.333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); }
+
+// New ones start, gone ones leave their place; with a = 1: counted, and written for drawing.
+void settle() {
+	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	int s = c.x + p.n * c.y, o = s * S;
+	if (pl[o] == 2) pl[o] = 1;
+	if (pl[o] == 3) pl[o] = 0;
+	bool here = pl[o] == 1;
+	vec2 hr = vec2(0.0);
+	vec4 m = vec4(0.0);
+	float foot = 0.0;
+	if (here) {
+		m = vec4(pf(s, 9), pf(s, 10), pf(s, 11), pf(s, 12));
+		hr = body(built(ivec4(pl[o + 4], pl[o + 5], pl[o + 6], pl[o + 7]), m).x, m, pf(s, 14));
+		foot = float(pl[o + 1] + 1) * p.size;
+	}
+	shape[s] = here ? vec4(foot + hr.x, hr.y, 0.4 + 0.6 * active_(m), foot) : vec4(0.0);
+	if (p.a == 0) return;
+	if (here) {
+		atomicAdd(air[20], 1);
+		atomicAdd(air[21], pl[o + 4]);
+		atomicAdd(air[22], pl[o + 4] + pl[o + 5] + pl[o + 6] + pl[o + 7]);
+		atomicAdd(air[23], int(hr.x * 100.0));
+		atomicAdd(air[24], int(active_(m) * 1000.0));
+		for (int k = 0; k < 4; k++) atomicAdd(air[25 + k], int(m[k] * 1000.0));
+		atomicMax(air[29], int(hr.x * 100.0));
+	}
+	atomicAdd(air[32], ground[s * G]);
+	for (int k = 0; k < NB; k++) if (ground[s * G + k] > 0) atomicAdd(air[33], ground[s * G + k]);
+	int d = s * 16;
+	for (int k = 0; k < 16; k++) mm[d + k] = 0.0;
+	mm[d + 3] = (float(c.x) + 0.5) * p.size;
+	mm[d + 7] = foot;
+	mm[d + 11] = (float(c.y) + 0.5) * p.size;
+	if (here) {
+		mm[d] = max(hr.y * 2.0, 0.08); mm[d + 5] = max(hr.x, 0.06); mm[d + 10] = max(hr.y * 2.0, 0.08);
+		vec3 col = mix(vec3(0.42, 0.33, 0.16), vec3(0.22, 0.55, 0.13), clamp(active_(m) * 1.3, 0.0, 1.0));
+		col = mix(col, hue(pf(s, 17)) * 0.6, 0.22);
+		mm[d + 12] = col.x; mm[d + 13] = col.y; mm[d + 14] = col.z; mm[d + 15] = 1.0;
+	}
+}
+
+// Seeds, made of the air, the ground and the reactions of life.
+void sow() {
+	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	int s = c.x + p.n * c.y, o = s * S;
+	start(uint(s), 7u);
+	int g = ground[s * G + NB];
+	if (pl[o] != 0 || ground[s * G + NB + 1] > 20 || rnd() > p.part) return;
+	int i = at(ivec3(c.x, g, c.y));
+	if (dry(get(i)) >= 190) return;
+	vec4 m = vec4(0.45, 0.35, 0.15, 0.05) + vec4(rnd(), rnd(), rnd() * 0.5, rnd() * 0.3) * 0.15;
+	if (!shells()) m.w = 0.0;
+	m /= m.x + m.y + m.z + m.w;
+	ivec4 E = ivec4(ceil(m * 14.0));
+	int V[12] = int[12](0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	int n0 = (E.x + 10) / max(book[LIGHT * NS], 1) + 1, n2 = (E.z - 1) / max(book[BUILD * NS + 2], 1) + 1, n3 = shells() ? E.w : 0;
+	V[1] = from_air(1, E.y + max(-book[LIGHT * NS + 1], 0) * n0 + max(-book[BUILD * NS + 1], 0) * n2 + max(-book[HARDEN * NS + 1], 0) * n3);
+	react(LIGHT, n0, V);
+	react(BUILD, n2, V);
+	if (n3 > 0) { V[book[257]] += from_ground(i, book[257], -book[HARDEN * NS + book[257]] * n3); react(HARDEN, n3, V); }
+	for (int k = 4; k < NB; k++) to_dead(s, k, V[k]);
+	pl[o + 18] = book[259] > 0 ? from_ground(i, book[259], (E.z + PER - 1) / PER) : 0;
+	atomicAdd(air[53], pl[o + 18]);
+	for (int k = 0; k < 4; k++) { pl[o + 4 + k] = V[k]; sf(s, 9 + k, m[k]); }
+	sf(s, 8, 1.0);
+	sf(s, 13, 30.0 * exp(rnd() * 3.5));
+	sf(s, 14, 0.7 + rnd());
+	sf(s, 15, 1.0 + 3.0 * rnd());
+	sf(s, 16, 8.0 + 10.0 * rnd());
+	sf(s, 17, rnd());
+	pl[o + 1] = g; pl[o + 2] = 0;
+	pl[o] = 2;
+}
+
+// The ground of EvoBlocks (its bytes are in `seen`) with what this planet is made of.
+void make() {
+	for (int y = p.a * 8; y < p.a * 8 + 8; y++) {
+		int i = at(ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y));
+		if (seen[i] == 0u) continue;
+		int k = 0;
+		while (k < 5 && uint(book[336 + k]) != seen[i]) k++;
+		int V[12];
+		for (int s = 0; s < NB; s++) V[s] = book[264 + k * NB + s];
+		write(i, close_(V));
+	}
+}
+
+void mark(ivec3 c) {
+	changed[cube(c)] = p.tick;
+	for (int k = 0; k < 6; k++) {
+		ivec3 q = c + AROUND[k];
+		q.x &= p.n - 1; q.z &= p.n - 1;
+		if (q.y >= 0 && q.y < p.high) changed[cube(q)] = p.tick;
+	}
+}
+
+
+// Puts what fits of u in block q.
+void fill(ivec3 q, inout int u[12]) {
+	int j = at(q);
+	int J[12];
+	U was = get(j);
+	open_(was, J);
+	int room = FULL - all(was);
+	for (int e = 0; e < NB; e++) { int t = min(u[e], room); u[e] -= t; J[e] += t; room -= t; }
+	write(j, close_(J));
+	mark(q);
+}
+
+void edit() {
+	if (gl_LocalInvocationIndex != 0u) return;
+	for (int k = 0; k < p.a; k++) {
+		int o = k * 16;
+		int u[12];
+		for (int e = 0; e < NB; e++) { u[e] = ed[o + 4 + e]; }
+		ivec3 c = ivec3(ed[o + 1] & (p.n - 1), ed[o + 2], ed[o + 3] & (p.n - 1));
+		if (ed[o] == 1 || ed[o] == 4) {                          // dig, take water
+			int i = at(c);
+			U b = get(i);
+			open_(b, u);
+			if (ed[o] == 1 ? (c.y < 1 || !solid(b)) : (solid(b) || b.a.y == 0)) for (int e = 0; e < NB; e++) u[e] = 0;
+			else { write(i, U(ivec4(0), ivec4(0), ivec4(0))); mark(c); }
+		} else if (ed[o] == 2) {                                 // build
+			int i = at(c);
+			U was = get(i);
+			if (!solid(was)) {
+				write(i, close_(u));
+				mark(c);
+				open_(was, u);                                      // what was there goes up, or into the air
+				for (int y = c.y + 1; y < p.high; y++) {
+					ivec3 q = ivec3(c.x, y, c.z);
+					if (count(u) == 0) break;
+					if (!solid(get(at(q)))) fill(q, u);
+				}
+				for (int e = 0; e < NB; e++) { if (e == 1) air[1] += u[1]; else to_dead(c.x + p.n * c.z, e, u[e]); u[e] = 0; }
+			}
+		} else if (ed[o] == 3) {                                 // cut
+			int q = ed[o + 1] * S;
+			for (int e = 0; e < NB; e++) u[e] = e < 4 && pl[q] == 1 ? pl[q + 4 + e] : 0;
+			if (pl[q] == 1 && book[259] > 0) { u[book[259]] = pl[q + 18]; pl[q + 18] = 0; }
+			if (pl[q] == 1) { pl[q] = 0; air[31]++; }
+		} else if (ed[o] == 5) {                                 // pour
+			for (int y = c.y; y < p.high; y++) {
+				ivec3 q = ivec3(c.x, y, c.z);
+				if (count(u) == 0 || solid(get(at(q)))) break;     // (not through a ceiling)
+				fill(q, u);
+			}
+		}
+		for (int e = 0; e < NB; e++) ed[o + 4 + e] = u[e];
+	}
+}
+
+// The heat inside: now and then the top of the sea floor goes down, melts, and comes up at a volcano as
+// new rock and gases. And the volcano's gas burns in the air.
+void volcano() {
+	if (gl_LocalInvocationIndex != 0u || book[260] != 1) return;
+	start(7u, 9u);
+	int V[12];
+	for (int k = 0; k < NB; k++) V[k] = 0;
+	react(SMOKE, some(float(max(air[H2S], 0)) * 0.003), V);
+	for (int k = 0; k < NB; k++) if (V[k] > 0) atomicAdd(air[k], V[k]);
+	// It also melts the limestone it reaches, in the upper 4 blocks of the ground, anywhere: the more
+	// there is, the more melts. Its gas comes out here.
+	for (int t = some(p.f3 * 40.0); t > 0; t--) {
+		ivec2 c = ivec2(rnd() * float(p.n), rnd() * float(p.n)) & (p.n - 1);
+		ivec3 q = ivec3(c.x, max(ground[(c.x + p.n * c.y) * G + NB] - int(rnd() * 4.0), 0), c.y);
+		int i = at(q);
+		U M = get(i), M0 = M;
+		if (!solid(M) || M.a.w == 0) continue;
+		open_(M, V);
+		react(MELT, 200, V);
+		M = close_(V);
+		if (!same(M, M0)) put(q, i, M0, M);
+	}
+	if (rnd() > p.f3) return;
+	ivec2 to = ivec2(0);
+	int gt = 0;
+	float low = 1e9;
+	for (int k = 0; k < 12; k++) {                          // (where the cone lacks most)
+		vec2 d = (vec2(rnd(), rnd()) + vec2(rnd(), rnd()) - 1.0) * 14.0;
+		ivec2 c = (ivec2(p.a, p.b) + ivec2(round(d))) & (p.n - 1);
+		int g = ground[(c.x + p.n * c.y) * G + NB];
+		while (g < p.high - 1 && solid(get(at(ivec3(c.x, g + 1, c.y))))) g++;
+		float v = float(g) + length(d) * 0.9;
+		if (v < low) { low = v; to = c; gt = g; }
+	}
+	if (gt > p.high - 9) return;
+	ivec2 deep = ivec2(-1);
+	int most = -1;
+	for (int k = 0; k < 24; k++) {
+		ivec2 c = ivec2(rnd() * float(p.n), rnd() * float(p.n)) & (p.n - 1);
+		int g = ground[(c.x + p.n * c.y) * G + NB];
+		if (g < 3 || ground[(c.x + p.n * c.y) * G + NB + 1] < 100 || distance(vec2(c), vec2(to)) < 14.0) continue;
+		U t = get(at(ivec3(c.x, g, c.y)));
+		int v = t.a.w + t.b.w * 3 + t.a.x;                       // (what melts first: limestone, sulfide, old dead matter)
+		if (solid(t) && v > most) { most = v; deep = c; }
+	}
+	if (most >= 0) {
+		ivec3 from = ivec3(deep.x, ground[(deep.x + p.n * deep.y) * G + NB], deep.y), up = ivec3(to.x, gt + 1, to.y);
+		U M = get(at(from)), O = get(at(up));
+		open_(M, V);
+		react(MELT, 200, V);
+		react(FUME, 200, V);
+		react(USE, 200, V);
+		atomicAdd(air[1], V[1]); V[1] = 0;                       // steam
+		atomicAdd(air[ACID], V[ACID]); V[ACID] = 0;
+		write(at(up), close_(V)); mark(up);
+		write(at(from), O); mark(from);                        // (what was over the volcano fills the place: air, or water)
+		atomicAdd(air[56], 1);
+	}
+}
+
+void main() {
+	switch (p.op) {
+		case 0: upright(); break;
+		case 1: side(); break;
+		case 2: columns(); break;
+		case 3: life(); break;
+		case 4: settle(); break;
+		case 5: edit(); break;
+		case 6: if (gl_LocalInvocationIndex == 0u) { for (int k = 20; k < 30; k++) air[k] = 0; air[32] = 0; air[33] = 0; } break;
+		case 7: sow(); break;
+		case 8: make(); break;
+		case 9: volcano(); break;
+	}
+}
+"""

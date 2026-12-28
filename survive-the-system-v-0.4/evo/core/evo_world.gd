@@ -272,6 +272,7 @@ var plant_grid_every := 8
 
 var pop: EvoPopulation
 var soil := EvoSoil.new()
+var land: RefCounted = null                   # the terrain drawn under it (EvoLand; null: flat). No rule reads it
 var grid_movers := EvoSpatial.new()           # alive movers
 var grid_still := EvoSpatial.new()            # plants and corpses
 var scent := EvoScent.new()
@@ -296,6 +297,7 @@ var rules := {
 	"fly_height": 12.0,
 	"soil_per_cell": 30000.0,   # of each element per 4 x 4 m of ground, at the start (a plant draws only from the cell under its stem: a big tree needs a lot)
 	"energy_cap": 10.0,       # energy a body can hold, per unit of mass
+	"element_cap": 5.0,       # elements a body can hold beyond its own (its stock), per unit of mass: for its next stage's body and its seeds
 	"seed_keep": 0.5,         # an adult plant keeps this share of its energy store; what it has above goes into seeds
 	"bite_rate": 1.5,         # mass bitten per second, x bite gene x size
 	"food_energy": 15.0,      # energy per unit of digested mass
@@ -415,6 +417,41 @@ func set_soil(level: float, element := -1, add := false) -> float:
 	if engine != null:
 		engine.push_all(self)
 	return after - before
+
+
+## The soil from a terrain's materials (EvoLand.holds: x soil_per_cell; under its sea: as water).
+## An outside change, as set_soil. Returns the change in the world's soil.
+func lay_soil(l: RefCounted) -> float:
+	if engine != null:
+		engine.pull_all(self)
+	var n: int = l.N
+	var N := EvoRegistry.ELEMENTS
+	var sum := PackedFloat32Array()
+	var many := PackedInt32Array()
+	sum.resize(soil.W * soil.H * N)
+	many.resize(soil.W * soil.H)
+	for k in n * n:                               # each point of the terrain, in its soil cell
+		var c := soil.cell_at(Vector3((k % n) * size.x / n, 0.0, (k / n) * size.y / n))
+		many[c] += 1
+		var m: int = l.WATER if l.wet(k) else l.kinds[k]
+		for e in N:
+			sum[c * N + e] += l.holds(m, e)
+	var a := soil.amount
+	var fresh := _fresh_soil(soil.cell)
+	var change := 0.0
+	for c in soil.W * soil.H:
+		var m := 0
+		if many[c] == 0:                          # (soil cells finer than the terrain: its nearest point)
+			var k: int = l.point_at((c % soil.W + 0.5) * soil.cell, (c / soil.W + 0.5) * soil.cell, size)
+			m = l.WATER if l.wet(k) else l.kinds[k]
+		for e in N:
+			var f: float = sum[c * N + e] / many[c] if many[c] > 0 else l.holds(m, e)
+			change += fresh[e] * f - a[c * N + e]
+			a[c * N + e] = fresh[e] * f
+	soil.amount = a
+	if engine != null:
+		engine.push_all(self)
+	return change
 
 
 ## Mean soil per 4 x 4 m of ground, per element.
@@ -650,6 +687,7 @@ func blank_copy(seed_value: int, world_name: String) -> EvoWorld:
 	var w := EvoWorld.new(seed_value, size)
 	w.name = world_name
 	w.apply_config(get_config())
+	w.land = land
 	w.soil.setup(w.size, w.soil.cell, w._fresh_soil(w.soil.cell))   # (fresh, by its rules)
 	return w
 
@@ -1055,7 +1093,7 @@ func _flush_births() -> void:
 const SEED_FAIL := "seed: light off its best"
 const SEED_DUD := "seed: didn't germinate"     # a seed (dormant stage) with no room or light off its best when its time was over
 const SEED_SPACE := "seed: no room"
-const SEED_HEAVY := "seed: too heavy for its mother"   # more than her seed store can ever hold (sys_reproduction)
+const SEED_HEAVY := "seed: too heavy for its mother"   # more than her stores can ever pay (sys_reproduction)
 const SHADED_OUT := "shaded out"
 
 ## Does this child sprout? "" = yes, else why not (a death cause). No dice: where it lands.
@@ -1286,9 +1324,9 @@ func body_moved(i: int, bd: Vector4) -> void:
 	light.bodies[i] = bd
 
 ## Agent i jumps to life stage s (sys_lifecycle decides when): its body becomes that
-## stage's (its genes too). Bigger: the extra matter comes from its building store and costs
+## stage's (its genes too). Bigger: the extra matter comes from its element stock and costs
 ## grow_cost per unit; smaller: what it loses drops to the soil under it (litter, no energy
-## back). Its tier (moves or not) follows its new genes. Out of a seed (dormant): what its
+## back), and what its stock can no longer hold (element_cap x its mass). Its tier (moves or not) follows its new genes. Out of a seed (dormant): what its
 ## new store (energy_cap x its mass) can't hold of its energy goes to its reserve (kept).
 func change_stage(i: int, s: int) -> void:
 	var was_seed := pop.tier[i] == 2
@@ -1296,30 +1334,32 @@ func change_stage(i: int, s: int) -> void:
 	var m2 := pop.stage_mass(i, s, light.lme)
 	var N := EvoRegistry.ELEMENTS
 	if m2 > m:
-		var take := minf(m2 - m, pop.build[i])
-		pop.build[i] -= take
+		var take := minf(m2 - m, pop.stock[i])
+		pop.stock[i] -= take
 		pop.biomass[i] = m + take
-		pop.energy[i] -= take * float(rules.grow_cost)
+		pop.energy[i] = maxf(pop.energy[i] - take * float(rules.grow_cost), 0.0)
 	elif m2 < m:
-		# its body's elements: all it holds minus its stores (same proportions)
+		# (its body and its stock: the same proportions)
+		var over := maxf(pop.stock[i] - EvoCosts.holds(m2, rules).x, 0.0)
 		var tot := 0.0
 		for k in N:
 			tot += pop.elem[i * N + k]
-		var f := (m - m2) / maxf(tot, 1e-6)
+		var f := (m - m2 + over) / maxf(tot, 1e-6)
 		var c := soil.cell_at(pop.pos[i])
 		for k in N:
 			var v := pop.elem[i * N + k] * f
 			pop.elem[i * N + k] -= v
 			soil.give(c, k, v)
 		pop.biomass[i] = m2
+		pop.stock[i] -= over
 	pop.set_stage(i, s)
 	pop.stage_t[i] = 0.0
 	pop.size[i] = EvoPopulation.size_of(pop.biomass[i])
-	if was_seed:
-		var cap := float(rules.energy_cap) * pop.biomass[i]
-		if pop.energy[i] > cap:
+	var cap := float(rules.energy_cap) * pop.biomass[i]
+	if pop.energy[i] > cap:
+		if was_seed:
 			pop.reserve[i] += pop.energy[i] - cap
-			pop.energy[i] = cap
+		pop.energy[i] = cap
 	if pop.update_tier(i) and pop.tier[i] == 0:
 		_born.append(i)                           # (a new plant: not in grid_still yet)
 	if pop.tier[i] == 0:

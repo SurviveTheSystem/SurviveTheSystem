@@ -64,7 +64,7 @@ func setup(designs: Array, p_rules: Dictionary, env := {}) -> void:
 		s.lo = EvoCosts.gene(s.classes[0].g, "light_opt")
 		s.spec = EvoCosts.gene(s.classes[0].g, "specialisation")
 		s.adult = s.classes[-1]
-		s.K = 1.0 / (s.adult.A / EvoEquation.PACK + 1.0 / maxf(EvoEquation.soil_adults(last, s.adult.mass, soil), 1e-9))
+		s.K = 1.0 / (s.adult.A / EvoEquation.PACK + 1.0 / maxf(EvoEquation.soil_adults(last, s.adult.mass, soil, rules), 1e-9))
 		sp.append(s)
 	for i in sp.size():                           # the stands (their T: in the light they do best in)
 		if sp[i].ok:

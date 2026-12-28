@@ -1,0 +1,323 @@
+class_name EvoStuff
+## What a small planet of a universe (EvoUniverse) holds, ready for the graphics card (EvoStuffGpu):
+## which compounds, in what state at its temperature, and the reactions of life with them.
+## On its own for now (screen evo_stuff.tscn): the simulation doesn't use it.
+##
+##   slots     0-11: what blocks hold (store, sea, living matter, shell, rock, ore, six more);
+##             12-19: gases, all in the one air of the planet
+##   a unit    one molecule (of a crystal: one formula). In a block, any unit takes the same room
+##   energy    counted in stores: what one unit of the store gives when it is used
+##   earth()   Earth's ten cycles: water, carbon, oxygen, nitrogen, iron, calcium, silicon, sulfur,
+##             phosphorus, rock. Its compounds and reactions are chosen, as Earth has them; their energies,
+##             melting points and hardness are worked out by EvoChemistry like all others.
+##             Iron sulfide is Fe2S3 there: with these bonds FeS2 (fool's gold) can't be
+
+const Blocks := preload("res://evo/core/evo_blocks.gd")
+const Universe := preload("res://evo/core/evo_universe.gd")
+const Mat := preload("res://evo/core/evo_material.gd")
+const Chem := preload("res://evo/core/evo_chemistry.gd")
+enum { STORE, SEA, BODY, SHELL, ROCK, ORE }
+enum { LIGHT, USE, BUILD, ROT, HARDEN, CRUMBLE, WEATHER, MELT, FUME, SMOKE, SINK, RUST }  # the reactions of the planet
+const DARK := 6                                # more slots, on an Earth: dark rock, sulfide, phosphate, acid
+const SULFIDE := 7
+const PHOSPHATE := 8
+const ACID := 9
+const AIRY := 12                               # the first gas
+const SLOTS := 20
+const DOES := ["Catch light", "Use the store", "Build bodies", "Rot", "Make shells", "Shells crumble",
+		"Rock takes carbon", "Volcano: limestone melts", "Volcano: sulfide melts", "Volcano gas burns", "Mud buries sulfur", "Sulfide rusts"]
+const JOBS := ["store", "sea", "living matter", "shell", "rock", "ore"]
+## Hydrogen, carbon, nitrogen, oxygen, silicon, iron, calcium, sulfur, phosphorus: as EvoElements.REAL;
+## calcium and sulfur's strengths as measured, phosphorus's too
+const EARTH := [["H", 1.0, 1, 2.2, 436.0], ["C", 12.0, 4, 2.55, 346.0], ["N", 14.0, 3, 3.2, 295.0],
+		["O", 16.0, 2, 3.44, 239.0], ["Si", 28.1, 4, 1.9, 222.0], ["Fe", 55.8, 3, 1.83, 275.0],
+		["Ca", 40.1, 2, 1.0, 105.0], ["S", 32.1, 2, 2.58, 265.0], ["P", 31.0, 3, 2.19, 201.0]]
+## Per slot: its atoms (as in EARTH)
+const EARTH_HAS := [[0, 1], [2, 0, 0, 1], [3, 0, 1], [0, 1, 0, 3, 0, 0, 1], [0, 0, 0, 2, 1], [0, 0, 0, 3, 0, 2],
+		[0, 0, 0, 3, 1, 0, 1], [0, 0, 0, 0, 0, 2, 0, 3], [0, 0, 0, 4, 0, 1, 0, 0, 1], [0, 0, 0, 2, 0, 0, 0, 1], [], [],
+		[0, 0, 0, 2], [0, 1, 0, 2], [0, 0, 2], [2, 0, 0, 0, 0, 0, 0, 1]]
+## Per reaction: slot -> units made (< 0: used)
+const EARTH_DOES := [{13: -1, 0: 1, 12: 1}, {0: -1, 12: -1, 13: 1}, {14: -2, 1: -6, 2: 4, 12: 3}, {2: -4, 12: -3, 14: 2, 1: 6},
+		{6: -1, 13: -1, 3: 1, 4: 1}, {}, {6: -1, 13: -1, 3: 1, 4: 1}, {3: -1, 4: -1, 6: 1, 13: 1},
+		{7: -1, 1: -3, 5: 1, 15: 3}, {15: -2, 12: -3, 9: 2, 1: 2}, {5: -2, 9: -6, 0: -9, 7: 2, 13: 9}, {7: -2, 12: -9, 5: 2, 9: 6}]
+const MUCH := 3000000                          # units in the air at the start: what life takes
+const LITTLE := 300000                         # what life must make: the gas one breathes
+const VAPOUR := 500000
+
+var uni: RefCounted
+var t := 0.0
+var slots := PackedInt32Array()                # per slot: a compound, -1: none
+var recipes: Array = []                        # per reaction: {} or r, back
+var frozen := false                            # the sea is ice
+var life := false
+var why := ""                                  # there can't be life
+var breath := -1                               # slot of the gas that is breathed, -1: none
+var energies := PackedFloat32Array()           # per reaction, in stores: > 0 given
+var hard := PackedFloat32Array()               # of store, sea, living matter, shell (0-10)
+var air := PackedInt32Array()                  # units at the start, per slot
+var ten := false                               # Earth's ten cycles
+
+
+static func of(u: RefCounted, temp: float) -> RefCounted:
+	var s = new()
+	s.uni = u
+	s.t = temp
+	s._sort()
+	return s
+
+
+## Earth's ten cycles, at temp K.
+static func earth(temp: float) -> RefCounted:
+	var s = new()
+	s.t = temp
+	s.ten = true
+	var c := Chem.new()
+	for e in EARTH:
+		c.elements.append({"name": e[0], "weight": e[1], "bonds": e[2], "pull": e[3], "strength": e[4], "share": 1.0 / EARTH.size()})
+	c.temperature = temp
+	s.uni = Universe.new()
+	s.uni.chem = c
+	s.uni.world = c
+	s.slots.resize(SLOTS)
+	s.slots.fill(-1)
+	for k in EARTH_HAS.size():
+		if not EARTH_HAS[k].is_empty():
+			var n := PackedInt32Array(EARTH_HAS[k])
+			n.resize(EARTH.size())
+			s.slots[k] = c.compounds.size()
+			c.compounds.append(c._compound(n))
+	for x in EARTH_DOES:
+		var r := {}
+		if not x.is_empty():
+			r = {"c": {}, "gives": 0.0}
+			for k in x:
+				r.c[s.slots[k]] = x[k]
+				r.gives += x[k] * float(c.compounds[s.slots[k]].energy)
+		s.recipes.append({"r": r, "back": false} if not r.is_empty() else {})
+	var sea: int = c.state(c.compounds[s.slots[SEA]], temp)
+	s.frozen = sea == Chem.SOLID
+	s.life = sea == Chem.LIQUID and c.state(c.compounds[s.slots[BODY]], temp) != Chem.GAS
+	if not s.life:
+		s.why = "%s is frozen" % s.name_of(SEA) if s.frozen else ("nothing is liquid" if sea == Chem.GAS else "%s is a gas" % s.name_of(BODY))
+		s.recipes[LIGHT] = {}                        # (then nothing lives, rots or weathers either)
+	s._numbers(c)
+	return s
+
+
+func _sort() -> void:
+	slots.resize(SLOTS)
+	slots.fill(-1)
+	var w: RefCounted = uni.world
+	var list: Array = uni.list
+	var works: Array = uni.on(w, t)
+	for k in DOES.size():
+		recipes.append({})
+	# The sea: the most common thing that is, or could be, liquid
+	var sea := -1
+	for i in w.compounds.size():
+		var c: Dictionary = w.compounds[i]
+		if not c.crystal and w.state(c, t) != Chem.GAS and c.share > Universe.LEAST and (sea < 0 or c.share > w.compounds[sea].share):
+			sea = i
+	slots[SEA] = sea
+	frozen = sea >= 0 and w.state(w.compounds[sea], t) == Chem.SOLID
+	why = _no_life(works, sea)
+	life = why == ""
+	if life:
+		slots[STORE] = list[Universe.LIGHT].main
+		slots[BODY] = list[Universe.BODY].main
+		for x in [[LIGHT, Universe.LIGHT], [USE, Universe.USE], [BUILD, Universe.BODY], [ROT, Universe.ROT]]:
+			recipes[x[0]] = list[x[1]]
+	var solids: Array = []
+	for i in w.compounds.size():
+		if w.compounds[i].share > Universe.LEAST and w.state(w.compounds[i], t) == Chem.SOLID and not slots.has(i):
+			solids.append(i)
+	solids.sort_custom(func(a, b): return w.compounds[a].share > w.compounds[b].share)
+	var h: Dictionary = list[Universe.ROCK]
+	if life and works[Universe.ROCK][0] == Universe.YES and not slots.has(h.main) and w.state(w.compounds[h.main], t) != Chem.GAS:
+		var from: Array = h.r.c.keys().filter(func(i): return (h.r.c[i] < 0) != h.back and solids.has(i))
+		if from.size() == 1:                          # (one solid, and what the roots drink)
+			slots[SHELL] = h.main
+			slots[ORE] = from[0]
+			recipes[HARDEN] = h
+			if uni.energy(Universe.ROCK) < 0.0:
+				recipes[CRUMBLE] = {"r": h.r, "back": not h.back}
+	for i in solids:
+		if slots[ROCK] < 0 and not slots.has(i):
+			slots[ROCK] = i
+	if slots[ORE] < 0:                             # no shells: the ore of the metal, or the second rock
+		var m: Dictionary = list[Universe.METAL]
+		for i in solids:
+			if not slots.has(i) and (slots[ORE] < 0 or (not m.is_empty() and not m.r.is_empty() and m.r.c.has(i))):
+				slots[ORE] = i
+	if slots[ROCK] < 0:
+		slots[ROCK] = slots[ORE]
+		slots[ORE] = -1
+	# The rest of what the reactions need, then the gases found there
+	for k in recipes.size():
+		if not recipes[k].is_empty():
+			for i in recipes[k].r.c:
+				if not _place(i):
+					recipes[k] = {}
+					if k <= ROT:
+						life = false
+						why = "too many compounds for one planet"
+					break
+	for i in w.compounds.size():
+		if w.compounds[i].share > Universe.LEAST and w.state(w.compounds[i], t) == Chem.GAS:
+			_place(i)
+	_numbers(w)
+
+
+func _no_life(works: Array, sea: int) -> String:
+	var list: Array = uni.list
+	for k in [Universe.LIGHT, Universe.BODY]:
+		if list[k].is_empty():
+			return "\"%s\" isn't possible in this universe" % Universe.ROLES[k][0]
+		if works[k][0] != Universe.YES:
+			return works[k][1].trim_prefix("no life: ")
+		if uni.world.state(uni.world.compounds[list[k].main], t) == Chem.GAS:
+			return "%s is a gas" % uni.world.compounds[list[k].main].name
+	if sea in [list[Universe.LIGHT].main, list[Universe.BODY].main] or list[Universe.LIGHT].main == list[Universe.BODY].main:
+		return "living matter would be the sea itself"
+	return ""
+
+
+## A slot for this compound; false if they are all taken.
+func _place(i: int) -> bool:
+	if slots.has(i):
+		return true
+	var gas: bool = uni.world.state(uni.world.compounds[i], t) == Chem.GAS
+	for s in range(AIRY, SLOTS) if gas else range(6, AIRY):
+		if slots[s] < 0:
+			slots[s] = i
+			return true
+	return false
+
+
+func _numbers(w: RefCounted) -> void:
+	energies.resize(DOES.size())
+	var one := 1.0
+	if life:
+		var x: Dictionary = recipes[USE]
+		one = (-x.r.gives if x.back else x.r.gives) / absi(x.r.c[slots[STORE]])
+	for k in energies.size():
+		var x: Dictionary = recipes[k]
+		energies[k] = 0.0 if x.is_empty() else (-x.r.gives if x.back else x.r.gives) / one
+	for s in 4:
+		hard.append(Mat.of(w, slots[s]).hard if slots[s] >= 0 else 0.0)
+	air.resize(SLOTS)
+	if ten:
+		air[AIRY] = LITTLE
+		air[AIRY + 1] = MUCH
+		air[AIRY + 2] = MUCH
+		breath = AIRY if life else -1
+		if not frozen:
+			air[SEA] = VAPOUR
+		return
+	var sum := 0.0
+	for s in range(AIRY, SLOTS):
+		if slots[s] >= 0:
+			sum += w.compounds[slots[s]].share / w.compounds[slots[s]].atoms.size()
+	for s in range(AIRY, SLOTS):
+		if slots[s] < 0:
+			continue
+		var c: Dictionary = w.compounds[slots[s]]
+		air[s] = int(MUCH * c.share / c.atoms.size() / maxf(sum, 1e-9))
+		if life:
+			if amount(USE, s) < 0:
+				air[s] = LITTLE
+				breath = s
+			elif amount(LIGHT, s) < 0 or amount(BUILD, s) < 0:
+				air[s] = MUCH
+	if slots[SEA] >= 0 and not frozen:
+		air[SEA] = VAPOUR
+
+
+## How many units of a slot reaction k makes (< 0: uses).
+func amount(k: int, s: int) -> int:
+	if recipes[k].is_empty() or slots[s] < 0:
+		return 0
+	var v: int = recipes[k].r.c.get(slots[s], 0)
+	return -v if recipes[k].back else v
+
+
+func name_of(s: int) -> String:
+	return uni.world.compounds[slots[s]].name if slots[s] >= 0 else ""
+
+
+func equation(k: int) -> String:
+	return uni.chem.equation(recipes[k].r, recipes[k].back) if not recipes[k].is_empty() else ""
+
+
+## What the ground is made of at the start, per kind of EvoBlocks (soil, rich, sand, rock, coal), then
+## the sea: units per slot. Nothing has lived there: bare ground, and ore where the others have coal.
+func ground() -> Array:
+	var out: Array = []
+	if ten:                                        # store, sea, living matter, shell, rock, ore, dark rock, sulfide, phosphate
+		for x in [[0, 25, 0, 0, 90, 20, 44, 0, 1], [0, 35, 0, 0, 80, 20, 43, 0, 2], [0, 8, 0, 6, 126, 6, 10, 5, 0],
+				[0, 2, 0, 0, 120, 11, 60, 6, 1], [0, 2, 0, 0, 38, 120, 0, 40, 0], [0, 200]]:
+			var u := PackedInt32Array(x)
+			u.resize(AIRY)
+			if uni.world.state(uni.world.compounds[slots[SEA]], t) == Chem.GAS:
+				u[SEA] = 0
+			out.append(u)
+		return out
+	for x in [[120, 35, 25], [100, 45, 35], [148, 3, 8], [198, 0, 2], [38, 160, 2], [0, 0, 200]]:
+		var u := PackedInt32Array()
+		u.resize(AIRY)
+		u[ROCK] = x[0]
+		u[ORE if slots[ORE] >= 0 else ROCK] += x[1]
+		if slots[SEA] >= 0:
+			u[SEA] = x[2]
+		if slots[ROCK] < 0:
+			u[ROCK] = 0
+		out.append(u)
+	return out
+
+
+## Units of slots 0-11 as a block that is drawn and walked on (EvoBlocks's four bytes): store, sea,
+## living matter (+ 64: much shell, + 128: ore), all the rest. (As the shader's see().)
+func seen(u: PackedInt32Array) -> int:
+	var w := u[SHELL]
+	for s in range(4, AIRY):
+		w += u[s]
+	var z := mini(u[BODY], 63)
+	if u[STORE] + u[BODY] + w < Blocks.SOLID:
+		var ice: bool = frozen and u[STORE] + u[SEA] + u[BODY] + w >= Blocks.SOLID
+		return Blocks.pack(250, 250, 250, 250) if ice else Blocks.pack(u[STORE], u[SEA], z, w)
+	return Blocks.pack(u[STORE], u[SEA], z + (64 if u[SHELL] * 4 > w else 0) + (128 if (u[ORE] + (u[SULFIDE] if ten else 0)) * 5 > w * 2 else 0), w)
+
+
+## All that for the shader: see `book` there.
+func book() -> PackedByteArray:
+	var out := StreamPeerBuffer.new()
+	for k in DOES.size():
+		for s in SLOTS:
+			out.put_32(amount(k, s))
+	for e in energies:
+		out.put_float(e)
+	for h in hard:
+		out.put_float(h)
+	var gas := 0                                   # the gas light needs, 0: none
+	for s in range(AIRY, SLOTS):
+		if amount(LIGHT, s) < 0:
+			gas = s
+	for v in [int(not recipes[HARDEN].is_empty()), DARK if ten else ORE, gas, PHOSPHATE if ten else 0, int(ten and life), 0, 0, 0]:
+		out.put_32(v)
+	for u in ground():
+		for v in u:
+			out.put_32(v)
+	for u in ground():
+		out.put_32(seen(u))
+	return out.data_array
+
+
+## Atoms of each element in these units.
+func atoms(units: PackedInt64Array) -> PackedInt64Array:
+	var out := PackedInt64Array()
+	out.resize(uni.chem.elements.size())
+	for s in SLOTS:
+		if slots[s] >= 0:
+			for e in out.size():
+				out[e] += units[s] * int(uni.world.compounds[slots[s]].n[e])
+	return out
