@@ -2,7 +2,7 @@ extends PanelContainer
 ## The main scene's Elements tab: the elements of a preset, what they combine into, the
 ## properties of each, the reactions, and Earth's ten cycles made of them. To look at only: the simulation doesn't use them.
 ## With `editing`: the terrain editor's chemistry window, over all of it, with everything side by side; for
-## Earth's nine elements (EvoEarths).
+## Earth's nine elements (EvoEarths). The cycles have a page of their own there (EvoCyclesPage).
 
 const Chem := preload("res://evo/core/evo_chemistry.gd")
 const Elements := preload("res://evo/core/evo_elements.gd")
@@ -14,23 +14,8 @@ const FULL_NAMES := {"H": "hydrogen", "C": "carbon", "N": "nitrogen", "O": "oxyg
 		"Fe": "iron", "Ca": "calcium", "S": "sulfur", "P": "phosphorus"}
 const STATES := [Color(0.85, 0.68, 0.45), Color(0.45, 0.72, 1.0), Color(0.8, 0.9, 0.9)]   # solid, liquid, gas
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")      # (its list of the cycles)
+const Page := preload("res://evo/ui/evo_cycles_page.gd")      # (and when each thing happens)
 enum { ELEMENTS, COMPOUNDS, REACTIONS, CYCLES }
-## Per reaction of EvoStuff.DOES: when it happens on the 3D planet (as EvoStuffGpu does it)
-const WHEN := ["In the leaves of plants, by light. Less when there is little carbon gas, or bad air.",
-		"In living plants, for energy. Also in dead plants and in wet soil: they rot.",
-		"In plants that grow, when the ground has no nitrogen ready. It costs them energy.",
-		"In what died, faster when it is wet. The nitrogen goes back to the air.",
-		"In plants that make shells, from dark rock their roots reach.",
-		"",
-		"At the surface, when dark rock is wet: rain and rivers wear it. Slow.",
-		"In the heat under the ground: limestone near the surface, and sea floor that goes down.",
-		"In the heat under the ground, when sea floor with sulfide goes down.",
-		"In the air, little by little. The acid comes down with the rain.",
-		"In wet mud with dead plants, where there is no oxygen.",
-		"At the surface, in the open air."]
-## Other counts of EvoStuffGpu that the cycles use: moves, no reaction
-const MOVES := {-1: "it dries up, or leaves breathe it out", 12: "it falls as rain", 13: "roots take it from the ground", 14: "it falls with dead plants",
-		15: "running water carries it, still water lets it sink", 16: "a block of sea floor comes up at a volcano"}
 const MANY := 10                               # reactions listed at most
 
 signal used(c: Dictionary)                      # editing: for the terrain
@@ -48,6 +33,10 @@ var _views: Array[Button] = []                 # one per list
 var _view := ELEMENTS                          # the list shown
 var _turns := Tree.new()                       # reactions
 var _cycles := Tree.new()
+var _sides := HBoxContainer.new()              # editing: all but the cycles
+var _page: HBoxContainer = null                # editing: the cycles
+var _turn_title := Label.new()                 # editing: about the reaction picked
+var _turn_about := Label.new()
 var _box := VBoxContainer.new()                # the compounds and what is above them
 var _only := OptionButton.new()
 
@@ -96,7 +85,24 @@ func _ready() -> void:
 		h.add_theme_font_size_override("font_size", 18)
 		h.add_theme_color_override("font_color", EvoTheme.ACCENT)
 		row.add_child(h)
-		var sides := HBoxContainer.new()
+		var pages := HBoxContainer.new()
+		v.add_child(pages)
+		var both := ButtonGroup.new()
+		for k in [ELEMENTS, CYCLES]:
+			var b := Button.new()
+			b.text = "Elements, compounds, reactions" if k == ELEMENTS else "Cycles and their triggers"
+			b.toggle_mode = true
+			b.button_group = both
+			b.button_pressed = k == ELEMENTS
+			b.focus_mode = FOCUS_NONE
+			b.add_theme_font_size_override("font_size", 15)
+			b.pressed.connect(show_view.bind(k))
+			pages.add_child(b)
+			_views.append(b)
+		_page = Page.new()
+		_page.visible = false
+		v.add_child(_page)
+		var sides := _sides
 		sides.size_flags_vertical = SIZE_EXPAND_FILL
 		sides.add_theme_constant_override("separation", 10)
 		v.add_child(sides)
@@ -135,8 +141,10 @@ func _ready() -> void:
 		b.button_pressed = k == 0
 		b.focus_mode = FOCUS_NONE
 		b.pressed.connect(show_view.bind(k))
+		if editing:
+			b.free()
+			continue
 		_views.append(b)
-		b.visible = not editing
 		row.add_child(b)
 	if editing:
 		_file_rows(row)
@@ -195,10 +203,10 @@ func _ready() -> void:
 	_set_up(_cycles, [["Cycle", 200, "Open one to see its steps"], ["From", 110, ""], ["To", 110, ""]])
 	for k in 2:
 		var t: Tree = [_turns, _cycles][k]
-		t.visible = editing
+		t.visible = editing and k == 0
 		t.item_selected.connect(_clicked.bind(REACTIONS + k))
-		if editing:
-			_head(parts[2 + k], ["Reactions", "Cycles"][k])
+		if editing and k == 0:
+			_head(parts[2], "Reactions")
 		parts[2 + k].add_child(t)
 
 	var card := EvoTheme.card()
@@ -210,9 +218,19 @@ func _ready() -> void:
 	c.add_child(_title)
 	var s := ScrollContainer.new()
 	s.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	s.custom_minimum_size.y = 140 if editing else 175
+	s.custom_minimum_size.y = 95 if editing else 175
 	c.add_child(s)
 	if editing:
+		var about := EvoTheme.card()                 # (beside its list: what triggers it)
+		parts[2].add_child(about)
+		var r := VBoxContainer.new()
+		about.add_child(r)
+		_turn_title.add_theme_font_size_override("font_size", 15)
+		_turn_title.add_theme_color_override("font_color", EvoTheme.ACCENT)
+		r.add_child(_turn_title)
+		_turn_about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_turn_about.custom_minimum_size.y = 190
+		r.add_child(_turn_about)
 		_said.modulate = EvoTheme.DIM
 		v.add_child(_said)
 	_about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -242,11 +260,18 @@ func _clicked(k: int) -> void:
 
 ## One of the lists: ELEMENTS, COMPOUNDS, REACTIONS or CYCLES.
 func show_view(k: int) -> void:
-	_view = k
-	if editing:                                     # (all of them are there)
+	if editing:                                     # (all but the cycles are there at once)
+		_page.visible = k == CYCLES
+		_sides.visible = k != CYCLES
+		for i in 2:
+			_views[i].set_pressed_no_signal((i == 1) == (k == CYCLES))
+		if k == CYCLES:
+			return
+		_view = k
 		if chem != null:
 			_tell()
 		return
+	_view = k
 	_elements.visible = k == ELEMENTS
 	_value_row.visible = k == ELEMENTS
 	_box.visible = k == COMPOUNDS
@@ -275,7 +300,7 @@ func load_preset() -> void:
 	var out := []
 	_found = out
 	_task = WorkerThreadPool.add_task(func():
-		var s: RefCounted = Earths.stuff(e) if not e.is_empty() else (Stuff.earth(250.0) if n == TEN else null)
+		var s: RefCounted = Earths.stuff(e) if not e.is_empty() else (Stuff.earth(Stuff.USUAL) if n == TEN else null)
 		var c: RefCounted = s.uni.chem if s != null else Elements.chemistry(n)
 		var facts: Array[Dictionary] = []
 		if c != null:
@@ -315,6 +340,8 @@ func _process(_d: float) -> void:
 	_filling = false
 	_show_reactions()
 	_show_cycles()
+	if editing:
+		_page.show_stuff(stuff)
 	_show_compounds()
 
 
@@ -367,6 +394,10 @@ func _show_compounds() -> void:
 
 ## Everything about the element or the compound picked.
 func _tell() -> void:
+	if editing:
+		_tell_reaction()
+		if _view == REACTIONS:
+			return
 	match _view:
 		ELEMENTS:
 			_tell_element()
@@ -379,8 +410,8 @@ func _tell() -> void:
 			return
 	if compound < 0:
 		_title.text = "%d elements, %d compounds" % [chem.elements.size(), chem.compounds.size()]
-		_about.text = ("Click a compound to read about it.\n\nIts numbers are worked out from its atoms and bonds. They are " +
-				"near the real ones, not equal: here water boils near %s." % _degrees(chem.compounds[stuff.slots[Stuff.SEA]].boils if stuff != null else 281.0))
+		_about.text = "Click a compound to read about it.\n\n" + ("Where they melt and boil is as measured on Earth, and moves when you change an element. The rest is worked out from their atoms and bonds." if stuff != null
+				else "Its numbers are worked out from its atoms and bonds. They are near the real ones, not equal: here water boils near %s." % _degrees(281.0))
 		return
 	var c: Dictionary = chem.compounds[compound]
 	var f := _facts[compound]
@@ -391,10 +422,11 @@ func _tell() -> void:
 	_title.text = c.name
 	if stuff != null and stuff.slots.has(compound):
 		var k: int = stuff.slots.find(compound)
-		var job := {Stuff.STORE: "food store of life", Stuff.SEA: "sea, rain and ice", Stuff.BODY: "living matter",
+		var job := {Stuff.STORE: "sugar: food and wood of life", Stuff.SEA: "sea, rain and ice", Stuff.BODY: "living matter",
 				Stuff.SHELL: "shells and limestone", Stuff.ROCK: "sand and rock", Stuff.ORE: "rust, iron ore", Stuff.DARK: "dark rock",
 				Stuff.SULFIDE: "iron sulfide, in mud", Stuff.PHOSPHATE: "phosphate, a food of plants", Stuff.ACID: "acid of the rain",
-				Stuff.AIRY: "gas to breathe", Stuff.AIRY + 1: "gas plants take", Stuff.AIRY + 2: "most of the air", Stuff.AIRY + 3: "volcano gas"}
+				Stuff.AIRY: "gas to breathe", Stuff.AIRY + 1: "gas plants take", Stuff.AIRY + 2: "most of the air", Stuff.AIRY + 3: "volcano gas",
+				Stuff.LOST + 1: "limestone, dissolved: only in water", Stuff.NITRATE: "nitrate, in water: a food of plants"}
 		_title.text += "  ·  " + job.get(k, "")
 	var t := "%s: %s\n" % ["Metal" if f.metal else ("Crystal" if c.crystal else "Molecule"), ", ".join(parts)]
 	t += "Density %.1f g/cm³  ·  tough %.1f  ·  conducts electricity %.1f, heat %.1f (of 10)\n" % [f.density, f.tough, f.electric, f.warmth]
@@ -467,24 +499,30 @@ func _show_reactions() -> void:
 
 
 func _tell_reaction() -> void:
+	var title := _turn_title if editing else _title
+	var about := _turn_about if editing else _about
 	var it := _turns.get_selected()
 	if it == null:
-		_title.text = "%d reactions" % _turns.get_root().get_child_count()
-		_about.text = "Click a reaction to read when it happens. Both sides have the same atoms: nothing is lost."
+		title.text = "%d reactions" % _turns.get_root().get_child_count()
+		about.text = "Click a reaction to read what triggers it. Both sides have the same atoms: nothing is lost."
 		return
 	var k: int = it.get_metadata(0)
-	_title.text = it.get_text(0)
-	_about.text = it.get_text(1)
+	title.text = it.get_text(0)
+	about.text = it.get_text(1)
 	if stuff == null:
 		return
-	var e: float = stuff.energies[k]
-	_about.text += "\n%s\n\nIt %s energy." % [WHEN[k], "gives" if e > 0.0 else "needs"]
+	about.text += "\n%s\n%s\nIt %s energy." % [Page.words(k, stuff), _why(k), "gives" if stuff.energies[k] > 0.0 else "needs"]
 	var of := PackedStringArray()
 	for l in Loops.LOOPS:
 		if l[4].any(func(m): return m[3].any(func(x): return x[0] == k)):
 			of.append(l[0].to_lower())
 	if not of.is_empty():
-		_about.text += "\nIt is a step of these cycles: %s." % ", ".join(of)
+		about.text += " A step of these cycles: %s." % ", ".join(of)
+
+
+## What triggers a reaction, or a move.
+func _why(k: int) -> String:
+	return "\n".join(Page.told(Page.why(k, stuff)).map(func(x): return "%s: %s" % x))
 
 
 func _show_cycles() -> void:
@@ -535,7 +573,7 @@ func _tell_cycle() -> void:
 	_title.text = "%s: %s" % [l[0], m[2]]
 	_about.text = "From: %s\nTo: %s\n" % [l[3][m[0]][0], l[3][m[1]][0]]
 	for x in m[3]:
-		_about.text += "\n%s" % ("No reaction: %s." % MOVES[x[0]] if MOVES.has(x[0]) else "%s:  %s" % [Stuff.DOES[x[0]], stuff.equation(x[0])])
+		_about.text += "\n%s%s\n" % ["%s:  %s\n" % [Stuff.DOES[x[0]], stuff.equation(x[0])] if x[0] >= 0 and x[0] < Stuff.DOES.size() else "", _why(x[0])]
 
 
 # --- Editing --------------------------------------------------------------------------------

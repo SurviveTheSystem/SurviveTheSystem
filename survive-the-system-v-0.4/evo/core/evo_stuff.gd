@@ -8,8 +8,9 @@ class_name EvoStuff
 ##   a unit    one molecule (of a crystal: one formula). In a block, any unit takes the same room
 ##   energy    counted in stores: what one unit of the store gives when it is used
 ##   earth()   Earth's ten cycles: water, carbon, oxygen, nitrogen, iron, calcium, silicon, sulfur,
-##             phosphorus, rock. Its compounds and reactions are chosen, as Earth has them; their energies,
-##             melting points and hardness are worked out by EvoChemistry like all others.
+##             phosphorus, rock. Its compounds and reactions are chosen, as Earth has them; their energies and
+##             melting points are those measured on Earth (EARTH_IS), their hardness is worked out by EvoChemistry.
+##             Its slots 20-23 are what water has dissolved
 ##             Iron sulfide is Fe2S3 there: with these bonds FeS2 (fool's gold) can't be
 
 const Blocks := preload("res://evo/core/evo_blocks.gd")
@@ -17,7 +18,8 @@ const Universe := preload("res://evo/core/evo_universe.gd")
 const Mat := preload("res://evo/core/evo_material.gd")
 const Chem := preload("res://evo/core/evo_chemistry.gd")
 enum { STORE, SEA, BODY, SHELL, ROCK, ORE }
-enum { LIGHT, USE, BUILD, ROT, HARDEN, CRUMBLE, WEATHER, MELT, FUME, SMOKE, SINK, RUST }  # the reactions of the planet
+enum { LIGHT, USE, BUILD, ROT, HARDEN, CRUMBLE, WEATHER, MELT, FUME, SMOKE, SINK, RUST,
+		FEED, FREE, FLASH, DISSOLVE, CRUST }     # the reactions of the planet (from FEED on: an Earth's only)
 const DARK := 6                                # more slots, on an Earth: dark rock, sulfide, phosphate, acid
 const SULFIDE := 7
 const PHOSPHATE := 8
@@ -26,8 +28,12 @@ const GLASS := 11                              # obsidian: the planet's floor. N
 const BLACK := 255 << 24                       # how a block of it looks (EvoBlocks)
 const AIRY := 12                               # the first gas
 const SLOTS := 20
-const DOES := ["Catch light", "Use the store", "Build bodies", "Rot", "Make shells", "Shells crumble",
-		"Rock takes carbon", "Volcano: limestone melts", "Volcano: sulfide melts", "Volcano gas burns", "Mud buries sulfur", "Sulfide rusts"]
+const LOST := 20                               # the first of what is dissolved in water: carbon gas, calcium (with carbon), nitrate, silica.
+const ALL := 24                                # It takes no room in a block, and moves with its water
+const NITRATE := 22
+const DOES := ["Catch light", "Use the store", "Fix nitrogen", "Rot makes nitrate", "Make shells", "Shells crumble",
+		"Water wears dark rock", "Volcano: limestone melts", "Volcano: sulfide melts", "Volcano gas burns", "Mud buries sulfur", "Sulfide rusts",
+		"Roots take nitrate", "Wet mud frees nitrogen", "Lightning", "Water takes limestone", "Limestone settles"]
 const JOBS := ["store", "sea", "living matter", "shell", "rock", "ore"]
 ## Hydrogen, carbon, nitrogen, oxygen, silicon, iron, calcium, sulfur, phosphorus: as EvoElements.REAL;
 ## calcium and sulfur's strengths as measured, phosphorus's too
@@ -35,13 +41,29 @@ const EARTH := [["H", 1.0, 1, 2.2, 436.0], ["C", 12.0, 4, 2.55, 346.0], ["N", 14
 		["O", 16.0, 2, 3.44, 239.0], ["Si", 28.1, 4, 1.9, 222.0], ["Fe", 55.8, 3, 1.83, 275.0],
 		["Ca", 40.1, 2, 1.0, 105.0], ["S", 32.1, 2, 2.58, 265.0], ["P", 31.0, 3, 2.19, 201.0]]
 ## Per slot: its atoms (as in EARTH)
-const EARTH_HAS := [[0, 1], [2, 0, 0, 1], [3, 0, 1], [0, 1, 0, 3, 0, 0, 1], [0, 0, 0, 2, 1], [0, 0, 0, 3, 0, 2],
+const EARTH_HAS := [[2, 1, 0, 1], [2, 0, 0, 1], [5, 2, 1, 2], [0, 1, 0, 3, 0, 0, 1], [0, 0, 0, 2, 1], [0, 0, 0, 3, 0, 2],
 		[0, 0, 0, 3, 1, 0, 1], [0, 0, 0, 0, 0, 2, 0, 3], [0, 0, 0, 4, 0, 1, 0, 0, 1], [0, 0, 0, 2, 0, 0, 0, 1], [], [],
-		[0, 0, 0, 2], [0, 1, 0, 2], [0, 0, 2], [2, 0, 0, 0, 0, 0, 0, 1]]
+		[0, 0, 0, 2], [0, 1, 0, 2], [0, 0, 2], [2, 0, 0, 0, 0, 0, 0, 1], [], [], [], [],
+		[0, 1, 0, 2], [2, 2, 0, 6, 0, 0, 1], [1, 0, 1, 3], [0, 0, 0, 2, 1]]
+## Per slot, as measured on Earth: melts (K), boils or falls apart (K), heat of making it from its elements
+## (kJ/mol). EvoChemistry's own numbers are near, not equal (its water boils at 281 K): they only say how much a
+## changed element changes these. Sugar is counted per carbon; living matter is an amino acid (glycine)
+const EARTH_IS := {0: [419.0, 520.0, -212.0], 1: [273.15, 373.15, -285.8], 2: [506.0, 560.0, -528.0], 3: [1612.0, 1900.0, -1207.0],
+		4: [1986.0, 3223.0, -911.0], 5: [1838.0, 3300.0, -824.0], 6: [1813.0, 3200.0, -1634.0], 7: [1450.0, 2100.0, -280.0],
+		8: [1520.0, 2300.0, -1297.0], 9: [200.8, 263.1, -296.8], 12: [54.4, 90.2, 0.0], 13: [194.6, 194.7, -393.5],
+		14: [63.2, 77.4, 0.0], 15: [187.7, 212.9, -20.6], 21: [373.0, 1100.0, -1926.8], 22: [231.6, 356.0, -207.4]}
+const SAME := {20: 13, 23: 4}                  # dissolved, they are still the compound of this slot
+## Names, and the bonds of those EvoChemistry can't find by itself: atoms in the order of EARTH, [atom, atom, order]
+const EARTH_NAMES := {0: "CH₂O", 2: "C₂H₅NO₂", 21: "Ca(HCO₃)₂", 22: "HNO₃"}
+const LINKS := {2: [[0, 7, 1], [1, 7, 1], [5, 7, 1], [2, 5, 1], [3, 5, 1], [5, 6, 1], [6, 8, 2], [6, 9, 1], [4, 9, 1]],
+		21: [[2, 4, 2], [2, 5, 1], [2, 6, 1], [0, 5, 1], [6, 10, 1], [3, 7, 2], [3, 8, 1], [3, 9, 1], [1, 8, 1], [9, 10, 1]],
+		22: [[0, 2, 1], [1, 2, 1], [1, 3, 2], [1, 4, 1]]}
 ## Per reaction: slot -> units made (< 0: used)
-const EARTH_DOES := [{13: -1, 0: 1, 12: 1}, {0: -1, 12: -1, 13: 1}, {14: -2, 1: -6, 2: 4, 12: 3}, {2: -4, 12: -3, 14: 2, 1: 6},
-		{6: -1, 13: -1, 3: 1, 4: 1}, {}, {6: -1, 13: -1, 3: 1, 4: 1}, {3: -1, 4: -1, 6: 1, 13: 1},
-		{7: -1, 1: -3, 5: 1, 15: 3}, {15: -2, 12: -3, 9: 2, 1: 2}, {5: -2, 9: -6, 0: -9, 7: 2, 13: 9}, {7: -2, 12: -9, 5: 2, 9: 6}]
+const EARTH_DOES := [{13: -1, 1: -1, 0: 1, 12: 1}, {0: -1, 12: -1, 13: 1, 1: 1}, {14: -2, 0: -8, 1: -2, 2: 4, 12: 1}, {2: -2, 12: -7, 22: 2, 13: 4, 1: 4},
+		{6: -1, 13: -1, 3: 1, 4: 1}, {}, {6: -1, 20: -2, 1: -1, 21: 1, 23: 1}, {3: -1, 4: -1, 6: 1, 13: 1},
+		{7: -1, 1: -3, 5: 1, 15: 3}, {15: -2, 12: -3, 9: 2, 1: 2}, {5: -2, 9: -6, 0: -9, 7: 2, 13: 9, 1: 9}, {7: -2, 12: -9, 5: 2, 9: 6},
+		{22: -2, 0: -4, 2: 2, 12: 3}, {22: -4, 0: -5, 14: 2, 13: 5, 1: 7}, {14: -2, 12: -5, 1: -2, 22: 4},
+		{3: -1, 20: -1, 1: -1, 21: 1}, {21: -1, 3: 1, 20: 1, 1: 1}]
 ## Units per block at the start (slots 0-8: store, sea, living matter, shell, rock, ore, dark rock,
 ## sulfide, phosphate): soil, rich soil, sand, rock, ore; then the sea
 const EARTH_GROUND := [[0, 25, 0, 0, 90, 20, 44, 0, 1], [0, 35, 0, 0, 80, 20, 43, 0, 2], [0, 8, 0, 6, 126, 6, 10, 5, 0],
@@ -51,9 +73,11 @@ const LITTLE := 300000                         # what life must make: the gas on
 const VAPOUR := 500000
 const USUAL_AIR := {1: VAPOUR, 12: LITTLE, 13: MUCH, 14: MUCH}      # an Earth's, per slot
 const CARBON := 13                             # its gas that keeps the warmth in
-const HOLDS := 800000.0                        # units of vapour its air holds at most, at 250 K
-const HOLDS_K := 15.0                          # K more: it holds twice as much
-const WARMTH := 6.0                            # K more for twice as much of it
+const USUAL := 288.0                           # K: an Earth, 15 °C
+const WOOD := 9.0                              # how strong the store makes a plant: it is its wood, not loose sugar
+const HOLDS := 800000.0                        # units of vapour its air holds at most, at USUAL
+const HOLDS_K := 10.0                          # K more: it holds twice as much
+const WARMTH := 3.0                            # K more for twice as much of it
 
 var uni: RefCounted
 var t := 0.0
@@ -71,6 +95,8 @@ var air := PackedInt32Array()                  # units at the start, per slot
 var far := 1.0                                 # from its sun, 1: where it is `t` with the usual air
 var without := PackedInt32Array()              # elements (as in EARTH) taken out of all its ground
 var ten := false                               # Earth's ten cycles
+
+static var _worked := {}                       # per slot of an Earth: [melts, boils, energy] as EvoChemistry has them
 
 
 static func of(u: RefCounted, temp: float) -> RefCounted:
@@ -98,21 +124,31 @@ static func earth(temp: float, elements := []) -> RefCounted:
 	s.uni = Universe.new()
 	s.uni.chem = c
 	s.uni.world = c
-	s.slots.resize(SLOTS)
+	s.slots.resize(ALL)
 	s.slots.fill(-1)
-	for k in EARTH_HAS.size():
-		if not EARTH_HAS[k].is_empty():
-			var n := PackedInt32Array(EARTH_HAS[k])
-			n.resize(EARTH.size())
-			s.slots[k] = c.compounds.size()
-			c.compounds.append(c._compound(n))
+	if _worked.is_empty() and not elements.is_empty():
+		earth(USUAL)
+	var worked := {}
+	for k in EARTH_IS:
+		var x := _compound_of(c, k)
+		worked[k] = [x.melts, x.boils, x.energy]
+		var was: Array = _worked.get(k, worked[k])
+		x.melts = EARTH_IS[k][0] * x.melts / was[0]
+		x.boils = EARTH_IS[k][1] * x.boils / was[1]
+		x.heat = -EARTH_IS[k][2] + x.energy - was[2]
+		s.slots[k] = c.compounds.size()
+		c.compounds.append(x)
+	for k in SAME:
+		s.slots[k] = s.slots[SAME[k]]
+	if _worked.is_empty():
+		_worked = worked
 	for x in EARTH_DOES:
 		var r := {}
 		if not x.is_empty():
 			r = {"c": {}, "gives": 0.0}
 			for k in x:
 				r.c[s.slots[k]] = x[k]
-				r.gives += x[k] * float(c.compounds[s.slots[k]].energy)
+				r.gives += x[k] * float(c.compounds[s.slots[k]].heat)
 		s.recipes.append({"r": r, "back": false} if not r.is_empty() else {})
 	var sea: int = c.state(c.compounds[s.slots[SEA]], temp)
 	s.frozen = sea == Chem.SOLID
@@ -124,6 +160,40 @@ static func earth(temp: float, elements := []) -> RefCounted:
 		s.recipes[LIGHT] = {}                        # (then nothing lives, rots or weathers either)
 	s._numbers(c)
 	return s
+
+
+## The compound of slot k of an Earth, by EvoChemistry's rules.
+static func _compound_of(c: RefCounted, k: int) -> Dictionary:
+	var n := PackedInt32Array(EARTH_HAS[k])
+	n.resize(EARTH.size())
+	var x: Dictionary = c._compound(n) if not LINKS.has(k) else {}
+	if x.is_empty():                                # (its bonds are given, or don't fit any more: elements were changed)
+		var atoms := PackedInt32Array()
+		var weight := 0.0
+		var mask := 0
+		for e in n.size():
+			for i in n[e]:
+				atoms.append(e)
+				weight += c.elements[e].weight
+				mask |= 1 << e
+		var links: Array = LINKS.get(k, [])
+		if links.is_empty():
+			for i in atoms.size() - 1:
+				links.append([i, i + 1, 1])
+		var energy := 0.0
+		for l in links:
+			energy += c.bond(atoms[l[0]], atoms[l[1]], l[2])
+		x = {"n": n, "atoms": atoms, "links": links, "crystal": false, "energy": energy, "weight": weight, "mask": mask,
+				"pure": false, "polar": c._polar(atoms, links), "share": 0.0, "form": 0.0, "name": c.formula(n)}
+		x.boils = 14.0 * pow(weight, 0.6) + 115.0 * x.polar
+		x.melts = 0.75 * x.boils
+	x.name = EARTH_NAMES.get(k, x.name)
+	return x
+
+
+## How well plants live at k kelvins, 0 to 1: from where water melts to 50 K more, best in between.
+func lives(k: float) -> float:
+	return clampf(minf((k - melts) / 12.0, (minf(melts + 50.0, boils) - k) / 10.0), 0.0, 1.0)
 
 
 ## K: with this much carbon gas in the air. `t` is with as much as usual.
@@ -262,14 +332,16 @@ func _numbers(w: RefCounted) -> void:
 
 ## How many units of a slot reaction k makes (< 0: uses).
 func amount(k: int, s: int) -> int:
-	if recipes[k].is_empty() or slots[s] < 0:
+	if recipes[k].is_empty() or s >= slots.size() or slots[s] < 0:
 		return 0
+	if ten:                                         # (two slots may be the same compound)
+		return EARTH_DOES[k].get(s, 0)
 	var v: int = recipes[k].r.c.get(slots[s], 0)
 	return -v if recipes[k].back else v
 
 
 func name_of(s: int) -> String:
-	return uni.world.compounds[slots[s]].name if slots[s] >= 0 else ""
+	return uni.world.compounds[slots[s]].name if s < slots.size() and slots[s] >= 0 else ""
 
 
 func equation(k: int) -> String:
@@ -379,19 +451,19 @@ func seen(u: PackedInt32Array) -> int:
 
 ## Units of vapour the air holds at temperature k. The nearer to it, the slower water dries.
 static func holds(k: float) -> float:
-	return HOLDS * pow(2.0, (k - 250.0) / HOLDS_K)
+	return HOLDS * pow(2.0, (k - USUAL) / HOLDS_K)
 
 
 ## All that for the shader: see `book` there.
 func book() -> PackedByteArray:
 	var out := StreamPeerBuffer.new()
 	for k in DOES.size():
-		for s in SLOTS:
+		for s in ALL:
 			out.put_32(amount(k, s))
 	for e in energies:
 		out.put_float(e)
-	for h in hard:
-		out.put_float(h)
+	for s in hard.size():
+		out.put_float(WOOD if ten and s == STORE else hard[s])
 	var gas := 0                                   # the gas light needs, 0: none
 	for s in range(AIRY, SLOTS):
 		if amount(LIGHT, s) < 0:
@@ -412,7 +484,7 @@ func book() -> PackedByteArray:
 func atoms(units: PackedInt64Array) -> PackedInt64Array:
 	var out := PackedInt64Array()
 	out.resize(uni.chem.elements.size())
-	for s in SLOTS:
+	for s in mini(units.size(), slots.size()):
 		if slots[s] >= 0:
 			for e in out.size():
 				out[e] += units[s] * int(uni.world.compounds[slots[s]].n[e])

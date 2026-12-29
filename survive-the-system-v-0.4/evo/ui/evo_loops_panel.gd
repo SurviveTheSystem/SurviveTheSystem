@@ -9,6 +9,8 @@ const Stuff := preload("res://evo/core/evo_stuff.gd")
 const PlanetView := preload("res://evo/view/evo_planet_view.gd")
 const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
 const UP := -1                                 # as a count: water that goes up (rain + what the air gained)
+## Counts of EvoStuffGpu that are no reactions
+enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND }
 const OVER := 400                              # steps the numbers are an average of
 const SEEDS := 0.03                            # part of the ground sown at the start
 ## name, colour, what is counted, places, moves.
@@ -16,38 +18,42 @@ const SEEDS := 0.03                            # part of the ground sown at the 
 ##   move    from, to, text, [place in EvoStuffGpu's counts, units each]..., way: 1 out, -1 back, 0 aside
 const LOOPS := [
 	["Water", Color(0.36, 0.66, 1.0), "water molecules",
-		[["Sea and ground", 1, 0.2, 0.75, -1], ["Air", 1, 0.5, 0.2, 1], ["Living matter", 2, 0.8, 0.75, -1]],
-		[[0, 1, "goes up: sun, leaves, volcanoes", [[UP, 1]], 1], [1, 0, "rain", [[12, 1]], -1],
-		[0, 2, "bodies are built", [[2, 6]], 0], [2, 0, "bodies rot", [[3, 6]], 0]]],
+		[["Sea and ground", 1, 0.2, 0.75, -1], ["Air", 1, 0.5, 0.2, 1], ["Plants, dead matter", 0, 0.8, 0.75, -1]],
+		[[0, 1, "goes up: sun, leaves, volcanoes", [[UP, 1]], 1], [1, 0, "rain", [[RAIN, 1]], -1],
+		[0, 2, "plants split it", [[0, 1]], 0], [2, 0, "life and rot make it again", [[1, 1], [3, 2]], 0]]],
 	["Carbon", Color(0.8, 0.84, 0.86), "carbon atoms",
-		[["Air", 13, 0.5, 0.2, 13], ["Plants, dead matter", 0, 0.2, 0.75, -1], ["Limestone, shells", 3, 0.8, 0.75, -1]],
-		[[0, 1, "plants catch light", [[0, 1]], 1], [1, 0, "life and rot use it", [[1, 1]], -1], [1, 0, "mud that buries sulfur", [[10, 9]], -1],
-		[0, 2, "plants make shells", [[4, 1]], 1], [0, 2, "rock takes it", [[6, 1]], 1], [2, 0, "volcanoes melt limestone", [[7, 1]], -1]]],
+		[["Air", 13, 0.5, 0.2, 13], ["Plants, dead matter", 0, 0.2, 0.58, -1], ["Limestone, shells", 3, 0.8, 0.58, -1], ["In water", 20, 0.5, 0.88, -1]],
+		[[0, 1, "plants catch light", [[0, 1]], 1], [1, 0, "life and rot use it", [[1, 1], [3, 2]], -1], [1, 0, "wet mud uses it", [[10, 9], [13, 5]], -1],
+		[0, 3, "water takes it from the air", [[SOAK, 1]], 1], [3, 0, "water gives it back", [[FIZZ, 1]], -1], [3, 2, "limestone settles", [[16, 1]], 0],
+		[2, 3, "water takes limestone", [[15, 1]], 0], [0, 2, "plants make shells", [[4, 1]], 1], [2, 0, "volcanoes melt limestone", [[7, 1]], -1]]],
 	["Oxygen", Color(0.98, 0.45, 0.62), "oxygen molecules",
-		[["Air", 12, 0.5, 0.2, 12], ["Carbon gas", 13, 0.2, 0.75, 13], ["Water", 1, 0.8, 0.75, -1], ["Acid and rust", 9, 0.5, 0.88, -1]],
-		[[1, 0, "plants catch light", [[0, 1]], 1], [0, 1, "life and rot breathe", [[1, 1]], -1], [2, 0, "bodies are built", [[2, 3]], 1],
-		[0, 2, "bodies rot", [[3, 3]], -1], [0, 3, "sulfur burns, sulfide rusts", [[9, 3], [11, 9]], -1]]],
+		[["Air", 12, 0.5, 0.2, 12], ["Water", 1, 0.2, 0.75, -1], ["Nitrate", 22, 0.8, 0.75, -1], ["Acid and rust", 9, 0.5, 0.88, -1]],
+		[[1, 0, "plants split water", [[0, 1]], 1], [0, 1, "life and rot breathe", [[1, 1]], -1], [0, 2, "rot makes nitrate", [[3, 7], [14, 5]], -1],
+		[2, 0, "roots take nitrate", [[12, 3]], 1], [0, 3, "sulfur burns, sulfide rusts", [[9, 3], [11, 9]], -1]]],
 	["Nitrogen", Color(0.68, 0.6, 1.0), "nitrogen atoms",
-		[["Air", 14, 0.2, 0.5, 14], ["Living matter", 2, 0.8, 0.5, -1]],
-		[[0, 1, "bodies are built", [[2, 4]], 1], [1, 0, "bodies rot", [[3, 4]], -1]]],
+		[["Air", 14, 0.5, 0.2, 14], ["Living matter", 2, 0.2, 0.75, -1], ["Nitrate, in water", 22, 0.8, 0.75, -1]],
+		[[0, 1, "some plants fix it", [[2, 4]], 1], [0, 2, "lightning", [[14, 4]], 1], [1, 2, "rot makes nitrate", [[3, 2]], 0],
+		[2, 1, "roots take nitrate", [[12, 2]], 0], [2, 0, "wet mud frees it", [[13, 4]], -1]]],
 	["Iron", Color(0.9, 0.5, 0.32), "iron atoms",
 		[["Sulfide", 7, 0.2, 0.5, -1], ["Rust, ore", 5, 0.8, 0.5, -1]],
 		[[0, 1, "sulfide rusts", [[11, 4]], 1], [0, 1, "volcanoes melt it", [[8, 2]], 1], [1, 0, "buried in wet mud", [[10, 4]], -1]]],
 	["Calcium", Color(0.93, 0.9, 0.78), "calcium atoms",
-		[["Dark rock", 6, 0.2, 0.5, -1], ["Limestone, shells", 3, 0.8, 0.5, -1]],
-		[[0, 1, "plants make shells", [[4, 1]], 1], [0, 1, "rock takes carbon", [[6, 1]], 1], [1, 0, "volcanoes melt limestone", [[7, 1]], -1]]],
+		[["In water", 21, 0.5, 0.2, -1], ["Dark rock", 6, 0.2, 0.75, -1], ["Limestone, shells", 3, 0.8, 0.75, -1]],
+		[[1, 0, "rain wears dark rock", [[6, 1]], 1], [0, 2, "limestone settles", [[16, 1]], 0], [2, 0, "water takes limestone", [[15, 1]], 0],
+		[1, 2, "plants make shells", [[4, 1]], 1], [2, 1, "volcanoes melt limestone", [[7, 1]], -1]]],
 	["Silicon", Color(0.88, 0.76, 0.5), "silicon atoms",
-		[["Dark rock", 6, 0.2, 0.5, -1], ["Sand, rock", 4, 0.8, 0.5, -1]],
-		[[0, 1, "plants make shells", [[4, 1]], 1], [0, 1, "rock takes carbon", [[6, 1]], 1], [1, 0, "volcanoes melt limestone", [[7, 1]], -1]]],
+		[["In water", 23, 0.5, 0.2, -1], ["Dark rock", 6, 0.2, 0.75, -1], ["Sand, rock", 4, 0.8, 0.75, -1]],
+		[[1, 0, "rain wears dark rock", [[6, 1]], 1], [0, 2, "settles as sand", [[SAND, 1]], 0],
+		[1, 2, "plants make shells", [[4, 1]], 1], [2, 1, "volcanoes melt limestone", [[7, 1]], -1]]],
 	["Sulfur", Color(0.92, 0.88, 0.3), "sulfur atoms",
 		[["Sulfide", 7, 0.2, 0.75, -1], ["Volcano gas", 15, 0.5, 0.2, 15], ["Acid", 9, 0.8, 0.75, -1]],
 		[[0, 1, "volcanoes melt it", [[8, 3]], 1], [1, 2, "burns in the air", [[9, 2]], 0], [0, 2, "rusts", [[11, 6]], 1], [2, 0, "buried in wet mud", [[10, 6]], -1]]],
 	["Phosphorus", Color(1.0, 0.7, 0.2), "phosphate units",
 		[["Ground", 8, 0.2, 0.5, -1], ["Plants", -1, 0.8, 0.5, -1]],
-		[[0, 1, "roots take it", [[13, 1]], 1], [1, 0, "death and rot", [[14, 1]], -1]]],
+		[[0, 1, "roots take it", [[ROOTS, 1]], 1], [1, 0, "death and rot", [[DEATH, 1]], -1]]],
 	["Rock", Color(0.7, 0.68, 0.64), "units washed away, blocks brought up",
 		[["Land", -1, 0.2, 0.5, -1], ["Sea floor", -1, 0.8, 0.5, -1]],
-		[[0, 1, "rain washes it away (units)", [[15, 1]], 1], [1, 0, "volcanoes bring it up (blocks)", [[16, 1]], -1]]],
+		[[0, 1, "rain washes it away (units)", [[WASH, 1]], 1], [1, 0, "volcanoes bring it up (blocks)", [[RISE, 1]], -1]]],
 ]
 
 signal picked(k: int)                           # another cycle
@@ -186,7 +192,7 @@ func make() -> void:
 	var w := _next
 	var s := randi() % 100000
 	_task = WorkerThreadPool.add_task(func():
-		_next_stuff = Stuff.earth(250.0)
+		_next_stuff = Stuff.earth(Stuff.USUAL)
 		for u in _next_stuff.ground():
 			w.blocks.append(_next_stuff.seen(u))
 		w.make(1.0, null, s, 0.3)
@@ -239,17 +245,17 @@ func _process(d: float) -> void:
 ## What happened per step, from the counts of the card.
 func count(at: int) -> void:
 	if _seen.is_empty() or _seen[-1][0] != at:
-		_seen.append([at, gpu.air.slice(StuffGpu.COUNTS, StuffGpu.COUNTS + 17), gpu.air[Stuff.SEA]])
+		_seen.append([at, gpu.air.slice(StuffGpu.COUNTS, StuffGpu.COUNTS + StuffGpu.COUNTED), gpu.air[Stuff.SEA]])
 	while _seen.size() > 2 and _seen[1][0] <= at - OVER:
 		_seen.pop_front()
 	var a: Array = _seen[0]
 	var b: Array = _seen[-1]
-	_per.resize(18)
+	_per.resize(StuffGpu.COUNTED + 1)
 	_per.fill(0.0)
 	if b[0] > a[0]:
-		for k in 17:
+		for k in StuffGpu.COUNTED:
 			_per[k] = float((b[1][k] - a[1][k]) & 0xFFFFFFFF) / (b[0] - a[0])      # (it may go round)
-		_per[17] = maxf(_per[12] + float(b[2] - a[2]) / (b[0] - a[0]), 0.0)
+		_per[-1] = maxf(_per[RAIN] + float(b[2] - a[2]) / (b[0] - a[0]), 0.0)
 	_show()
 
 
@@ -258,7 +264,7 @@ func amount(m: Array) -> float:
 	var v := 0.0
 	if not _per.is_empty():
 		for x in m[3]:
-			v += _per[17 if x[0] == UP else x[0]] * x[1]
+			v += _per[-1 if x[0] == UP else x[0]] * x[1]
 	return v
 
 

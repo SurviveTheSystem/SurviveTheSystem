@@ -7,9 +7,10 @@ const Stuff := preload("res://evo/core/evo_stuff.gd")
 const DIR := "user://chemistries/earth"
 const VERSION := 1
 const EARTH := "Earth"
-const TEMPERATURE := 250.0                     # the 3D planet's
+const TEMPERATURE := Stuff.USUAL                     # the 3D planet's
 const COLDEST := 20.0
 const HOTTEST := 2500.0
+const OLDER := 250.0                           # the same planet, before water froze and boiled where it really does
 ## property: least, most, step
 const LIMITS := {"weight": [1.0, 250.0, 0.1], "bonds": [1.0, 4.0, 1.0], "pull": [0.5, 4.0, 0.01], "strength": [20.0, 1000.0, 1.0]}
 
@@ -18,7 +19,7 @@ static func earth() -> Dictionary:
 	var list := []
 	for e in Stuff.EARTH:
 		list.append({"name": e[0], "weight": e[1], "bonds": e[2], "pull": e[3], "strength": e[4]})
-	return {"name": EARTH, "temperature": TEMPERATURE, "elements": list}
+	return {"name": EARTH, "temperature": TEMPERATURE, "elements": list, "real": true}
 
 
 ## Its compounds and reactions.
@@ -46,7 +47,7 @@ static func check(d: Variant) -> Dictionary:
 			e[p] = clampf(v, LIMITS[p][0], LIMITS[p][1])
 		e.bonds = roundi(e.bonds)
 		list.append(e)
-	return {"name": str(d.get("name", "")), "temperature": clampf(temp, COLDEST, HOTTEST), "elements": list}
+	return {"name": str(d.get("name", "")), "temperature": clampf(temp + (0.0 if d.get("real", false) else TEMPERATURE - OLDER), COLDEST, HOTTEST), "elements": list, "real": true}
 
 
 static func degrees(k: float) -> String:
@@ -94,7 +95,7 @@ static func save(c: Dictionary) -> String:
 	var f := FileAccess.open(path_of(c.name), FileAccess.WRITE)
 	if f == null:
 		return error_string(FileAccess.get_open_error())
-	f.store_string(JSON.stringify({"version": VERSION, "name": c.name, "temperature": c.temperature, "elements": c.elements}, "\t"))
+	f.store_string(JSON.stringify({"version": VERSION, "name": c.name, "temperature": c.temperature, "elements": c.elements, "real": true}, "\t"))
 	return ""
 
 

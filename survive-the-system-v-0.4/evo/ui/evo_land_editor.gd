@@ -40,7 +40,7 @@ const MOST_AIR := 500.0                        # M units
 ## The compound each element is first added as (EvoStuff's slots): H, C, N, O, Si, Fe, Ca, S, P
 const FIRST := [1, 0, 2, 6, 4, 5, 3, 7, 8]
 ## What each compound of the ground is (EvoStuff's slots)
-const NAMES := ["dead plants, coal", "water", "remains of life", "limestone", "sand, quartz", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "", "no element in it"]
+const NAMES := ["sugar, wood, dead plants", "water", "remains of life", "limestone", "sand, quartz", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "", "no element in it"]
 
 signal used(l: RefCounted)                      # embedded: saved, to be put under the world
 signal closed
@@ -48,7 +48,7 @@ signal closed
 var embedded := false                          # over the main scene, which gave it `land` (set both before it is added)
 var opened := false                            # `land` is one that was there: what it holds is kept
 
-var _stuff: RefCounted = Stuff.earth(250.0)    # (the names of the compounds)
+var _stuff: RefCounted = Stuff.earth(Stuff.USUAL)    # (the names of the compounds)
 var land: RefCounted = Land.new()
 var tool := RAISE
 var element := 0                               # of EvoStuff.EARTH, for the ELEMENT tool
@@ -1234,6 +1234,9 @@ func hand(p: Vector3, d: float) -> void:
 	var with := Land.atoms_in(element)
 	for s in Land.SLOTS:
 		if with[s] > 0.0:
+			mask |= 1 << s
+	for s in range(Stuff.LOST, Stuff.ALL):        # (and what its water has dissolved)
+		if element < Stuff.EARTH_HAS[s].size() and Stuff.EARTH_HAS[s][element] > 0:
 			mask |= 1 << s
 	_planet.hand(StuffGpu.TAKE, p, r, much, 0, mask)
 

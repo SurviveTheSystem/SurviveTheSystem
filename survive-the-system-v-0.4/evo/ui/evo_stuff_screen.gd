@@ -67,16 +67,16 @@ var _in_at := Vector3i(-1, -1, -1)
 const STEPS := 40
 ## Name; what goes one way and back: [text, places of EvoStuffGpu's counts, units each]
 const CYCLES := [
-	["Water", ["rain", [12], [1]], []],
-	["Carbon", ["out of the air", [0, 4, 6], [1, 1, 1]], ["back", [1, 7, 10], [1, 1, 9]]],
-	["Oxygen", ["made", [0, 2], [1, 3]], ["used", [1, 3, 9, 11], [1, 3, 3, 9]]],
-	["Nitrogen", ["into life", [2], [4]], ["back to the air", [3], [4]]],
+	["Water", ["rain", [32], [1]], []],
+	["Carbon", ["out of the air", [0, 4], [1, 1]], ["back", [1, 3, 7, 10, 13], [1, 2, 1, 9, 5]]],
+	["Oxygen", ["made", [0, 2, 12], [1, 1, 3]], ["used", [1, 3, 9, 11, 14], [1, 7, 3, 9, 5]]],
+	["Nitrogen", ["from the air", [2, 14], [4, 4]], ["back to the air", [13], [4]]],
 	["Iron", ["rusts to ore", [8, 11], [2, 4]], ["buried as sulfide", [10], [4]]],
-	["Calcium", ["to limestone", [4, 6], [1, 1]], ["back to dark rock", [7], [1]]],
-	["Silicon", ["to sand", [4, 6], [1, 1]], ["back to dark rock", [7], [1]]],
+	["Calcium", ["out of dark rock", [4, 6], [1, 1]], ["back to dark rock", [7], [1]]],
+	["Silicon", ["out of dark rock", [4, 6], [1, 1]], ["back to dark rock", [7], [1]]],
 	["Sulfur", ["acid made", [8, 11], [3, 6]], ["buried", [10], [6]]],
-	["Phosphorus", ["into life", [13], [1]], ["back to the ground", [14], [1]]],
-	["Rock", ["washed away", [15], [1]], ["volcanoes, blocks", [16], [1]]],
+	["Phosphorus", ["into life", [33], [1]], ["back to the ground", [34], [1]]],
+	["Rock", ["washed away", [35], [1]], ["volcanoes, blocks", [36], [1]]],
 ]
 
 
@@ -109,7 +109,7 @@ func _more(v: VBoxContainer) -> void:
 	v.add_child(_best)
 	_heat.min_value = 50.0
 	_heat.max_value = 1500.0
-	_heat.value = 250.0
+	_heat.value = Stuff.USUAL
 	_heat.suffix = "K"
 	_heat.editable = false
 	_heat.tooltip_text = "Too cold: the sea is ice. Too hot: it is gone. Then press Make the ground"
@@ -148,7 +148,7 @@ func make() -> void:
 
 func _prepare(w: RefCounted) -> void:
 	if _want_ten:
-		_new_stuff = Stuff.earth(_want if _want > 0.0 else 250.0)
+		_new_stuff = Stuff.earth(_want if _want > 0.0 else Stuff.USUAL)
 		_blocks_of(w)
 		return
 	var n: String = Elements.current
@@ -282,7 +282,7 @@ func _aimed() -> String:
 
 ## The cycle: how often each reaction happens, over the last steps.
 func _say_turns(a: PackedInt32Array) -> void:
-	var now := a.slice(StuffGpu.COUNTS, StuffGpu.COUNTS + 17)
+	var now := a.slice(StuffGpu.COUNTS, StuffGpu.COUNTS + StuffGpu.COUNTED)
 	if _ate.is_empty():
 		_ate = now
 		_ate_at = gpu.steps

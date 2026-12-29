@@ -657,6 +657,9 @@ func from_dict(d: Variant) -> String:
 	wet()
 	var c = d.get("chem", {})                     # (version 1 may have another chemistry: left out)
 	chem = c.duplicate(true) if c is Dictionary and c.has("elements") else {}
+	if not chem.is_empty() and not chem.get("real", false):      # (from before water froze and boiled where it really does: as warm, for life)
+		chem.temperature += Stuff.USUAL - 250.0
+		chem.real = true
 	if _height_tex != null:
 		refresh()
 	return ""

@@ -210,11 +210,11 @@ func _process(d: float) -> void:
 
 func _take(at: int, parts: Array) -> void:
 	var all := PackedInt64Array()
-	all.resize(Stuff.SLOTS)
+	all.resize(Stuff.ALL)
 	var row: Array = []
 	for p in FROM:
 		row.append(_gpu.stuff.atoms(parts[p]))
-		for s in Stuff.SLOTS:
+		for s in Stuff.ALL:
 			all[s] += parts[p][s]
 	_given = _gpu.stuff.atoms(parts[5])
 	if _start.is_empty():
@@ -287,7 +287,7 @@ func _say() -> void:
 	elif not _gpu.life:
 		_check(1, 0, "No plants sown: most cycles stand still")
 	else:
-		_check(1, 1 if plants > 0 else -1, "%s plants live" % Loops.much(plants) if plants > 0 else "All plants died")
+		_check(1, 1 if plants > 0 else -1, "%s plants live, %.0f %% of them fix nitrogen" % [Loops.much(plants), 100.0 * _gpu.air[34] / plants] if plants > 0 else "All plants died")
 	var o: float = _gpu.oxygen() * 100.0
 	_check(2, 1 if o >= 50.0 else (0 if steps[-1] < SETTLED else -1), "Air to breathe: %.0f %%" % o)
 	if s.life:

@@ -4,7 +4,7 @@ class_name EvoMoment
 ## step it was at. Saved in user://moments/<name>.moment, to go on from there later.
 
 const DIR := "user://moments"
-const VERSION := 1
+const VERSION := 2                            # (1: before water held anything dissolved)
 
 
 static func path_of(n: String) -> String:

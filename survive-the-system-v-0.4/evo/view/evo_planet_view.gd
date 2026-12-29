@@ -209,7 +209,7 @@ func lay(l: RefCounted) -> void:
 			from = Land.new()
 			if from.from_dict(r.from) != "":
 				from = null
-		var s: RefCounted = Earths.stuff(from.chem) if own and from != null and from.chem.has("elements") else Stuff.earth(250.0)
+		var s: RefCounted = Earths.stuff(from.chem) if own and from != null and from.chem.has("elements") else Stuff.earth(Stuff.USUAL)
 		if from != null:
 			s.air = from.air_units()
 			s.far = from.sun
