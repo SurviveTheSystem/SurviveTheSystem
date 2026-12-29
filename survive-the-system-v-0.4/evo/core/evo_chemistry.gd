@@ -1,6 +1,6 @@
 class_name EvoChemistry
 ## An artificial chemistry: elements, what they combine into, and how these react. The base of the
-## living planet (EvoStuff) and of the planet screens; the simulation doesn't use it.
+## living planet (EvoPlanetChemistry) and of the planet screens; the simulation doesn't use it.
 ##
 ##   element    weight, bonds (how many it makes, 1-4), pull (on electrons), strength (of a
 ##              bond with itself, kJ/mol)

@@ -1,7 +1,7 @@
-class_name EvoStuff
-## What a small planet of a universe (EvoUniverse) holds, ready for the graphics card (EvoStuffGpu):
+class_name EvoPlanetChemistry
+## What a small planet of a universe (EvoUniverse) holds, ready for the graphics card (EvoPlanetRulesGpu):
 ## which compounds, in what state at its temperature, and the reactions of life with them.
-## On its own for now (screen evo_stuff.tscn): the simulation doesn't use it.
+## On its own for now (screen evo_living_planet.tscn): the simulation doesn't use it.
 ##
 ##   slots     0-11: what blocks hold (store, sea, living matter, shell, rock, ore, six more);
 ##             12-19: gases, all in the one air of the planet

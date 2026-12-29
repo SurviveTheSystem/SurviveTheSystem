@@ -1,6 +1,6 @@
 class_name EvoMaterial
 ## What a compound of a chemistry (EvoChemistry) is good for, as a material: all worked out from
-## its atoms and bonds, nothing set by hand. Used by EvoUniverse and EvoStuff.
+## its atoms and bonds, nothing set by hand. Used by EvoUniverse and EvoPlanetChemistry.
 ##
 ##   metal      a crystal whose atoms all hold their electrons loosely (pull < EvoChemistry's LOOSE)
 ##   density    g/cm³: heavier atoms are a little bigger; metals pack tightly, molecules loosely

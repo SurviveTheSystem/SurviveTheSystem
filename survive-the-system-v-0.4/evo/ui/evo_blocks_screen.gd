@@ -319,7 +319,7 @@ func _take_world() -> void:
 			world.size, facts.make / 1000.0, facts.draw / 1000.0]
 
 
-# What the planet of reactions (EvoStuffScreen) does its own way:
+# What the planet of reactions (EvoLivingPlanetScreen) does its own way:
 func _ground_code() -> String:
 	return SHADER
 
@@ -357,7 +357,7 @@ func _looks() -> Array:
 
 ## [name of this planet, name of the other one, its scene]
 func _about() -> Array:
-	return ["Small living planet", "The same with real reactions", "res://evo/scenes/evo_stuff.tscn"]
+	return ["Small living planet", "The same with real reactions", "res://evo/scenes/evo_living_planet.tscn"]
 
 
 ## More lines in the menu.

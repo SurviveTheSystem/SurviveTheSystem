@@ -1,13 +1,13 @@
 extends "res://evo/ui/evo_blocks_screen.gd"
-## The small living planet with real reactions (EvoStuff, EvoStuffGpu; scene evo_stuff.tscn, run it
+## The small living planet with real reactions (EvoPlanetChemistry, EvoPlanetRulesGpu; scene evo_living_planet.tscn, run it
 ## with F6): the same ground, player and tools as evo_blocks.tscn, to compare the two. Nothing here
 ## touches the simulation. By default: Earth's ten cycles; or the universe of a preset, with its own
 ## compounds and only the reactions of life.
 
 const Elements := preload("res://evo/core/evo_elements.gd")
 const Universe := preload("res://evo/core/evo_universe.gd")
-const Stuff := preload("res://evo/core/evo_stuff.gd")
-const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
+const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
 const COLOURS := "
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
@@ -65,7 +65,7 @@ var _per := PackedFloat32Array()               # times per step
 var _in := PackedInt32Array()                  # what is in the block aimed at
 var _in_at := Vector3i(-1, -1, -1)
 const STEPS := 40
-## Name; what goes one way and back: [text, places of EvoStuffGpu's counts, units each]
+## Name; what goes one way and back: [text, places of EvoPlanetRulesGpu's counts, units each]
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")
 const CYCLES := [
 	["Water", ["rain", [32], [1]], []],

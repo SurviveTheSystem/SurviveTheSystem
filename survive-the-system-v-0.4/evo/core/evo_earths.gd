@@ -1,9 +1,9 @@
 extends RefCounted
-## Chemistries of the nine elements of Earth (EvoStuff.earth): Earth itself, and changed ones saved in
+## Chemistries of the nine elements of Earth (EvoPlanetChemistry.earth): Earth itself, and changed ones saved in
 ## user://chemistries/earth/<name>.json. Each: name, temperature (K), elements (name, weight, bonds,
 ## pull, strength), as a terrain keeps it (EvoLand.chem).
 
-const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const DIR := "user://chemistries/earth"
 const VERSION := 1
 const EARTH := "Earth"

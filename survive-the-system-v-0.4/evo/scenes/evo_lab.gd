@@ -1095,7 +1095,7 @@ func _build_layer_bar(parent: Control) -> void:
 				pop.add_radio_check_item(EvoOverlay.LAYERS[k][0], k)
 				if EvoOverlay.asleep(k):
 					pop.set_item_disabled(-1, true)
-					pop.set_item_tooltip(-1, EvoStuff.LATER)
+					pop.set_item_tooltip(-1, EvoPlanetChemistry.LATER)
 		pop.id_pressed.connect(_set_layer)
 		_layer_menus[g] = mb
 		row.add_child(mb)

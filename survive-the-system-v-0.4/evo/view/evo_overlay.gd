@@ -59,7 +59,7 @@ const LAYERS := [
 ]
 ## Whether layer k is of an element that isn't used for now.
 static func asleep(k: int) -> bool:
-	return LAYERS[k][1] == "earth" and EvoStuff.ASLEEP.has(LAYERS[k][2])
+	return LAYERS[k][1] == "earth" and EvoPlanetChemistry.ASLEEP.has(LAYERS[k][2])
 
 
 const GROUPS := ["Elements", "Soil", "Scent", "Life", "Light"]

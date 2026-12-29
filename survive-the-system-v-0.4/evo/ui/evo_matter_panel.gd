@@ -7,9 +7,9 @@ extends PanelContainer
 const Chem := preload("res://evo/core/evo_chemistry.gd")
 const Elements := preload("res://evo/core/evo_elements.gd")
 const Mat := preload("res://evo/core/evo_material.gd")
-const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const Earths := preload("res://evo/core/evo_earths.gd")
-const TEN := "Earth: its cycles"              # EvoStuff.earth, else a preset of EvoElements
+const TEN := "Earth: its cycles"              # EvoPlanetChemistry.earth, else a preset of EvoElements
 const FULL_NAMES := {"H": "hydrogen", "C": "carbon", "N": "nitrogen", "O": "oxygen", "Si": "silicon",
 		"Fe": "iron", "Ca": "calcium", "S": "sulfur", "P": "phosphorus"}
 const STATES := [Color(0.85, 0.68, 0.45), Color(0.45, 0.72, 1.0), Color(0.8, 0.9, 0.9)]   # solid, liquid, gas
@@ -24,7 +24,7 @@ signal closed
 var editing := false
 var earth := {}                                # editing: the one shown (as EvoEarths)
 var chem: RefCounted = null                    # EvoChemistry
-var stuff: RefCounted = null                   # EvoStuff, for TEN only
+var stuff: RefCounted = null                   # EvoPlanetChemistry, for TEN only
 var element := -1                              # only the compounds with this one, -1: all
 var compound := -1                             # the one picked
 

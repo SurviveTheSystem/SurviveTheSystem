@@ -2,14 +2,14 @@ extends RefCounted
 ## A terrain made by hand (the terrain editor): a height per point of a square grid, what the ground
 ## holds there, and the water standing on it. Saved in user://terrains/<name>.terrain. A world can carry one
 ## (EvoWorld.land): it is drawn under its life. Its edges meet, as the world's do.
-## What the ground holds: units of Earth's compounds (EvoStuff's slots 0-11), as a block of the 3D
+## What the ground holds: units of Earth's compounds (EvoPlanetChemistry's slots 0-11), as a block of the 3D
 ## planet, FULL at most: `units`. Under SOLID units of anything but water it is open water.
 ## The world's own soil (α, β, γ, δ) doesn't follow it.
 ## With `planet` it is the ground of a 3D planet in blocks (EvoPlanetView makes it and keeps its heights
 ## and units up to date): one height per block column, no slopes.
 ## It is stretched over whatever it is laid on (`span`, m): heights stay as they are.
 
-const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const DIR := "user://terrains"
 const VERSION := 3                            # (1: a material per point, instead of units; 2: no layer, pond or air)
 const LAYER := 4.0                             # m: how deep the ground holds `units`, where nothing was added or taken; rock is below
@@ -23,7 +23,7 @@ const SLOTS := 12                              # compounds a block can hold
 const GROUND := 9                              # the first ones: those the ground is made of
 const FULL := 200
 const SOLID := 60
-const OLD := [0, 1, 2, 3, 5, 5]                # version 1's materials (soil, rich soil, sand, rock, water, ice) in EvoStuff.EARTH_GROUND
+const OLD := [0, 1, 2, 3, 5, 5]                # version 1's materials (soil, rich soil, sand, rock, water, ice) in EvoPlanetChemistry.EARTH_GROUND
 
 static var chosen: RefCounted = null           # from the editor to the main scene
 
@@ -34,8 +34,8 @@ var units := PackedByteArray()                 # per compound s and point k: at 
 var over := PackedByteArray()                  # a planet's: units of water in the block on it, 4 bytes per point ([]: not known)
 var layer := PackedFloat32Array()              # m, per point: how deep it holds `units` ([]: LAYER everywhere). Grows and shrinks with what is added and taken
 var pond := PackedFloat32Array()               # m of water standing on the ground, per point ([]: none)
-var air := PackedInt32Array()                  # units per slot of EvoStuff in its planet's air ([]: as usual)
-var sun := 1.0                                 # how far its planet is from its sun (EvoStuff.far)
+var air := PackedInt32Array()                  # units per slot of EvoPlanetChemistry in its planet's air ([]: as usual)
+var sun := 1.0                                 # how far its planet is from its sun (EvoPlanetChemistry.far)
 var without := PackedInt32Array()              # elements taken out of all of it, the rock below too
 var has_sea := false                           # a planet's only: its sea stands at `sea` (m). Made by hand, all water is in `pond`
 var sea := 0.0
@@ -83,7 +83,7 @@ func _fill(kinds: PackedByteArray) -> void:
 		units.append_array(a.to_byte_array())
 
 
-## Rock in place of the compounds that are asleep (EvoStuff.ASLEEP), as much of it: the ground keeps its shape.
+## Rock in place of the compounds that are asleep (EvoPlanetChemistry.ASLEEP), as much of it: the ground keeps its shape.
 func _only_awake() -> void:
 	const P := N * N * 4
 	for s in SLOTS:
@@ -444,7 +444,7 @@ func kind_of(k: int) -> int:
 	return 2 if d < SOLID or u[Stuff.ROCK] * 4 > d * 3 else (3 if d >= 190 else 0)
 
 
-## Atoms of element e (as in EvoStuff.EARTH) in one unit of each compound.
+## Atoms of element e (as in EvoPlanetChemistry.EARTH) in one unit of each compound.
 static func atoms_in(e: int) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
 	for s in SLOTS:

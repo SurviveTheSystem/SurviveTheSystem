@@ -1,13 +1,13 @@
 extends "res://evo/gpu/evo_blocks_gpu.gd"
-class_name EvoStuffGpu
-## The small living planet (EvoBlocksGpu) with real compounds instead of four elements (EvoStuff):
+class_name EvoPlanetRulesGpu
+## The small living planet (EvoBlocksGpu) with real compounds instead of four elements (EvoPlanetChemistry):
 ## what blocks, plants and the air hold changes only by whole balanced reactions, so every atom is
 ## conserved. Water, rain, light, shade and genes follow the same rules as there; what differs:
 ##   energy     nothing but the store: light makes it, and living, growing and rotting use it up
 ##              with a gas of the air. When this gas is gone, plants and rot both stop
 ##   body       made from the air and water (dear), or taken ready from the ground (cheap)
 ##   shell      made from ore of the ground; when dead it slowly turns back into ore
-## With Earth's ten cycles (EvoStuff.earth), more:
+## With Earth's ten cycles (EvoPlanetChemistry.earth), more:
 ##   phosphate  a plant's living matter needs 1 for 6; it only comes from rock and from what died
 ##   rock       rain washes ground away, it sinks in the sea; volcanoes melt the sea floor and bring it back
 ##   dissolved  water holds carbon gas, calcium, nitrate and silica (`salt`): they go where it goes, and stay when it dries
@@ -16,7 +16,7 @@ class_name EvoStuffGpu
 ##   sulfur     volcano gas burns to acid, which comes down as rain; bad air dims the light plants use
 ## The edits have 12 amounts.
 
-const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const MAKE := 8
 const VOLCANO := 9
 const PEEK := 10
@@ -33,7 +33,7 @@ const COUNTS := 100                            # in `air`: how often each reacti
 const COUNTED := 48
 const OXY_EARTH := 1400000                     # 100 % there: its water holds a good part of the carbon, so life makes less oxygen
 
-var stuff: RefCounted                          # EvoStuff
+var stuff: RefCounted                          # EvoPlanetChemistry
 var volcanoes: Array[Vector2i] = []            # their columns
 var warmth := 0.0                              # K, now
 var boils := false                             # the sea boils: no rain
@@ -324,7 +324,7 @@ layout(set = 0, binding = 4, std430) coherent buffer B4 { int pl[]; };
 layout(set = 0, binding = 5, std430) buffer B5 { vec4 shape[]; };            // top (m), crown radius (m), shade, foot (m)
 layout(set = 0, binding = 6, std430) buffer B6 { int ed[]; };
 layout(set = 0, binding = 7, std430) buffer B7 { float mm[]; };
-layout(set = 0, binding = 8, std430) readonly buffer B8 { int book[]; };     // EvoStuff.book: reactions x slots, then as ENERGY ... WEARS say
+layout(set = 0, binding = 8, std430) readonly buffer B8 { int book[]; };     // EvoPlanetChemistry.book: reactions x slots, then as ENERGY ... WEARS say
 layout(set = 0, binding = 9, std430) buffer B9 { uint seen[]; };             // what is drawn, as EvoBlocks's blocks
 layout(set = 0, binding = 10, std430) buffer B10 { uint tops[]; };            // per column, for reading: its top block (slots 0-3 of all, 4-7, 8-11), then the water on it
 layout(set = 0, binding = 11, std430) coherent buffer B11 { int sums[]; };     // units, x 24 slots: open water, ground, dead matter, plants, air, given by hand
@@ -370,7 +370,7 @@ int dry(U u) { return all(u) - u.a.y; }
 bool solid(U u) { return dry(u) >= 60 || (p.frozen > 0.5 && all(u) >= 60); }
 int cap(U u) { return FULL - dry(u); }                         // the most water it can hold
 int hold(U u) { return int(float(cap(u)) * (u.a.x > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it
-bool one_rock() { return book[SAYS + 6] == 1; }                    // (all rock is of one kind for now: EvoStuff.ASLEEP)
+bool one_rock() { return book[SAYS + 6] == 1; }                    // (all rock is of one kind for now: EvoPlanetChemistry.ASLEEP)
 bool glass(U u) { return book[SAYS + 5] == 1 && u.c.w > 100; }     // obsidian: nothing happens to it
 int cube(ivec3 c) { return (c.x >> 4) + p.cn * ((c.z >> 4) + p.cn * (c.y >> 4)); }
 int at(ivec3 c) { return cube(c) * 4096 + (c.x & 15) + 16 * ((c.z & 15) + 16 * (c.y & 15)); }
@@ -670,7 +670,7 @@ void columns() {
 		if (rnd() < 0.0003 * float(T.a.w) && full + grows(CRUMBLE) <= FULL) react(CRUMBLE, 1, V);
 		if (ten) {
 			if (!solid(T) && V[AMMONIA] > 0) react(NITRIFY, some(float(V[AMMONIA]) * 0.02), V, WT);     // (in open water; in the ground: below)
-			if (rnd() < 0.0001 * float(V[6]) * wet) {              // (dark rock, sulfide: EvoStuff's slots)
+			if (rnd() < 0.0001 * float(V[6]) * wet) {              // (dark rock, sulfide: EvoPlanetChemistry's slots)
 				react(WEATHER, 1, V, WT);                  // (with the carbon gas in the water; what it makes is dissolved)
 			}
 			trade(V, WT, solid(T), true);

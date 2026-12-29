@@ -34,7 +34,7 @@ var _set: RID
 var _buf := {}
 var _asked := {}                               # reads on their way
 var _edits: Array = []                         # [numbers, what to call with the answer]
-var _kinds := 4                                # amounts per edit (EvoStuffGpu: 8)
+var _kinds := 4                                # amounts per edit (EvoPlanetRulesGpu: 8)
 var _flag := 0.0                               # one more number for the shader
 
 
@@ -122,7 +122,7 @@ func _go(cl: int, op: int, a := 0, b := 0, part := 0.0) -> void:
 	rd.compute_list_add_barrier(cl)
 
 
-## Another planet's own rules, once per step (EvoStuffGpu).
+## Another planet's own rules, once per step (EvoPlanetRulesGpu).
 func _step_more(_cl: int) -> void:
 	pass
 

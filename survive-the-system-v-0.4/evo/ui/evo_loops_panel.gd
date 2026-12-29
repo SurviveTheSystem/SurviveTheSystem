@@ -1,21 +1,21 @@
 extends PanelContainer
-## The main scene's Cycles tab: Earth's cycles as they turn on the small 3D planet (EvoStuff,
-## EvoStuffGpu, scene evo_stuff.tscn), which runs here without being drawn, beside the lab's worlds,
+## The main scene's Cycles tab: Earth's cycles as they turn on the small 3D planet (EvoPlanetChemistry,
+## EvoPlanetRulesGpu, scene evo_living_planet.tscn), which runs here without being drawn, beside the lab's worlds,
 ## only while the tab is open. The worlds' own life doesn't take part in it.
 ## With `watch` it runs nothing: it shows the planet it is given (EvoTrackPanel).
 
 const Blocks := preload("res://evo/core/evo_blocks.gd")
-const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const PlanetView := preload("res://evo/view/evo_planet_view.gd")
-const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
+const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
 const UP := -1                                 # as a count: water that goes up (rain + what the air gained)
-## Counts of EvoStuffGpu that are no reactions
+## Counts of EvoPlanetRulesGpu that are no reactions
 enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND, LEACH }
 const OVER := 400                              # steps the numbers are an average of
 const SEEDS := 0.03                            # part of the ground sown at the start
 ## name, colour, what is counted, places, moves.
-##   place   text, slot of EvoStuff (-1: none), where (0-1), number of `air` that says how much (-1: not known)
-##   move    from, to, text, [place in EvoStuffGpu's counts, units each]..., way: 1 out, -1 back, 0 aside
+##   place   text, slot of EvoPlanetChemistry (-1: none), where (0-1), number of `air` that says how much (-1: not known)
+##   move    from, to, text, [place in EvoPlanetRulesGpu's counts, units each]..., way: 1 out, -1 back, 0 aside
 const EVERY := [
 	["Water", Color(0.36, 0.66, 1.0), "water molecules",
 		[["Sea and ground", 1, 0.2, 0.75, -1], ["Air", 1, 0.5, 0.2, 1], ["Plants, dead matter", 0, 0.8, 0.75, -1]],
@@ -55,9 +55,9 @@ const EVERY := [
 		[[0, 1, "roots take it", [[ROOTS, 1]], 1], [1, 0, "death and rot", [[DEATH, 1]], -1]]],
 ]
 const SILICON := 4                             # rock: its two ways have no common unit
-const OF := [0, 1, 3, 2, 4, 5, 6, 7, 8]        # per cycle: its element, in EvoStuff.EARTH
+const OF := [0, 1, 3, 2, 4, 5, 6, 7, 8]        # per cycle: its element, in EvoPlanetChemistry.EARTH
 const GREY := Color(1, 1, 1, 0.35)
-static var LOOPS := _awake()                   # EVERY, without the places and steps that are asleep (EvoStuff.ASLEEP)
+static var LOOPS := _awake()                   # EVERY, without the places and steps that are asleep (EvoPlanetChemistry.ASLEEP)
 
 signal picked(k: int)                           # another cycle
 
@@ -136,7 +136,7 @@ func _ready() -> void:
 	m.add_child(v)
 	var note := Label.new()
 	note.text = "On a second planet, hidden, with simple plants. It settles after about 2,000 steps."
-	note.tooltip_text = "The planet of evo_stuff.tscn runs beside your world, only while this tab is open"
+	note.tooltip_text = "The planet of evo_living_planet.tscn runs beside your world, only while this tab is open"
 	note.mouse_filter = MOUSE_FILTER_STOP
 	note.add_theme_font_size_override("font_size", 11)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

@@ -2,7 +2,7 @@ class_name EvoUniverse
 ## A universe: one chemistry (EvoChemistry), and the few reactions of it that count, one per role,
 ## chosen once. All its planets share them; a planet has its own temperature and its own part of
 ## each element, so some of them can't happen there (on). Used by the living planet with real
-## reactions (EvoStuff); the simulation doesn't use it.
+## reactions (EvoPlanetChemistry); the simulation doesn't use it.
 ##
 ## What a planet is made of has settled: whatever could react and give energy has. So nearly all
 ## that is worth making costs energy, and somebody pays: light, a living thing or a machine.

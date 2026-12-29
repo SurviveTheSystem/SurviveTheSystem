@@ -133,7 +133,7 @@ func make(side: float, land: RefCounted, s := 1, wet := 0.3) -> void:
 	if wet <= 0.0:
 		sea = 0.0
 	if own_sea and land != null:
-		sea = 0.0                                    # (its water is laid on it: EvoStuffGpu.lay)
+		sea = 0.0                                    # (its water is laid on it: EvoPlanetRulesGpu.lay)
 	for c in _tops.size():                         # sand on the shore and under the sea
 		if _heights[c] * size < sea + 1.5 and land == null:
 			_tops[c] = SAND
@@ -271,8 +271,8 @@ static func _layers(dry: int, deep: float) -> int:
 	return n - 1 if n > 1 and dry * deep / n < SOLID + 4 else n
 
 
-## Units of each slot (EvoStuff.AIRY of them) in the blocks of the planet of a terrain (1 m blocks; its upper
-## ones as EvoStuffGpu.lay has them), without making it. ground: EvoStuff.ground().
+## Units of each slot (EvoPlanetChemistry.AIRY of them) in the blocks of the planet of a terrain (1 m blocks; its upper
+## ones as EvoPlanetRulesGpu.lay has them), without making it. ground: EvoPlanetChemistry.ground().
 static func held(land: RefCounted, ground: Array) -> PackedInt64Array:
 	var w = new()
 	w.n = int(WIDE)

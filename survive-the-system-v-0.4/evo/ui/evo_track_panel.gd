@@ -3,11 +3,11 @@ extends PanelContainer
 ## the cycle picked is and how that changes, and the cycle itself (EvoLoopsPanel) with its real numbers.
 ## The terrain editor shows it while its world runs.
 
-const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")
 const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
 const PLACES := ["Air", "Water", "Ground", "Dead matter", "Plants"]
-const FROM := [4, 0, 1, 2, 3]                  # per place: its part of EvoStuffGpu.tally
+const FROM := [4, 0, 1, 2, 3]                  # per place: its part of EvoPlanetRulesGpu.tally
 const TIPS := ["The gases, and what floats in the air", "Sea, rivers and rain on the ground, with what is in it", "The blocks, with the water in them", "What lies on the ground and rots", "What lives"]
 const WORKS := "Does it work?"
 const EVERY := 1.0                             # seconds between two counts

@@ -9,7 +9,7 @@ extends Control
 const Land := preload("res://evo/core/evo_land.gd")
 const Earths := preload("res://evo/core/evo_earths.gd")
 const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
-const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const PlanetView := preload("res://evo/view/evo_planet_view.gd")
 const Blocks := preload("res://evo/core/evo_blocks.gd")
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")
@@ -32,14 +32,14 @@ const DEEPEST := 30.0                          # m of layer at most
 const GASES := {13: "carbon gas: plants eat it, it keeps the planet warm", 12: "what one breathes", 14: "bodies are built from it",
 		1: "water vapour: it becomes rain", 9: "acid gas: it dims the light, and comes down with the rain", 15: "volcano gas: it burns to acid"}
 const Moment := preload("res://evo/core/evo_moment.gd")
-const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
+const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
 const NEAR := 0.5
 const FAR := 2.0
 const SUN_TIP := "1: as Earth. Nearer: hotter, farther: colder"
 const MOST_AIR := 500.0                        # M units
-## The compound each element is first added as (EvoStuff's slots): H, C, N, O, Si, Fe, Ca, S, P
+## The compound each element is first added as (EvoPlanetChemistry's slots): H, C, N, O, Si, Fe, Ca, S, P
 const FIRST := [1, 0, 2, 4, 4, 5, 3, 7, 8]
-## What each compound of the ground is (EvoStuff's slots)
+## What each compound of the ground is (EvoPlanetChemistry's slots)
 const NAMES := ["sugar, wood, dead plants", "water", "remains of life", "limestone", "rock, sand", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "", "no element in it"]
 
 signal used(l: RefCounted)                      # embedded: saved, to be put under the world
@@ -51,8 +51,8 @@ var opened := false                            # `land` is one that was there: w
 var _stuff: RefCounted = Stuff.earth(Stuff.USUAL)    # (the names of the compounds)
 var land: RefCounted = Land.new()
 var tool := RAISE
-var element := 0                               # of EvoStuff.EARTH, for the ELEMENT tool
-var compound := 1                              # what is added to have it: a slot of EvoStuff
+var element := 0                               # of EvoPlanetChemistry.EARTH, for the ELEMENT tool
+var compound := 1                              # what is added to have it: a slot of EvoPlanetChemistry
 var removing := false
 
 var _shown := LandView.new()

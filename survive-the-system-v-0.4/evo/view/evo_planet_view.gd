@@ -1,15 +1,15 @@
 extends Node3D
 ## The 3D planet as the map of the main scene: draws the blocks (EvoBlocks) and runs their water,
-## rock and air (EvoStuffGpu) for a terrain that asks for it (EvoLand.planet). It gives the terrain
+## rock and air (EvoPlanetRulesGpu) for a terrain that asks for it (EvoLand.planet). It gives the terrain
 ## its heights, so all that stands on a terrain stands on the blocks. No life of its own there, and the
 ## world's life doesn't touch the blocks yet. With `alive`, simple plants of its own (the editor's test).
 
 const Blocks := preload("res://evo/core/evo_blocks.gd")
 const Land := preload("res://evo/core/evo_land.gd")
 const Earths := preload("res://evo/core/evo_earths.gd")
-const Stuff := preload("res://evo/core/evo_stuff.gd")
-const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
-const Screen := preload("res://evo/ui/evo_stuff_screen.gd")      # (its colours of blocks and water)
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
+const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
+const Screen := preload("res://evo/ui/evo_living_planet_screen.gd")      # (its colours of blocks and water)
 const Moment := preload("res://evo/core/evo_moment.gd")
 const DRAWS := 6                               # cubes drawn again per frame, at most
 const SHEETS := 4                              # of a cloud
@@ -51,7 +51,7 @@ var rate := 10.0                               # steps per second
 var paused := false
 var alive := 0.0                               # part of the ground sown with simple plants, once made
 var own_chemistry := false                     # made of its terrain's chemistry; off: always plain Earth
-var stuff: RefCounted = null                   # EvoStuff
+var stuff: RefCounted = null                   # EvoPlanetChemistry
 var clouds := false:                           # drawn: where it rains
 	set(v):
 		clouds = v
@@ -166,7 +166,7 @@ func go_on(d: Dictionary) -> void:
 	lay(l)
 
 
-## The brush, on the planet as it is (see EvoStuffGpu.hand).
+## The brush, on the planet as it is (see EvoPlanetRulesGpu.hand).
 func hand(what: int, at_: Vector3, radius: float, much: float, slot := 0, mask := 0, level := 0.0) -> void:
 	if gpu != null:
 		edited += 1

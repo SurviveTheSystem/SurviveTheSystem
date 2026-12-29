@@ -1,16 +1,16 @@
 extends HBoxContainer
 ## The Cycles page of the terrain editor's chemistry window: Earth's cycles one at a time (in grey: those that wait for later), drawn
 ## large, each step with its reaction and what triggers it; or all the reactions, in a list.
-## why() says when each thing happens on the 3D planet, as EvoStuffGpu does it: to change with it.
+## why() says when each thing happens on the 3D planet, as EvoPlanetRulesGpu does it: to change with it.
 
-const Stuff := preload("res://evo/core/evo_stuff.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")      # (its list of the cycles)
 enum { SUN, LIFE, DECAY, WATER, AIR, HEAT }
 ## What triggers a step: name, colour, more about it
 const KINDS := [["Sun", Color(1.0, 0.84, 0.3), "light or warmth of the sun"], ["Life", Color(0.45, 0.85, 0.4), "a living plant does it"],
 		["Decay", Color(0.8, 0.58, 0.36), "something died"], ["Water", Color(0.38, 0.68, 1.0), "rain, rivers, wet ground"],
 		["Air", Color(0.95, 0.6, 0.85), "it meets the air"], ["Heat", Color(1.0, 0.45, 0.32), "the heat under the ground, volcanoes"]]
-## What each slot of EvoStuff is called in the equations
+## What each slot of EvoPlanetChemistry is called in the equations
 const NAMES := {0: "sugar", 1: "water", 2: "living matter", 3: "limestone", 4: "rock, sand", 5: "rust", 6: "dark rock",
 		7: "sulfide", 8: "phosphate", 9: "acid", 10: "ammonia", 12: "oxygen", 13: "carbon gas", 14: "nitrogen gas", 15: "volcano gas",
 		20: "carbon gas in water", 21: "dissolved limestone", 22: "nitrate", 23: "dissolved rock"}
@@ -18,7 +18,7 @@ const ALL := -1                                # as a cycle: all the reactions
 const BOX := Vector2(150, 44)
 const PILL := Vector2(66, 22)
 
-var stuff: RefCounted = null                   # EvoStuff
+var stuff: RefCounted = null                   # EvoPlanetChemistry
 var loop := 0
 var lit := -1                                  # the step under the mouse
 
@@ -298,7 +298,7 @@ static func told(w: Dictionary) -> Array:
 	return [["Trigger", w.starts], ["Faster", w.faster], ["Stops", w.stops]]
 
 
-## What triggers reaction k of EvoStuff (or UP, RAIN ... SAND of EvoLoopsPanel: moves, no reaction), what makes it
+## What triggers reaction k of EvoPlanetChemistry (or UP, RAIN ... SAND of EvoLoopsPanel: moves, no reaction), what makes it
 ## faster and what stops it.
 static func why(k: int, s: RefCounted) -> Dictionary:
 	var ice := "%.0f °C" % (s.melts - 273.15)
