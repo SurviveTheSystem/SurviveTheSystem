@@ -12,6 +12,9 @@ class_name EvoStuff
 ##             melting points are those measured on Earth (EARTH_IS), their hardness is worked out by EvoChemistry.
 ##             Its slots 20-23 are what water has dissolved
 ##             Iron sulfide is Fe2S3 there: with these bonds FeS2 (fool's gold) can't be
+##   ASLEEP    the elements of an Earth that don't take part for now: none of their compounds is in its world, and
+##             the reactions that need one don't happen. The lists still show them, in grey. Silicon is all of the
+##             rock meanwhile (SiO2). To wake one: take it out of ASLEEP
 
 const Blocks := preload("res://evo/core/evo_blocks.gd")
 const Universe := preload("res://evo/core/evo_universe.gd")
@@ -52,6 +55,8 @@ const EARTH_IS := {0: [419.0, 520.0, -212.0], 1: [273.15, 373.15, -285.8], 2: [5
 		4: [1986.0, 3223.0, -911.0], 5: [1838.0, 3300.0, -824.0], 6: [1813.0, 3200.0, -1634.0], 7: [1450.0, 2100.0, -280.0],
 		8: [1520.0, 2300.0, -1297.0], 9: [200.8, 263.1, -296.8], 12: [54.4, 90.2, 0.0], 13: [194.6, 194.7, -393.5],
 		14: [63.2, 77.4, 0.0], 15: [187.7, 212.9, -20.6], 21: [373.0, 1100.0, -1926.8], 22: [231.6, 356.0, -207.4]}
+const ASLEEP: PackedInt32Array = [5, 6, 7, 8]      # iron, calcium, sulfur, phosphorus (as in EARTH)
+const LATER := "Not used for now: it comes back later"
 const SAME := {20: 13, 23: 4}                  # dissolved, they are still the compound of this slot
 ## Names, and the bonds of those EvoChemistry can't find by itself: atoms in the order of EARTH, [atom, atom, order]
 const EARTH_NAMES := {0: "CH₂O", 2: "C₂H₅NO₂", 21: "Ca(HCO₃)₂", 22: "HNO₃"}
@@ -354,6 +359,7 @@ func equation(k: int) -> String:
 ## if nothing is left of the rock.
 static func grounds(no: PackedInt32Array) -> Array:
 	var out: Array = []
+	no = no + ASLEEP
 	for x in EARTH_GROUND:
 		var u := PackedInt32Array(x)
 		u.resize(AIRY)
@@ -399,6 +405,16 @@ static func glass() -> PackedInt32Array:
 	u.resize(AIRY)
 	u[GLASS] = Blocks.FULL
 	return u
+
+
+## Whether the compound of this slot of an Earth is of an element that is asleep.
+static func asleep(s: int) -> bool:
+	return has_any(s, ASLEEP)
+
+
+## Whether reaction k of an Earth needs or makes such a compound: it doesn't happen.
+static func idle(k: int) -> bool:
+	return EARTH_DOES[k].keys().any(func(s): return asleep(s))
 
 
 static func has_any(s: int, no: PackedInt32Array) -> bool:
@@ -459,16 +475,16 @@ func book() -> PackedByteArray:
 	var out := StreamPeerBuffer.new()
 	for k in DOES.size():
 		for s in ALL:
-			out.put_32(amount(k, s))
-	for e in energies:
-		out.put_float(e)
+			out.put_32(0 if ten and idle(k) else amount(k, s))
+	for k in energies.size():
+		out.put_float(0.0 if ten and idle(k) else energies[k])
 	for s in hard.size():
 		out.put_float(WOOD if ten and s == STORE else hard[s])
 	var gas := 0                                   # the gas light needs, 0: none
 	for s in range(AIRY, SLOTS):
 		if amount(LIGHT, s) < 0:
 			gas = s
-	for v in [int(not recipes[HARDEN].is_empty()), DARK if ten else ORE, gas, PHOSPHATE if ten else 0, int(ten and life), int(ten), 0, 0]:
+	for v in [int(not recipes[HARDEN].is_empty() and not (ten and idle(HARDEN))), DARK if ten else ORE, gas, PHOSPHATE if ten and not asleep(PHOSPHATE) else 0, int(ten and life), int(ten), int(ten and asleep(DARK)), 0]:
 		out.put_32(v)
 	for u in ground():
 		for v in u:

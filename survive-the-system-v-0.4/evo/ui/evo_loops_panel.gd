@@ -1,5 +1,5 @@
 extends PanelContainer
-## The main scene's Cycles tab: Earth's ten cycles as they turn on the small 3D planet (EvoStuff,
+## The main scene's Cycles tab: Earth's cycles as they turn on the small 3D planet (EvoStuff,
 ## EvoStuffGpu, scene evo_stuff.tscn), which runs here without being drawn, beside the lab's worlds,
 ## only while the tab is open. The worlds' own life doesn't take part in it.
 ## With `watch` it runs nothing: it shows the planet it is given (EvoTrackPanel).
@@ -10,13 +10,13 @@ const PlanetView := preload("res://evo/view/evo_planet_view.gd")
 const StuffGpu := preload("res://evo/gpu/evo_stuff_gpu.gd")
 const UP := -1                                 # as a count: water that goes up (rain + what the air gained)
 ## Counts of EvoStuffGpu that are no reactions
-enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND }
+enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND, LEACH }
 const OVER := 400                              # steps the numbers are an average of
 const SEEDS := 0.03                            # part of the ground sown at the start
 ## name, colour, what is counted, places, moves.
 ##   place   text, slot of EvoStuff (-1: none), where (0-1), number of `air` that says how much (-1: not known)
 ##   move    from, to, text, [place in EvoStuffGpu's counts, units each]..., way: 1 out, -1 back, 0 aside
-const LOOPS := [
+const EVERY := [
 	["Water", Color(0.36, 0.66, 1.0), "water molecules",
 		[["Sea and ground", 1, 0.2, 0.75, -1], ["Air", 1, 0.5, 0.2, 1], ["Plants, dead matter", 0, 0.8, 0.75, -1]],
 		[[0, 1, "goes up: sun, leaves, volcanoes", [[UP, 1]], 1], [1, 0, "rain", [[RAIN, 1]], -1],
@@ -34,6 +34,11 @@ const LOOPS := [
 		[["Air", 14, 0.5, 0.2, 14], ["Living matter", 2, 0.2, 0.75, -1], ["Nitrate, in water", 22, 0.8, 0.75, -1]],
 		[[0, 1, "some plants fix it", [[2, 4]], 1], [0, 2, "lightning", [[14, 4]], 1], [1, 2, "rot makes nitrate", [[3, 2]], 0],
 		[2, 1, "roots take nitrate", [[12, 2]], 0], [2, 0, "wet mud frees it", [[13, 4]], -1]]],
+	["Silicon", Color(0.88, 0.76, 0.5), "units (volcanoes: blocks)",
+		[["In water", 23, 0.5, 0.2, -1], ["Rock on land", -1, 0.2, 0.75, -1], ["Sand on the sea floor", -1, 0.8, 0.75, -1], ["Dark rock", 6, 0.5, 0.88, -1]],
+		[[1, 2, "rain washes it away", [[WASH, 1]], 1], [2, 1, "volcanoes bring it up (blocks)", [[RISE, 1]], -1],
+		[1, 0, "water dissolves it", [[LEACH, 1]], 0], [0, 2, "settles as sand", [[SAND, 1]], 0],
+		[3, 0, "rain wears dark rock", [[6, 1]], 0], [3, 1, "plants make shells", [[4, 1]], 0], [1, 3, "volcanoes melt limestone", [[7, 1]], 0]]],
 	["Iron", Color(0.9, 0.5, 0.32), "iron atoms",
 		[["Sulfide", 7, 0.2, 0.5, -1], ["Rust, ore", 5, 0.8, 0.5, -1]],
 		[[0, 1, "sulfide rusts", [[11, 4]], 1], [0, 1, "volcanoes melt it", [[8, 2]], 1], [1, 0, "buried in wet mud", [[10, 4]], -1]]],
@@ -41,20 +46,17 @@ const LOOPS := [
 		[["In water", 21, 0.5, 0.2, -1], ["Dark rock", 6, 0.2, 0.75, -1], ["Limestone, shells", 3, 0.8, 0.75, -1]],
 		[[1, 0, "rain wears dark rock", [[6, 1]], 1], [0, 2, "limestone settles", [[16, 1]], 0], [2, 0, "water takes limestone", [[15, 1]], 0],
 		[1, 2, "plants make shells", [[4, 1]], 1], [2, 1, "volcanoes melt limestone", [[7, 1]], -1]]],
-	["Silicon", Color(0.88, 0.76, 0.5), "silicon atoms",
-		[["In water", 23, 0.5, 0.2, -1], ["Dark rock", 6, 0.2, 0.75, -1], ["Sand, rock", 4, 0.8, 0.75, -1]],
-		[[1, 0, "rain wears dark rock", [[6, 1]], 1], [0, 2, "settles as sand", [[SAND, 1]], 0],
-		[1, 2, "plants make shells", [[4, 1]], 1], [2, 1, "volcanoes melt limestone", [[7, 1]], -1]]],
 	["Sulfur", Color(0.92, 0.88, 0.3), "sulfur atoms",
 		[["Sulfide", 7, 0.2, 0.75, -1], ["Volcano gas", 15, 0.5, 0.2, 15], ["Acid", 9, 0.8, 0.75, -1]],
 		[[0, 1, "volcanoes melt it", [[8, 3]], 1], [1, 2, "burns in the air", [[9, 2]], 0], [0, 2, "rusts", [[11, 6]], 1], [2, 0, "buried in wet mud", [[10, 6]], -1]]],
 	["Phosphorus", Color(1.0, 0.7, 0.2), "phosphate units",
 		[["Ground", 8, 0.2, 0.5, -1], ["Plants", -1, 0.8, 0.5, -1]],
 		[[0, 1, "roots take it", [[ROOTS, 1]], 1], [1, 0, "death and rot", [[DEATH, 1]], -1]]],
-	["Rock", Color(0.7, 0.68, 0.64), "units washed away, blocks brought up",
-		[["Land", -1, 0.2, 0.5, -1], ["Sea floor", -1, 0.8, 0.5, -1]],
-		[[0, 1, "rain washes it away (units)", [[WASH, 1]], 1], [1, 0, "volcanoes bring it up (blocks)", [[RISE, 1]], -1]]],
 ]
+const SILICON := 4                             # rock: its two ways have no common unit
+const OF := [0, 1, 3, 2, 4, 5, 6, 7, 8]        # per cycle: its element, in EvoStuff.EARTH
+const GREY := Color(1, 1, 1, 0.35)
+static var LOOPS := _awake()                   # EVERY, without the places and steps that are asleep (EvoStuff.ASLEEP)
 
 signal picked(k: int)                           # another cycle
 
@@ -83,6 +85,40 @@ var _wheel := Control.new()
 var _name := Label.new()
 var _moves := GridContainer.new()
 var _run := CheckButton.new()
+
+
+## Whether cycle k waits for later.
+static func asleep(k: int) -> bool:
+	return Stuff.ASLEEP.has(OF[k])
+
+
+static func _awake() -> Array:
+	var out: Array = []
+	for k in EVERY.size():
+		var l: Array = EVERY[k].duplicate(true)
+		out.append(l)
+		if asleep(k):                                # (shown in grey, whole)
+			continue
+		var to := {}                                 # place in EVERY -> place here
+		var places: Array = []
+		for i in l[3].size():
+			if l[3][i][1] < 0 or not Stuff.asleep(l[3][i][1]):
+				to[i] = places.size()
+				places.append(l[3][i])
+		var moves: Array = []
+		for m in l[4]:
+			m[3] = m[3].filter(func(x): return x[0] < 0 or x[0] >= Stuff.DOES.size() or not Stuff.idle(x[0]))
+			if not m[3].is_empty() and to.has(m[0]) and to.has(m[1]):
+				m[0] = to[m[0]]
+				m[1] = to[m[1]]
+				moves.append(m)
+		if places.size() == 3:                       # (one at the top, two below, whichever are left)
+			for i in 2:
+				places[i + 1][2] = 0.2 + 0.6 * i
+				places[i + 1][3] = 0.75
+		l[3] = places
+		l[4] = moves
+	return out
 
 
 func _ready() -> void:
@@ -144,9 +180,12 @@ func _ready() -> void:
 		b.clip_text = true
 		b.size_flags_horizontal = SIZE_EXPAND_FILL
 		b.custom_minimum_size.y = 42
-		b.tooltip_text = "How much of it comes back: the smaller way, in % of the other" if k < LOOPS.size() - 1 else "The two ways aren't counted in the same unit"
+		b.tooltip_text = "How much of it comes back: the smaller way, in % of the other" if k != SILICON else "The two ways aren't counted in the same unit"
 		for c in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
 			b.add_theme_color_override(c, LOOPS[k][1])
+		if asleep(k):
+			b.disabled = true
+			b.tooltip_text = Stuff.LATER
 		b.pressed.connect(show_loop.bind(k))
 		g.add_child(b)
 		_rows.append(b)
@@ -303,7 +342,7 @@ func _show() -> void:
 	for k in LOOPS.size():
 		var w := ways(k)
 		var top := maxf(w[0], w[1])
-		_rows[k].text = "%s\n%s" % [LOOPS[k][0], "–" if k == LOOPS.size() - 1 or top <= 0.0 else "%.0f %% back" % (100.0 * minf(w[0], w[1]) / top)]
+		_rows[k].text = "%s\n%s" % [LOOPS[k][0], "later" if asleep(k) else "–" if k == SILICON or top <= 0.0 else "%.0f %% back" % (100.0 * minf(w[0], w[1]) / top)]
 	for i in LOOPS[loop][4].size():
 		_moves.get_child(i * 3 + 2).text = few(amount(LOOPS[loop][4][i]))
 	_wheel.queue_redraw()

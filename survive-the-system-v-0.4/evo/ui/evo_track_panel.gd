@@ -9,7 +9,6 @@ const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
 const PLACES := ["Air", "Water", "Ground", "Dead matter", "Plants"]
 const FROM := [4, 0, 1, 2, 3]                  # per place: its part of EvoStuffGpu.tally
 const TIPS := ["The gases, and what floats in the air", "Sea, rivers and rain on the ground, with what is in it", "The blocks, with the water in them", "What lies on the ground and rots", "What lives"]
-const OF := [0, 1, 3, 2, 5, 6, 4, 7, 8, 4]     # per cycle: its element, in EvoStuff.EARTH (rock: silicon)
 const WORKS := "Does it work?"
 const EVERY := 1.0                             # seconds between two counts
 const KEEP := 400                              # points of a line, then every second one goes
@@ -62,7 +61,7 @@ func _ready() -> void:
 		l.tooltip_text = ["Counted again every second, everywhere on the planet: nothing may be lost or made",
 				"Simple plants, sown at the start: without life most cycles stand still",
 				"Oxygen: plants make it. 100 % = a healthy planet",
-				"A cycle turns well when at least half of what goes one way comes back. Slow: less than that, common for iron, calcium, silicon and sulfur when the sea is small. Red: next to nothing comes back. Rock isn't counted: its two ways have no common unit",
+				"A cycle turns well when at least half of what goes one way comes back. Slow: less than that, common for nitrogen in a young soil. Red: next to nothing comes back. Silicon (rock) isn't counted: its two ways have no common unit",
 				"The carbon gas in the air keeps the warmth in: twice as much, %.0f degrees more. Too cold: the sea freezes, until volcanoes bring enough gas. Too hot: it boils away" % Stuff.WARMTH][k]
 		works.add_child(l)
 		_checks.append(l)
@@ -70,14 +69,16 @@ func _ready() -> void:
 	_totals.columns = 10
 	_totals.tooltip_text = "Atoms of each element: ground, water, air, dead matter and plants together. It must not change"
 	_totals.mouse_filter = MOUSE_FILTER_PASS
-	for e in Stuff.EARTH:
+	for k in Stuff.EARTH.size():
 		var l := Label.new()
-		l.text = e[0]
-		l.modulate = EvoTheme.DIM
+		l.text = Stuff.EARTH[k][0]
+		l.modulate = Loops.GREY if Stuff.ASLEEP.has(k) else EvoTheme.DIM
 		_totals.add_child(l)
 		l = Label.new()
 		l.text = "…"
 		l.custom_minimum_size.x = 62
+		if Stuff.ASLEEP.has(k):
+			l.modulate = Loops.GREY
 		_totals.add_child(l)
 	v.add_child(_totals)
 	var row := HBoxContainer.new()
@@ -127,6 +128,11 @@ func _air_tab() -> Control:
 		b.custom_arrow_step = 0.5
 		b.size_flags_horizontal = SIZE_EXPAND_FILL
 		b.value_changed.connect(func(to: float): set_gas(x[0], to))
+		if Stuff.asleep(x[0]):
+			b.editable = false
+			b.tooltip_text = Stuff.LATER
+			b.modulate = Loops.GREY
+			l.modulate = Loops.GREY
 		b.get_line_edit().text_submitted.connect(func(_t): b.get_line_edit().release_focus())
 		_gases[x[0]] = b
 		g.add_child(b)
@@ -158,7 +164,7 @@ func _title(v: Control, t: String) -> void:
 
 
 func element() -> int:
-	return OF[loops.loop]
+	return Loops.OF[loops.loop]
 
 
 func _tell_map() -> void:
@@ -252,7 +258,9 @@ func weak() -> Array:
 	var slow := PackedStringArray()
 	var stuck := PackedStringArray()
 	var n := 0
-	for k in Loops.LOOPS.size() - 1:
+	for k in Loops.LOOPS.size():
+		if k == Loops.SILICON or Loops.asleep(k):
+			continue
 		var w: Array = loops.ways(k)
 		n += 1
 		var part := minf(w[0], w[1]) / maxf(w[0], w[1]) if maxf(w[0], w[1]) > 0.0 else 0.0
@@ -265,7 +273,7 @@ func weak() -> Array:
 
 func _say() -> void:
 	var l: Array = Loops.LOOPS[loops.loop]
-	var full: String = MatterPanel.FULL_NAMES[Stuff.EARTH[element()][0]]
+	var full: String = MatterPanel.called(element())
 	_name.text = "Where the %s is" % full
 	_name.add_theme_color_override("font_color", l[1])
 	_graph.queue_redraw()
@@ -306,7 +314,7 @@ func _say() -> void:
 		t += ". Slow: " + ", ".join(w[0])
 	if not w[1].is_empty():
 		t += (". Not coming back%s: " % ("" if steps[-1] >= LONG else " yet")) + ", ".join(w[1])
-		if view.world.sea <= 0.0:
+		if view.world.sea <= 0.0 and Stuff.ASLEEP.is_empty():
 			t += ". There is no sea: iron and sulfur need its floor to come back"
 	if steps[-1] < SETTLED:
 		_check(3, 0, "Step %d, it settles near %d. %s" % [steps[-1], SETTLED, t])

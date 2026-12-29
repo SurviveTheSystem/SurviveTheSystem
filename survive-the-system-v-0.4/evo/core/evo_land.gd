@@ -15,7 +15,8 @@ const VERSION := 3                            # (1: a material per point, instea
 const LAYER := 4.0                             # m: how deep the ground holds `units`, where nothing was added or taken; rock is below
 const FILM := 1.0                              # m: water less deep than this doesn't spread over dry ground
 const N := 256                                 # points per side
-const LOWEST := -30.0
+const LOWEST := -30.0                          # m: the top of the obsidian, the same in every world
+const FLOOR := LOWEST - 1.0                    # m: what lies on the obsidian starts here (bare, it shows 1 m of itself)
 const HIGHEST := 100.0
 const CREST := 15.0
 const SLOTS := 12                              # compounds a block can hold
@@ -62,10 +63,11 @@ static func place(k: int, s: int) -> int:
 ## Version 1's material of each point as units ([]: soil everywhere).
 func _fill(kinds: PackedByteArray) -> void:
 	units = PackedByteArray()
+	var kinds_ := Stuff.grounds(PackedInt32Array())
 	for part in 3:
 		var of := PackedInt32Array()
 		for m in OLD:
-			var x: Array = Stuff.EARTH_GROUND[m]
+			var x: PackedInt32Array = kinds_[m]
 			var v := 0
 			for s in 4:
 				if part * 4 + s < x.size():
@@ -79,6 +81,46 @@ func _fill(kinds: PackedByteArray) -> void:
 			for k in N * N:
 				a[k] = of[kinds[k]]
 		units.append_array(a.to_byte_array())
+
+
+## Rock in place of the compounds that are asleep (EvoStuff.ASLEEP), as much of it: the ground keeps its shape.
+func _only_awake() -> void:
+	const P := N * N * 4
+	for s in SLOTS:
+		if Stuff.asleep(s):
+			var from := place(0, s)
+			var to := place(0, Stuff.ROCK)
+			for k in range(0, P, 4):
+				if units[from + k] > 0:
+					units[to + k] += units[from + k]
+					units[from + k] = 0
+	for s in air.size():
+		if Stuff.asleep(s):
+			air[s] = 0
+
+
+## The obsidian of older terrains was just under their lowest ground: all of it goes down to FLOOR. Where only
+## rock was seen there is more of it now; a layer that would reach under FLOOR ends there.
+func _on_floor() -> void:
+	if not planet.is_empty():
+		return
+	var shows: bool = Stuff.grounds(without)[3][Stuff.GLASS] > 0
+	for k in N * N:
+		if shows:
+			break
+		shows = bare(k)
+	if shows:
+		var by := FLOOR - (low() - LAYER)
+		if by != 0.0:
+			for k in N * N:
+				heights[k] = minf(heights[k] + by, HIGHEST)
+	if low() - LAYER < FLOOR:
+		if layer.is_empty():
+			layer.resize(N * N)
+			layer.fill(LAYER)
+		for k in N * N:
+			heights[k] = maxf(heights[k], LOWEST)
+			layer[k] = clampf(layer[k], 1.0, heights[k] - FLOOR)
 
 
 ## The units at point k, per compound.
@@ -108,19 +150,6 @@ func bare(k: int) -> bool:
 	return units[place(k, Stuff.GLASS)] > FULL / 2
 
 
-## The obsidian's height, once it shows somewhere or all the rock on it is gone: from then on it stays there.
-## NAN before: there it is under the lowest ground, however deep that is.
-func floor_level() -> float:
-	var shows: bool = Stuff.grounds(without)[3][Stuff.GLASS] > 0
-	if not shows and not layer.is_empty():
-		var from := place(0, Stuff.GLASS)
-		for k in N * N:
-			if units[from + k * 4] > FULL / 2:
-				shows = true
-				break
-	return low() - LAYER if shows else NAN
-
-
 ## Takes element e out of the whole planet: every compound that has it, in the layer, the rock below, the
 ## water and the air. The layer sinks where it was. Rock with nothing left is obsidian.
 func take_out(e: int) -> void:
@@ -137,7 +166,7 @@ func take_out(e: int) -> void:
 		layer.resize(N * N)
 		layer.fill(LAYER)
 	var flat: bool = kinds[3][Stuff.GLASS] > 0     # (no rock is left either: all lies on the flat floor)
-	var ground := low() - LAYER
+	var ground := FLOOR
 	var known := {}                                # (few different grounds: each worked out once)
 	for k in N * N:
 		var u := at(k)
@@ -160,7 +189,7 @@ func take_out(e: int) -> void:
 
 ## A flat world of obsidian: no element in it, no water, no air.
 func empty() -> void:
-	heights.fill(0.0)
+	heights.fill(LOWEST)
 	layer.resize(N * N)
 	layer.fill(1.0)
 	pond = PackedFloat32Array()
@@ -648,12 +677,14 @@ func from_dict(d: Variant) -> String:
 		_fill(k)
 	else:
 		units = k.duplicate()
+		_only_awake()
 	planet = d.get("planet", {}).duplicate(true)
 	has_sea = bool(d.get("has_sea", true))
 	sea = float(d.get("sea", -1.0))
 	if has_sea and planet.is_empty():
 		_drown(sea)
 		has_sea = false
+	_on_floor()
 	wet()
 	var c = d.get("chem", {})                     # (version 1 may have another chemistry: left out)
 	chem = c.duplicate(true) if c is Dictionary and c.has("elements") else {}

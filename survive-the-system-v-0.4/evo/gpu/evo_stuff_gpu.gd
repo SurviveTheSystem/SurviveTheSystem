@@ -334,9 +334,9 @@ const int FULL = 200;
 const int S = 24;                             // a plant: 0 state (0 none, 1 lives, 2 new, 3 gone), 1 ground block, 2 age,
                                               // 4 store, sea, body, shell, 8 energy at hand, 9 mix x 4, 13 adult (units), 14 slender, 15 roots (m), 16 seed (units), 17 kin colour, 18 phosphate, 19 fixes nitrogen?
 const int G = 14, NB = 12, NS = 24;             // numbers per column, slots of blocks, all slots (12-19 gases, 20-23 dissolved)
-const int NR = 17;                            // reactions. Then in the book: their energies, 4 hardnesses, SAYS (shells?, what they are made from, light's gas, phosphate's slot, ten cycles?, obsidian?)...
+const int NR = 17;                            // reactions. Then in the book: their energies, 4 hardnesses, SAYS (shells?, what they are made from, light's gas, phosphate's slot, ten cycles?, obsidian?, one rock?)...
 const int ENERGY = NR * NS, HARD = ENERGY + NR, SAYS = HARD + 4, KINDS_ = SAYS + 8, LOOKS = KINDS_ + 72, WEARS = LOOKS + 6;
-const int COUNT = 100, RAIN = 32, ROOTS = 33, DEATH = 34, WASH = 35, RISE = 36, SOAK = 37, FIZZ = 38, SAND = 39;      // in air: how often each reaction, and these moves
+const int COUNT = 100, RAIN = 32, ROOTS = 33, DEATH = 34, WASH = 35, RISE = 36, SOAK = 37, FIZZ = 38, SAND = 39, LEACH = 40;      // in air: how often each reaction, and these moves
 const int LIGHT = 0, USE = 1, BUILD = 2, ROT = 3, HARDEN = 4, CRUMBLE = 5, WEATHER = 6, MELT = 7, FUME = 8, SMOKE = 9, SINK = 10, RUST = 11, FEED = 12, FREE = 13, FLASH = 14, DISSOLVE = 15, CRUST = 16;
 const int ACID = 9, H2S = 15, NITRATE = 22;
 const float FIXING = 1.5;                     // store used up per living matter made from the air's nitrogen
@@ -368,6 +368,7 @@ int dry(U u) { return all(u) - u.a.y; }
 bool solid(U u) { return dry(u) >= 60 || (p.frozen > 0.5 && all(u) >= 60); }
 int cap(U u) { return FULL - dry(u); }                         // the most water it can hold
 int hold(U u) { return int(float(cap(u)) * (u.a.x > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it
+bool one_rock() { return book[SAYS + 6] == 1; }                    // (all rock is of one kind for now: EvoStuff.ASLEEP)
 bool glass(U u) { return book[SAYS + 5] == 1 && u.c.w > 100; }     // obsidian: nothing happens to it
 int cube(ivec3 c) { return (c.x >> 4) + p.cn * ((c.z >> 4) + p.cn * (c.y >> 4)); }
 int at(ivec3 c) { return cube(c) * 4096 + (c.x & 15) + 16 * ((c.z & 15) + 16 * (c.y & 15)); }
@@ -434,6 +435,7 @@ int grain(U u, int from) {
 
 // How fast rock wears, 1: common rock. The harder, the slower: quartz and iron ore last, limestone doesn't
 float ease(U u) {
+	if (one_rock()) return 1.0;
 	float h = 0.0;
 	for (int s = 0; s < NB; s++) if (s != 1) h += float(part(u, s)) * intBitsToFloat(book[WEARS + s]);
 	return clamp(exp2(5.6 - h / float(max(dry(u), 1))), 0.1, 8.0);
@@ -616,6 +618,10 @@ void trade(inout int V[12], inout ivec4 W, bool ground_, bool open_to_air) {
 	float lime = 0.5 * w + 0.1 * float(W.x);                      // (what this water can keep)
 	if (float(W.y) > lime + 0.5 && rnd() < 0.05 * (float(W.y) - lime) && fits(CRUST, V)) react(CRUST, 1, V, W);
 	else if (V[3] > 0 && float(W.y) < lime * 0.6 && rnd() < 0.0005 * float(V[3])) react(DISSOLVE, 1, V, W);
+	// With one rock only, water takes it as it is: little, more when there is carbon gas in it
+	if (one_rock() && V[4] > 0 && float(W.w) < 3.0 * w && rnd() < 0.00001 * float(V[4]) * w * (1.0 + 0.1 * float(W.x))) {
+		V[4]--; W.w++; atomicAdd(air[COUNT + LEACH], 1);
+	}
 	if (W.w > 0 && rnd() < 0.01 * (float(W.w) - 3.0 * w) && (count(V) < FULL || V[1] > 0)) {
 		if (count(V) >= FULL) { V[1]--; atomicAdd(air[1], 1); }
 		V[4]++; W.w--; atomicAdd(air[COUNT + SAND], 1);
@@ -1410,7 +1416,7 @@ void slide() {
 	int i = at(from), j = at(to);
 	U T = get(i), O = get(j);
 	int d = dry(T);
-	bool sand = T.b.x * 4 > d * 3;
+	bool sand = T.b.x * 4 > d * 3 && !one_rock();           // (else soil would be sand too)
 	if (!solid(T) || solid(O) || (!sand && (d >= 190 || gh - gl < 4))) return;
 	if (solid(get(at(from + ivec3(0, 1, 0)))) || !solid(get(at(to - ivec3(0, 1, 0))))) return;     // (it changed since)
 	start(uint(ch), 11u);

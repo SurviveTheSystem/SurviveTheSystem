@@ -171,9 +171,15 @@ func from_bytes(b: PackedByteArray) -> void:
 		plain.append(int(a.count(a[0]) == a.size()))
 
 
-## The terrain editor's: its lowest point 5 m up (4 m of layer on the floor); too high a relief is flattened to fit.
+## The height of a terrain (m) that lies LAYER m over the planet's obsidian: with all the rock down to the terrain's
+## own (EvoLand.FLOOR). A high terrain gets less rock, so that its top fits.
+static func _base(land: RefCounted) -> float:
+	return minf(land.low(), maxf(land.FLOOR + land.LAYER, land.top() - (HIGH - 14.0)))
+
+
+## The terrain editor's: _base() is 5 m up (4 m of layer on the floor); too high a relief is flattened to fit.
 func _from_land(land: RefCounted) -> void:
-	var low: float = land.low()
+	var low := _base(land)
 	var squash := _squash(land)
 	var span := Vector2(n, n)
 	_deep.clear()
@@ -310,7 +316,7 @@ static func held(land: RefCounted, ground: Array) -> PackedInt64Array:
 
 
 static func _squash(land: RefCounted) -> float:
-	return minf(1.0, (HIGH - 14.0) / maxf(land.top() - land.low(), 1.0))
+	return minf(1.0, (HIGH - 14.0) / maxf(land.top() - _base(land), 1.0))
 
 
 ## Sums of waves that fit a whole number of times: so the edges meet.

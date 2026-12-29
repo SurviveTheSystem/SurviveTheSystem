@@ -53,10 +53,15 @@ const LAYERS := [
 	["Light: canopy (crowns)", "canopy", 0, "Light"],
 	["Element: hydrogen (H)", "earth", 0, "Elements"], ["Element: carbon (C)", "earth", 1, "Elements"],
 	["Element: nitrogen (N)", "earth", 2, "Elements"], ["Element: oxygen (O)", "earth", 3, "Elements"],
-	["Element: silicon (Si)", "earth", 4, "Elements"], ["Element: iron (Fe)", "earth", 5, "Elements"],
+	["Element: rock (silicon, Si)", "earth", 4, "Elements"], ["Element: iron (Fe)", "earth", 5, "Elements"],
 	["Element: calcium (Ca)", "earth", 6, "Elements"], ["Element: sulfur (S)", "earth", 7, "Elements"],
 	["Element: phosphorus (P)", "earth", 8, "Elements"],
 ]
+## Whether layer k is of an element that isn't used for now.
+static func asleep(k: int) -> bool:
+	return LAYERS[k][1] == "earth" and EvoStuff.ASLEEP.has(LAYERS[k][2])
+
+
 const GROUPS := ["Elements", "Soil", "Scent", "Life", "Light"]
 
 ## Filled by the last redraw: the values (one per cell), the grid, the scale.

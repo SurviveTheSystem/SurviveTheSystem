@@ -38,9 +38,9 @@ const FAR := 2.0
 const SUN_TIP := "1: as Earth. Nearer: hotter, farther: colder"
 const MOST_AIR := 500.0                        # M units
 ## The compound each element is first added as (EvoStuff's slots): H, C, N, O, Si, Fe, Ca, S, P
-const FIRST := [1, 0, 2, 6, 4, 5, 3, 7, 8]
+const FIRST := [1, 0, 2, 4, 4, 5, 3, 7, 8]
 ## What each compound of the ground is (EvoStuff's slots)
-const NAMES := ["sugar, wood, dead plants", "water", "remains of life", "limestone", "sand, quartz", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "", "no element in it"]
+const NAMES := ["sugar, wood, dead plants", "water", "remains of life", "limestone", "rock, sand", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "", "no element in it"]
 
 signal used(l: RefCounted)                      # embedded: saved, to be put under the world
 signal closed
@@ -99,8 +99,6 @@ var _count_late := false
 var _count_out := {}
 var total := PackedInt64Array()                # the same, as numbers
 var _mass := PackedFloat32Array()              # a stroke with an element: units in the whole layer, per point and compound
-var _floor := 0.0                              # m: where the planet's rock ends, below
-var _fixed := NAN                              # m: the obsidian, where the ground can't go deeper (NAN: it can)
 var _known := PackedByteArray()                # points whose _mass is filled in
 var _gases := {}                               # slot -> SpinBox
 var _warm := Label.new()
@@ -225,9 +223,11 @@ func _panel() -> Control:
 	_as.item_selected.connect(func(k): compound = _as.get_item_id(k))
 	row.add_child(_as)
 	g = _grid(v, 5)
-	for e in Stuff.EARTH:
-		var full: String = MatterPanel.FULL_NAMES[e[0]]
-		_tool_button(g, e[0], full.capitalize())
+	for e in Stuff.EARTH.size():
+		var b := _tool_button(g, Stuff.EARTH[e][0], MatterPanel.called(e).capitalize())
+		if Stuff.ASLEEP.has(e):
+			b.disabled = true
+			b.tooltip_text += ". " + Stuff.LATER
 	_title(v, "Brush")
 	_slider(v, _radius, "Radius (m)", 1, 60, 0.5, 12, "Ctrl + wheel changes it too")
 	_slider(v, _strength, "Strength", 0.5, 30, 0.5, 6, "How fast the ground moves (m/s), or an element comes and goes (x 10 units/s)")
@@ -324,14 +324,16 @@ func _matter_panel() -> Control:
 	_totals.tooltip_text = "Atoms of each element the planet of this terrain has when you press Run: ground, water and air"
 	_totals.mouse_filter = MOUSE_FILTER_PASS
 	_totals.add_theme_constant_override("h_separation", 6)
-	for e in Stuff.EARTH:
+	for e in Stuff.EARTH.size():
 		var l := Label.new()
-		l.text = e[0]
-		l.modulate = EvoTheme.DIM
+		l.text = Stuff.EARTH[e][0]
+		l.modulate = EvoTheme.DIM if not Stuff.ASLEEP.has(e) else Color(1, 1, 1, 0.35)
 		_totals.add_child(l)
 		l = Label.new()
 		l.text = "…"
 		l.custom_minimum_size.x = 68
+		if Stuff.ASLEEP.has(e):
+			l.modulate = Color(1, 1, 1, 0.35)
 		_totals.add_child(l)
 	v.add_child(_totals)
 	_title(v, "Air (millions of units)")
@@ -352,6 +354,11 @@ func _matter_panel() -> Control:
 		b.size_flags_horizontal = SIZE_EXPAND_FILL
 		b.value_changed.connect(_set_gas.bind(s))
 		_gases[s] = b
+		if Stuff.asleep(s):
+			b.editable = false
+			b.tooltip_text = Stuff.LATER
+			b.modulate = Color(1, 1, 1, 0.35)
+			l.modulate = Color(1, 1, 1, 0.35)
 		grid.add_child(b)
 	var row := HBoxContainer.new()
 	v.add_child(row)
@@ -372,8 +379,9 @@ func _matter_panel() -> Control:
 		_show_warm())
 	_title(v, "Colours")
 	_look.add_item("As it is")
-	for e in Stuff.EARTH:
-		_look.add_item("How much " + MatterPanel.FULL_NAMES[e[0]])
+	for e in Stuff.EARTH.size():
+		_look.add_item("How much " + MatterPanel.called(e))
+		_look.set_item_disabled(e + 1, Stuff.ASLEEP.has(e))
 	_look.tooltip_text = "The layer of an element: dark = little, yellow = most"
 	_look.focus_mode = FOCUS_NONE
 	_look.item_selected.connect(func(k): look(k - 1))
@@ -444,7 +452,7 @@ func take_all() -> void:
 	if tool != ELEMENT or _stroke:
 		return
 	_keep()
-	var full: String = MatterPanel.FULL_NAMES[Stuff.EARTH[element][0]]
+	var full: String = MatterPanel.called(element)
 	land.take_out(element)
 	land.refresh()
 	_show_all()
@@ -592,9 +600,9 @@ func _pick(k: int) -> void:
 			element = k - ELEMENT
 			_as.clear()
 			for s in Land.GROUND:
-				if Land.atoms_in(element)[s] > 0.0:
+				if Land.atoms_in(element)[s] > 0.0 and not Stuff.asleep(s):
 					_as.add_item("as %s, %s" % [_formula(s), NAMES[s]], s)
-			for x in _as.item_count:              # (oxygen: dark rock, rather than water)
+			for x in _as.item_count:              # (oxygen: rock, rather than water)
 				if _as.get_item_id(x) == FIRST[element]:
 					_as.select(x)
 			compound = _as.get_selected_id()
@@ -675,6 +683,8 @@ func _process(d: float) -> void:
 	var l := _ground()
 	_aim.x = clampf(_aim.x, 0.0, l.size)
 	_aim.z = clampf(_aim.z, 0.0, l.size)
+	if not _stroke:                                # (it looks at the ground, however low)
+		_aim.y = lerpf(_aim.y, l.height_at(_aim.x, _aim.z, Vector2(l.size, l.size)), 1.0 - exp(-6.0 * d))
 	var at := _aim + Vector3(sin(_yaw) * cos(_pitch), sin(_pitch), cos(_yaw) * cos(_pitch)) * _far
 	_cam.h_offset = _far * (0.09 if _edit_on.button_pressed else 0.22) if _planet != null else 0.0      # (beside the panel, not behind it)
 	at.y = maxf(at.y, l.height_at(at.x, at.z, _shown.span) + 1.0)
@@ -734,8 +744,6 @@ func start_stroke(p: Vector3) -> void:
 	_mass.clear()
 	_known.clear()
 	_level = land.height_at(p.x, p.z, _shown.span)
-	_floor = land.low() - Land.LAYER
-	_fixed = land.floor_level()
 	if tool != ELEMENT and land.bare(land.point_at(p.x, p.z, _shown.span)):
 		_say(HARD)
 	_last = Vector3.INF
@@ -771,8 +779,10 @@ func _shape(p: Vector3, d: float) -> void:
 	var part := minf(_strength.value * d * 0.5, 1.0)
 	var o := maxi(R / 6, 1)                       # (Smooth: how far it looks around)
 	var old := h.duplicate() if what == SMOOTH else h
-	var hard := not is_nan(_fixed)
-	var none: bool = hard and Stuff.grounds(land.without)[Blocks.ROCK][Stuff.GLASS] > 0      # (no rock: only the layer is on it)
+	if land.layer.is_empty():
+		land.layer.resize(N * N)
+		land.layer.fill(Land.LAYER)
+	var none: bool = Stuff.grounds(land.without)[Blocks.ROCK][Stuff.GLASS] > 0      # (no rock: only the layer is on it)
 	var a_: PackedByteArray = land.units
 	var layer: PackedFloat32Array = land.layer
 	for z in range(cz - R, cz + R + 1):
@@ -795,21 +805,19 @@ func _shape(p: Vector3, d: float) -> void:
 						+ old[c + posmod(z + o, N) * N] + old[c + posmod(z - o, N) * N]) * 0.25
 				v = lerpf(v, a, part * w)
 			v = clampf(v, Land.LOWEST, Land.HIGHEST)
-			if hard:
-				if land.bare(k):
-					continue
-				if none or v - layer[k] < _fixed:      # (the layer itself grows or shrinks, down to the obsidian)
-					v = minf(v, _fixed + DEEPEST) if none else v
-					if v < _fixed + LEAST:
-						for s in Land.SLOTS:
-							a_[Land.place(k, s)] = Land.FULL if s == Stuff.GLASS else 0
-						v = _fixed + LEAST
-					layer[k] = v - _fixed
+			if land.bare(k):
+				continue
+			if none or v - layer[k] < Land.FLOOR:      # (the layer itself grows or shrinks, down to the obsidian)
+				v = minf(v, Land.FLOOR + DEEPEST) if none else v
+				if v <= Land.LOWEST:
+					for s in Land.SLOTS:
+						a_[Land.place(k, s)] = Land.FULL if s == Stuff.GLASS else 0
+					v = Land.LOWEST
+				layer[k] = v - Land.FLOOR
 			h[k] = v
 	land.heights = h
-	if hard:
-		land.units = a_
-		land.layer = layer
+	land.units = a_
+	land.layer = layer
 
 
 ## Adds or takes up to `much` units (at the brush's middle, per block of the layer) of the element. What is
@@ -931,7 +939,7 @@ func dose(p: Vector3, much: float, take: bool) -> void:
 					h -= sinks
 					if mine <= 0.0 and rock_without(with, rock):
 						break
-					while not glass and deep < THIN and h - deep - 1.0 >= _floor + 0.001 and h > Land.LOWEST:                        # (the rock under it joins in)
+					while not glass and deep < THIN and h - deep - 1.0 >= Land.FLOOR - 0.001 and h > Land.LOWEST:                        # (the rock under it joins in)
 						deep += 1.0
 						for s in rock.size():
 							m[s] += rock[s]
@@ -1203,7 +1211,7 @@ func _follow(d: float, got: Array) -> void:
 		_shown.show_element(e)
 	if got[0]:
 		var k: int = l.point_at(got[1].x - 0.5, got[1].z - 0.5, Vector2(l.size, l.size))
-		_track.here("Under the mouse: %.0f m high, %d atoms of %s in the top block" % [l.heights[k], l.atoms(k, e), MatterPanel.FULL_NAMES[Stuff.EARTH[e][0]]])
+		_track.here("Under the mouse: %.0f m above the obsidian, %d atoms of %s in the top block" % [l.heights[k] - 1.0, l.atoms(k, e), MatterPanel.called(e)])
 	else:
 		_track.here("Point at the ground")
 	if not got[0] or not _edit_on.button_pressed or _planet.gpu == null:
@@ -1212,7 +1220,7 @@ func _follow(d: float, got: Array) -> void:
 		return
 	var p: Vector3 = got[1]
 	_planet.brush(p, _radius.value, Color(1, 0.55, 0.45) if tool == ELEMENT and _takes() else (Color(0.6, 1, 0.7) if tool == ELEMENT else Color(1, 1, 0.6)))
-	_here.text = "Here: %.0f m" % l.heights[l.point_at(p.x - 0.5, p.z - 0.5, Vector2(l.size, l.size))]
+	_here.text = "Here: %.0f m above the obsidian" % (l.heights[l.point_at(p.x - 0.5, p.z - 0.5, Vector2(l.size, l.size))] - 1.0)
 	if _stroke:
 		hand(p, minf(d, 0.05))
 
@@ -1373,6 +1381,7 @@ func _show_all() -> void:
 	_top = land.surface()
 	if _shown.land != land or _shown.span.x != land.size:
 		_aim = Vector3(land.size, 0.0, land.size) * 0.5
+		_aim.y = land.height_at(_aim.x, _aim.z, Vector2(land.size, land.size))
 		_far = land.size * 1.15
 	_shown.lay(land, Vector2(land.size, land.size))
 	_show_matter()

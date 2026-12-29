@@ -30,7 +30,7 @@ var planet_view := PlanetView.new()            # ...or its 3D planet (EvoLand.pl
 var land_panel := LandPanel.new()
 var land_editor: Control = null               # the terrain editor, while it is open over the lab
 var matter_panel := MatterPanel.new()          # elements and compounds (to look at)
-var loops_panel := LoopsPanel.new()            # the ten cycles of the 3D planet
+var loops_panel := LoopsPanel.new()            # the cycles of the 3D planet
 var view := EvoView.new()
 var overlay := EvoOverlay.new()                # a grid drawn on the ground (soil, scent...)
 var cam := Camera3D.new()
@@ -459,7 +459,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if event.physical_keycode == KEY_L and not _typing():   # next layer (Shift: previous)
 			var n := EvoOverlay.LAYERS.size()
-			_set_layer(posmod(overlay.layer + (-1 if event.shift_pressed else 1), n))
+			var to := overlay.layer
+			while true:
+				to = posmod(to + (-1 if event.shift_pressed else 1), n)
+				if not EvoOverlay.asleep(to):
+					break
+			_set_layer(to)
 			return
 		if event.physical_keycode == KEY_SPACE and not _typing():
 			_pause_btn.button_pressed = not _pause_btn.button_pressed
@@ -788,7 +793,7 @@ func _build_ui() -> void:
 	wcol.add_child(about)
 	about.add_child(_button("Terrain", "The ground under the shown world: load, edit or make one", func(): _toggle_tab(land_panel)))
 	about.add_child(_button("Elements", "Elements, compounds and their properties", func(): _toggle_tab(matter_panel)))
-	about.add_child(_button("Cycles", "Earth's ten cycles, turning on the small 3D planet", func(): _toggle_tab(loops_panel)))
+	about.add_child(_button("Cycles", "Earth's cycles, turning on the small 3D planet", func(): _toggle_tab(loops_panel)))
 
 	_build_layer_card(left)
 	_build_layer_bar(root)
@@ -1088,6 +1093,9 @@ func _build_layer_bar(parent: Control) -> void:
 		for k in EvoOverlay.LAYERS.size():
 			if EvoOverlay.LAYERS[k][3] == g:
 				pop.add_radio_check_item(EvoOverlay.LAYERS[k][0], k)
+				if EvoOverlay.asleep(k):
+					pop.set_item_disabled(-1, true)
+					pop.set_item_tooltip(-1, EvoStuff.LATER)
 		pop.id_pressed.connect(_set_layer)
 		_layer_menus[g] = mb
 		row.add_child(mb)

@@ -1,6 +1,6 @@
 extends PanelContainer
 ## The main scene's Elements tab: the elements of a preset, what they combine into, the
-## properties of each, the reactions, and Earth's ten cycles made of them. To look at only: the simulation doesn't use them.
+## properties of each, the reactions, and Earth's cycles made of them. To look at only: the simulation doesn't use them.
 ## With `editing`: the terrain editor's chemistry window, over all of it, with everything side by side; for
 ## Earth's nine elements (EvoEarths). The cycles have a page of their own there (EvoCyclesPage).
 
@@ -9,7 +9,7 @@ const Elements := preload("res://evo/core/evo_elements.gd")
 const Mat := preload("res://evo/core/evo_material.gd")
 const Stuff := preload("res://evo/core/evo_stuff.gd")
 const Earths := preload("res://evo/core/evo_earths.gd")
-const TEN := "Earth: the ten cycles"              # EvoStuff.earth, else a preset of EvoElements
+const TEN := "Earth: its cycles"              # EvoStuff.earth, else a preset of EvoElements
 const FULL_NAMES := {"H": "hydrogen", "C": "carbon", "N": "nitrogen", "O": "oxygen", "Si": "silicon",
 		"Fe": "iron", "Ca": "calcium", "S": "sulfur", "P": "phosphorus"}
 const STATES := [Color(0.85, 0.68, 0.45), Color(0.45, 0.72, 1.0), Color(0.8, 0.9, 0.9)]   # solid, liquid, gas
@@ -345,6 +345,19 @@ func _process(_d: float) -> void:
 	_show_compounds()
 
 
+## The full name of element e of an Earth. Silicon is all of its rock while the others sleep.
+static func called(e: int) -> String:
+	var n: String = FULL_NAMES[Stuff.EARTH[e][0]]
+	return "rock (%s)" % n if e == Loops.OF[Loops.SILICON] and not Stuff.ASLEEP.is_empty() else n
+
+
+## Row `it` in grey: not used for now.
+func _grey(it: TreeItem) -> void:
+	for c in it.get_tree().columns:
+		it.set_custom_color(c, Loops.GREY)
+		it.set_tooltip_text(c, Stuff.LATER)
+
+
 func _show_elements() -> void:
 	_elements.clear()
 	var top := _elements.create_item()
@@ -352,9 +365,11 @@ func _show_elements() -> void:
 		var e: Dictionary = chem.elements[k]
 		var it := _elements.create_item(top)
 		it.set_metadata(0, k)
-		it.set_text(0, ("%s  %s" % [e.name, FULL_NAMES.get(e.name, "")]).strip_edges())
+		it.set_text(0, ("%s  %s" % [e.name, called(k) if stuff != null else FULL_NAMES.get(e.name, "")]).strip_edges())
 		_numbers(it, [_short(e.weight), str(e.bonds), "%.2f" % e.pull, "%.0f" % e.strength] + ([] if editing else [
 				"–" if stuff != null else ("%.1f %%" % (e.share * 100.0) if e.share >= 0.001 else "< 0.1 %")]))
+		if stuff != null and Stuff.ASLEEP.has(k):
+			_grey(it)
 		if k == _picked:
 			it.select(0)
 	if editing:
@@ -386,6 +401,8 @@ func _show_compounds() -> void:
 		it.set_text(1, Chem.STATE_NAMES[s])
 		it.set_custom_color(1, STATES[s])
 		_numbers(it, [_degrees(c.melts), _degrees(c.boils), "%.1f" % _facts[i].hard, _short(c.weight)], 2)
+		if stuff != null and Stuff.asleep(stuff.slots.find(i)):
+			_grey(it)
 		if i == compound:
 			it.select(0)
 	_filling = false
@@ -423,12 +440,12 @@ func _tell() -> void:
 	if stuff != null and stuff.slots.has(compound):
 		var k: int = stuff.slots.find(compound)
 		var job := {Stuff.STORE: "sugar: food and wood of life", Stuff.SEA: "sea, rain and ice", Stuff.BODY: "living matter",
-				Stuff.SHELL: "shells and limestone", Stuff.ROCK: "sand and rock", Stuff.ORE: "rust, iron ore", Stuff.DARK: "dark rock",
+				Stuff.SHELL: "shells and limestone", Stuff.ROCK: "rock and sand", Stuff.ORE: "rust, iron ore", Stuff.DARK: "dark rock",
 				Stuff.SULFIDE: "iron sulfide, in mud", Stuff.PHOSPHATE: "phosphate, a food of plants", Stuff.ACID: "acid of the rain",
 				Stuff.AIRY: "gas to breathe", Stuff.AIRY + 1: "gas plants take", Stuff.AIRY + 2: "most of the air", Stuff.AIRY + 3: "volcano gas",
 				Stuff.LOST + 1: "limestone, dissolved: only in water", Stuff.NITRATE: "nitrate, in water: a food of plants"}
 		_title.text += "  ·  " + job.get(k, "")
-	var t := "%s: %s\n" % ["Metal" if f.metal else ("Crystal" if c.crystal else "Molecule"), ", ".join(parts)]
+	var t := (Stuff.LATER + ".\n" if stuff != null and Stuff.asleep(stuff.slots.find(compound)) else "") + "%s: %s\n" % ["Metal" if f.metal else ("Crystal" if c.crystal else "Molecule"), ", ".join(parts)]
 	t += "Density %.1f g/cm³  ·  tough %.1f  ·  conducts electricity %.1f, heat %.1f (of 10)\n" % [f.density, f.tough, f.electric, f.warmth]
 	var turns := _reactions()
 	t += "\nReactions with it:" if not turns.is_empty() else "\nNo reaction with it here."
@@ -447,8 +464,8 @@ func _tell_element() -> void:
 			_about.text += "\n\nNo life could live with it: %s." % stuff.why
 		return
 	var e: Dictionary = chem.elements[_picked]
-	_title.text = "%s  ·  %s" % [e.name, FULL_NAMES.get(e.name, "")] if FULL_NAMES.has(e.name) else e.name
-	var t := "Makes %d bond%s. %s\n" % [e.bonds, "" if e.bonds == 1 else "s", "A metal: it holds its electrons loosely." if e.pull < Chem.LOOSE else "Not a metal: it holds its electrons."]
+	_title.text = "%s  ·  %s" % [e.name, called(_picked) if stuff != null else FULL_NAMES[e.name]] if FULL_NAMES.has(e.name) else e.name
+	var t := (Stuff.LATER + ".\n" if stuff != null and Stuff.ASLEEP.has(_picked) else "") + "Makes %d bond%s. %s\n" % [e.bonds, "" if e.bonds == 1 else "s", "A metal: it holds its electrons loosely." if e.pull < Chem.LOOSE else "Not a metal: it holds its electrons."]
 	var with := []
 	for k in chem.elements.size():
 		with.append([chem.bond(_picked, k), chem.elements[k].name])
@@ -496,6 +513,8 @@ func _show_reactions() -> void:
 		it.set_text(2, "%+.1f" % stuff.energies[k])
 		it.set_text_alignment(2, HORIZONTAL_ALIGNMENT_RIGHT)
 		it.set_custom_color(2, Color(0.55, 0.9, 0.55) if stuff.energies[k] > 0.0 else Color(1.0, 0.7, 0.5))
+		if Stuff.idle(k):
+			_grey(it)
 
 
 func _tell_reaction() -> void:
@@ -511,9 +530,11 @@ func _tell_reaction() -> void:
 	about.text = it.get_text(1)
 	if stuff == null:
 		return
+	if Stuff.idle(k):
+		about.text += "\n" + Stuff.LATER + "."
 	about.text += "\n%s\n%s\nIt %s energy." % [Page.words(k, stuff), _why(k), "gives" if stuff.energies[k] > 0.0 else "needs"]
 	var of := PackedStringArray()
-	for l in Loops.LOOPS:
+	for l in (Loops.EVERY if Stuff.idle(k) else Loops.LOOPS):
 		if l[4].any(func(m): return m[3].any(func(x): return x[0] == k)):
 			of.append(l[0].to_lower())
 	if not of.is_empty():
@@ -538,6 +559,8 @@ func _show_cycles() -> void:
 		it.set_custom_color(0, l[1])
 		it.set_text(1, "%d steps" % l[4].size())
 		it.collapsed = true
+		if Loops.asleep(k):
+			_grey(it)
 		for i in l[4].size():
 			var m: Array = l[4][i]
 			var s := _cycles.create_item(it)
@@ -547,6 +570,8 @@ func _show_cycles() -> void:
 			s.set_text(2, l[3][m[1]][0])
 			for c in 3:
 				s.set_tooltip_text(c, s.get_text(c))
+			if Loops.asleep(k):
+				_grey(s)
 
 
 func _tell_cycle() -> void:

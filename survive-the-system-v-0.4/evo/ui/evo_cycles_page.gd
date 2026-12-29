@@ -1,5 +1,5 @@
 extends HBoxContainer
-## The Cycles page of the terrain editor's chemistry window: Earth's ten cycles one at a time, drawn
+## The Cycles page of the terrain editor's chemistry window: Earth's cycles one at a time (in grey: those that wait for later), drawn
 ## large, each step with its reaction and what triggers it; or all the reactions, in a list.
 ## why() says when each thing happens on the 3D planet, as EvoStuffGpu does it: to change with it.
 
@@ -11,9 +11,9 @@ const KINDS := [["Sun", Color(1.0, 0.84, 0.3), "light or warmth of the sun"], ["
 		["Decay", Color(0.8, 0.58, 0.36), "something died"], ["Water", Color(0.38, 0.68, 1.0), "rain, rivers, wet ground"],
 		["Air", Color(0.95, 0.6, 0.85), "it meets the air"], ["Heat", Color(1.0, 0.45, 0.32), "the heat under the ground, volcanoes"]]
 ## What each slot of EvoStuff is called in the equations
-const NAMES := {0: "sugar", 1: "water", 2: "living matter", 3: "limestone", 4: "sand", 5: "rust", 6: "dark rock",
+const NAMES := {0: "sugar", 1: "water", 2: "living matter", 3: "limestone", 4: "rock, sand", 5: "rust", 6: "dark rock",
 		7: "sulfide", 8: "phosphate", 9: "acid", 12: "oxygen", 13: "carbon gas", 14: "nitrogen gas", 15: "volcano gas",
-		20: "carbon gas in water", 21: "dissolved limestone", 22: "nitrate", 23: "dissolved silica"}
+		20: "carbon gas in water", 21: "dissolved limestone", 22: "nitrate", 23: "dissolved rock"}
 const ALL := -1                                # as a cycle: all the reactions
 const BOX := Vector2(150, 44)
 const PILL := Vector2(66, 22)
@@ -52,6 +52,9 @@ func _ready() -> void:
 		if k != ALL:
 			for c in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
 				b.add_theme_color_override(c, Loops.LOOPS[k][1])
+		if k != ALL and Loops.asleep(k):
+			b.disabled = true
+			b.tooltip_text = Stuff.LATER
 		b.pressed.connect(show_loop.bind(k))
 		left.add_child(b)
 		_picks[k] = b
@@ -118,9 +121,12 @@ func show_loop(k: int) -> void:
 	if not stuff.life:
 		_about.text = "With this chemistry nothing lives, and the cycles stand still: %s." % stuff.why
 	if k == ALL:
-		for r in stuff.recipes.size():
-			if not stuff.recipes[r].is_empty():
-				_card("", Stuff.DOES[r], "", [r])
+		for late in [false, true]:                  # (those that wait for later last, in grey)
+			for r in stuff.recipes.size():
+				if not stuff.recipes[r].is_empty() and Stuff.idle(r) == late:
+					var c := _card("", Stuff.DOES[r], Stuff.LATER if late else "", [r])
+					if late:
+						c.modulate = Color(0.7, 0.7, 0.7, 0.45)
 	else:
 		var l: Array = Loops.LOOPS[k]
 		for i in l[4].size():
@@ -296,11 +302,12 @@ static func told(w: Dictionary) -> Array:
 ## faster and what stops it.
 static func why(k: int, s: RefCounted) -> Dictionary:
 	var ice := "%.0f °C" % (s.melts - 273.15)
+	var few := not Stuff.ASLEEP.is_empty()         # (no acid, limestone... for now)
 	var ice_too := "Also when the sea is frozen (below %s)." % ice
 	match k:
 		Stuff.LIGHT:
 			return _why(SUN, "Light falls on a plant's leaves, and its roots find water.",
-					"Wide crown, no shade, more carbon gas (up to 3 M units), and %.0f to %.0f °C. Acid and volcano gas in the air slow it." % [s.melts - 261.15, minf(s.melts + 50.0, s.boils) - 283.15],
+					"Wide crown, no shade, more carbon gas (up to 3 M units), and %.0f to %.0f °C.%s" % [s.melts - 261.15, minf(s.melts + 50.0, s.boils) - 283.15, "" if few else " Acid and volcano gas in the air slow it."],
 					"No carbon gas, no water, the plant is under water, or its store is full. " + ice_too)
 		Stuff.USE:
 			return _why(LIFE, "A living plant needs energy, all the time. Dead plants rot this way too.",
@@ -309,7 +316,7 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 		Stuff.BUILD:
 			return _why(LIFE, "A plant that can fix nitrogen grows, and finds no nitrate or living matter in the ground. Only some kinds can: it passes to their seeds.",
 					"More of these plants. It is dear: much sugar is used up, so where there is nitrate the others win.",
-					"The plant has too little sugar, water or phosphate, or the air has no nitrogen. " + ice_too)
+					"The plant has too little sugar%s, or the air has no nitrogen. " % (" or water" if few else ", water or phosphate") + ice_too)
 		Stuff.ROT:
 			return _why(DECAY, "A plant died or lost a part. It rots where it lies, or in the top block of the ground, and its nitrogen becomes nitrate in the ground's water.",
 					"Wet: about 8 × faster than dry. In the ground it is slow, and needs water.",
@@ -371,9 +378,13 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"Less carbon gas in the air, warmer water.",
 					"Water and air are even. " + ice_too)
 		Loops.SAND:
-			return _why(WATER, "Water holds dissolved silica: little by little it settles as sand.",
+			return _why(WATER, "Water holds dissolved rock (silica): little by little it settles as sand.",
 					"More of it: above 3 units per full block of water.",
 					"Little of it is left in the water. " + ice_too)
+		Loops.LEACH:
+			return _why(WATER, "Water touches rock, at the top of the ground or on the sea floor, and takes a little of it.",
+					"More carbon gas in the water, more water in the block.",
+					"The water holds 3 units per full block already, or the ground is dry. " + ice_too)
 		Loops.UP:
 			return _why(SUN, "Water or wet ground lies open to the air. Leaves in the light breathe water out too, and volcanoes give steam.",
 					"Warmer, wetter ground, drier air, more leaves.",
@@ -392,11 +403,11 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"No plants.")
 		Loops.WASH:
 			return _why(WATER, "Thin water runs over the ground and takes some of it along.",
-					"More rain. Soil goes faster than rock, soft limestone faster than quartz.",
+					"More rain. Soil goes faster than bare rock%s." % ("" if few else ", soft limestone faster than quartz"),
 					"No running water: in still or deep water it sinks instead. " + ice_too)
 		Loops.RISE:
 			return _why(HEAT, "The heat under the ground takes a block of sea floor down, and it comes up at a volcano (about 1 block in 4 steps).",
-					"Nothing changes its speed. Blocks with limestone, sulfide or dead matter go first.",
+					"Nothing changes its speed. Blocks with %sdead matter go first." % ("" if few else "limestone, sulfide or "),
 					"No water at least half a block deep, or the volcanoes reach the top of the world.")
 	return _why(AIR, "", "", "")
 

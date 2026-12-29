@@ -66,6 +66,7 @@ var _in := PackedInt32Array()                  # what is in the block aimed at
 var _in_at := Vector3i(-1, -1, -1)
 const STEPS := 40
 ## Name; what goes one way and back: [text, places of EvoStuffGpu's counts, units each]
+const Loops := preload("res://evo/ui/evo_loops_panel.gd")
 const CYCLES := [
 	["Water", ["rain", [32], [1]], []],
 	["Carbon", ["out of the air", [0, 4], [1, 1]], ["back", [1, 3, 7, 10, 13], [1, 2, 1, 9, 5]]],
@@ -73,10 +74,9 @@ const CYCLES := [
 	["Nitrogen", ["from the air", [2, 14], [4, 4]], ["back to the air", [13], [4]]],
 	["Iron", ["rusts to ore", [8, 11], [2, 4]], ["buried as sulfide", [10], [4]]],
 	["Calcium", ["out of dark rock", [4, 6], [1, 1]], ["back to dark rock", [7], [1]]],
-	["Silicon", ["out of dark rock", [4, 6], [1, 1]], ["back to dark rock", [7], [1]]],
 	["Sulfur", ["acid made", [8, 11], [3, 6]], ["buried", [10], [6]]],
 	["Phosphorus", ["into life", [33], [1]], ["back to the ground", [34], [1]]],
-	["Rock", ["washed away", [35], [1]], ["volcanoes, blocks", [36], [1]]],
+	["Silicon", ["rock washed away", [35], [1]], ["volcanoes, blocks", [36], [1]]],
 ]
 
 
@@ -93,7 +93,7 @@ func _about() -> Array:
 
 
 func _more(v: VBoxContainer) -> void:
-	_ten.text = "Earth's ten cycles"
+	_ten.text = "Earth's cycles"
 	_ten.button_pressed = true
 	_ten.tooltip_text = "Off: the universe chosen under it, with its own compounds"
 	_pick.disabled = true
@@ -122,7 +122,7 @@ func _more(v: VBoxContainer) -> void:
 		if gpu != null:
 			gpu.heat = x)
 	_line(v, "Volcanoes", _heat_in)
-	for t in ["The ten cycles", "All reactions"]:
+	for t in ["The cycles", "All reactions"]:
 		_show.add_item(t)
 	_show.item_selected.connect(func(_k): _say_turns(gpu.air) if gpu != null else null)
 	_line(v, "Panel", _show)
@@ -298,8 +298,10 @@ func _say_turns(a: PackedInt32Array) -> void:
 	if not stuff.life:
 		t = "No life here: %s." % stuff.why
 	elif stuff.ten and _show.selected == 0:
-		t = "The ten cycles, units per step\n"
+		t = "The cycles, units per step\n"
 		for c in CYCLES:
+			if range(Loops.LOOPS.size()).any(func(k): return Loops.LOOPS[k][0] == c[0] and Loops.asleep(k)):
+				continue
 			var ways := PackedStringArray()
 			for w in c.slice(1):
 				if not w.is_empty():
@@ -311,7 +313,7 @@ func _say_turns(a: PackedInt32Array) -> void:
 	else:
 		t = "Reactions, times per step\n"
 		for k in stuff.recipes.size():
-			if not stuff.recipes[k].is_empty():
+			if not stuff.recipes[k].is_empty() and not (stuff.ten and Stuff.idle(k)):
 				t += "%s  %s:  %s\n" % [_few(_per[k]), Stuff.DOES[k], stuff.equation(k)]
 	_turns.text = t.strip_edges()
 
