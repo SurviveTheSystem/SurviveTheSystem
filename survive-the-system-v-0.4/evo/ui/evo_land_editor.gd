@@ -363,7 +363,7 @@ func _matter_panel() -> Control:
 	var row := HBoxContainer.new()
 	v.add_child(row)
 	_warm.size_flags_horizontal = SIZE_EXPAND_FILL
-	_warm.tooltip_text = "How warm the planet starts: twice as much carbon gas, %.0f degrees more" % Stuff.WARMTH
+	_warm.tooltip_text = "How warm the planet starts: twice as much carbon gas, %.0f degrees more. Life takes much of the gas, so it cools: to about 15 °C with the usual air" % Stuff.WARMTH
 	_warm.mouse_filter = MOUSE_FILTER_PASS
 	row.add_child(_warm)
 	_button(row, Button.new(), "As usual", "Earth's air again", func():

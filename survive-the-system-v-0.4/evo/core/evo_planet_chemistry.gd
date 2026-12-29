@@ -86,6 +86,7 @@ const USUAL := 288.0                           # K: an Earth, 15 °C
 const WOOD := 9.0                              # how strong the store makes a plant: it is its wood, not loose sugar
 const HOLDS := 800000.0                        # units of vapour its air holds at most, at USUAL
 const HOLDS_K := 10.0                          # K more: it holds twice as much
+const SETTLES := 800000                        # units of carbon gas left in the air once life has taken its part: with these it is as warm as it says
 const WARMTH := 3.0                            # K more for twice as much of it
 
 var uni: RefCounted
@@ -101,7 +102,7 @@ var breath := -1                               # slot of the gas that is breathe
 var energies := PackedFloat32Array()           # per reaction, in stores: > 0 given
 var hard := PackedFloat32Array()               # of store, sea, living matter, shell (0-10)
 var air := PackedInt32Array()                  # units at the start, per slot
-var far := 1.0                                 # from its sun, 1: where it is `t` with the usual air
+var far := 1.0                                 # from its sun, 1: where it is `t` once the air has settled
 var without := PackedInt32Array()              # elements (as in EARTH) taken out of all its ground
 var ten := false                               # Earth's ten cycles
 
@@ -205,9 +206,9 @@ func lives(k: float) -> float:
 	return clampf(minf((k - melts) / 12.0, (minf(melts + 50.0, boils) - k) / 10.0), 0.0, 1.0)
 
 
-## K: with this much carbon gas in the air. `t` is with as much as usual.
+## K: with this much carbon gas in the air. `t` is with SETTLES: before life takes the gas it is warmer.
 func warm(units: int) -> float:
-	return t / sqrt(far) + WARMTH * log((maxi(units, 0) + 5000.0) / (MUCH + 5000.0)) / log(2.0)
+	return t / sqrt(far) + WARMTH * log((maxi(units, 0) + 5000.0) / (SETTLES + 5000.0)) / log(2.0)
 
 
 func _sort() -> void:
