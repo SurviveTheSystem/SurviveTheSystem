@@ -443,7 +443,8 @@ func _tell() -> void:
 				Stuff.SHELL: "shells and limestone", Stuff.ROCK: "rock and sand", Stuff.ORE: "rust, iron ore", Stuff.DARK: "dark rock",
 				Stuff.SULFIDE: "iron sulfide, in mud", Stuff.PHOSPHATE: "phosphate, a food of plants", Stuff.ACID: "acid of the rain",
 				Stuff.AIRY: "gas to breathe", Stuff.AIRY + 1: "gas plants take", Stuff.AIRY + 2: "most of the air", Stuff.AIRY + 3: "volcano gas",
-				Stuff.LOST + 1: "limestone, dissolved: only in water", Stuff.NITRATE: "nitrate, in water: a food of plants"}
+				Stuff.LOST + 1: "limestone, dissolved: only in water", Stuff.NITRATE: "nitrate, in water: a food of plants",
+				Stuff.AMMONIA: "ammonia, held by the ground: a food of plants"}
 		_title.text += "  ·  " + job.get(k, "")
 	var t := (Stuff.LATER + ".\n" if stuff != null and Stuff.asleep(stuff.slots.find(compound)) else "") + "%s: %s\n" % ["Metal" if f.metal else ("Crystal" if c.crystal else "Molecule"), ", ".join(parts)]
 	t += "Density %.1f g/cm³  ·  tough %.1f  ·  conducts electricity %.1f, heat %.1f (of 10)\n" % [f.density, f.tough, f.electric, f.warmth]

@@ -69,8 +69,8 @@ const STEPS := 40
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")
 const CYCLES := [
 	["Water", ["rain", [32], [1]], []],
-	["Carbon", ["out of the air", [0, 4], [1, 1]], ["back", [1, 3, 7, 10, 13], [1, 2, 1, 9, 5]]],
-	["Oxygen", ["made", [0, 2, 12], [1, 1, 3]], ["used", [1, 3, 9, 11, 14], [1, 7, 3, 9, 5]]],
+	["Carbon", ["out of the air", [0, 4], [1, 1]], ["back", [1, 3, 7, 10, 13, 2], [1, 4, 1, 9, 5, 3]]],
+	["Oxygen", ["made", [0, 12], [1, 3]], ["used", [1, 3, 9, 11, 14, 17, 18], [1, 3, 3, 9, 5, 2, 1]]],
 	["Nitrogen", ["from the air", [2, 14], [4, 4]], ["back to the air", [13], [4]]],
 	["Iron", ["rusts to ore", [8, 11], [2, 4]], ["buried as sulfide", [10], [4]]],
 	["Calcium", ["out of dark rock", [4, 6], [1, 1]], ["back to dark rock", [7], [1]]],

@@ -12,7 +12,7 @@ const KINDS := [["Sun", Color(1.0, 0.84, 0.3), "light or warmth of the sun"], ["
 		["Air", Color(0.95, 0.6, 0.85), "it meets the air"], ["Heat", Color(1.0, 0.45, 0.32), "the heat under the ground, volcanoes"]]
 ## What each slot of EvoStuff is called in the equations
 const NAMES := {0: "sugar", 1: "water", 2: "living matter", 3: "limestone", 4: "rock, sand", 5: "rust", 6: "dark rock",
-		7: "sulfide", 8: "phosphate", 9: "acid", 12: "oxygen", 13: "carbon gas", 14: "nitrogen gas", 15: "volcano gas",
+		7: "sulfide", 8: "phosphate", 9: "acid", 10: "ammonia", 12: "oxygen", 13: "carbon gas", 14: "nitrogen gas", 15: "volcano gas",
 		20: "carbon gas in water", 21: "dissolved limestone", 22: "nitrate", 23: "dissolved rock"}
 const ALL := -1                                # as a cycle: all the reactions
 const BOX := Vector2(150, 44)
@@ -226,7 +226,7 @@ func _draw_wheel() -> void:
 	var font := get_theme_default_font()
 	var two := places.size() == 2                  # (one above the other: room for the arrows between them)
 	var box := Vector2(230, 50) if two else BOX
-	var top := Vector2(200, BOX.y)                 # (the one arrows fan out from)
+	var top := Vector2(200, BOX.y) if places.filter(func(q): return q[3] < 0.3).size() == 1 else box      # (the one arrows fan out from)
 	var at: Array[Vector2] = []
 	for p in places:
 		at.append(Vector2(0.5, 0.14 if at.is_empty() else 0.86) * z if two else Vector2(p[2], 0.09 if p[3] < 0.3 else (0.93 if p[3] > 0.8 else p[3])) * z)
@@ -314,11 +314,11 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"Bigger and more active plants. Dead plants: about 8 × faster on wet ground than on dry.",
 					"No oxygen: then plants die, and the dead no longer rot. " + ice_too)
 		Stuff.BUILD:
-			return _why(LIFE, "A plant that can fix nitrogen grows, and finds no nitrate or living matter in the ground. Only some kinds can: it passes to their seeds.",
-					"More of these plants. It is dear: much sugar is used up, so where there is nitrate the others win.",
+			return _why(LIFE, "A plant that can fix nitrogen grows, and finds too little ammonia, nitrate or living matter in the ground. Only some kinds can: it passes to their seeds. It uses the ammonia at once.",
+					"More of these plants. It is dear: much sugar is used up, so where the ground has ammonia or nitrate the others win.",
 					"The plant has too little sugar%s, or the air has no nitrogen. " % (" or water" if few else ", water or phosphate") + ice_too)
 		Stuff.ROT:
-			return _why(DECAY, "A plant died or lost a part. It rots where it lies, or in the top block of the ground, and its nitrogen becomes nitrate in the ground's water.",
+			return _why(DECAY, "A plant died or lost a part. It rots where it lies, or in the top block of the ground, and its nitrogen becomes ammonia, which the ground holds.",
 					"Wet: about 8 × faster than dry. In the ground it is slow, and needs water.",
 					"No oxygen. " + ice_too)
 		Stuff.HARDEN:
@@ -353,6 +353,14 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 			return _why(LIFE, "A plant grows, and its roots find nitrate in the ground's water. Every plant can.",
 					"More nitrate, longer roots, more plants that grow.",
 					"No nitrate within reach, or the plant has too little sugar. " + ice_too)
+		Stuff.NITRIFY:
+			return _why(AIR, "Ammonia lies in ground where air gets in: the upper 8 blocks. On Earth bacteria do it. Also in open water, and a little at the top of the mud under it.",
+					"More ammonia, and moist ground, not soaked.",
+					"Soaked ground, or no oxygen. " + ice_too)
+		Stuff.EAT:
+			return _why(LIFE, "A plant grows, and its roots find ammonia in the ground, or it has just fixed some. Every plant can use it.",
+					"More ammonia, longer roots, more plants that grow. It costs a little less sugar than nitrate.",
+					"No ammonia within reach, or the plant has too little sugar. " + ice_too)
 		Stuff.FREE:
 			return _why(WATER, "Nitrate in soaked ground, or in the mud under water, where no air gets in: what rots there takes its oxygen from the nitrate.",
 					"More nitrate, and wetter ground.",

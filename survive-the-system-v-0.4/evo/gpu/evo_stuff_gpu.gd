@@ -11,7 +11,8 @@ class_name EvoStuffGpu
 ##   phosphate  a plant's living matter needs 1 for 6; it only comes from rock and from what died
 ##   rock       rain washes ground away, it sinks in the sea; volcanoes melt the sea floor and bring it back
 ##   dissolved  water holds carbon gas, calcium, nitrate and silica (`salt`): they go where it goes, and stay when it dries
-##   nitrogen   some plants fix it from the air, at a price; rot makes nitrate, roots take it, soaked ground gives it back
+##   nitrogen   some plants fix it from the air as ammonia, at a price; rot makes ammonia too. It clings to the ground, where it
+##              becomes nitrate if air gets in; roots take both, and soaked ground gives the nitrogen of nitrate back
 ##   sulfur     volcano gas burns to acid, which comes down as rain; bad air dims the light plants use
 ## The edits have 12 amounts.
 
@@ -334,12 +335,12 @@ const int FULL = 200;
 const int S = 24;                             // a plant: 0 state (0 none, 1 lives, 2 new, 3 gone), 1 ground block, 2 age,
                                               // 4 store, sea, body, shell, 8 energy at hand, 9 mix x 4, 13 adult (units), 14 slender, 15 roots (m), 16 seed (units), 17 kin colour, 18 phosphate, 19 fixes nitrogen?
 const int G = 14, NB = 12, NS = 24;             // numbers per column, slots of blocks, all slots (12-19 gases, 20-23 dissolved)
-const int NR = 17;                            // reactions. Then in the book: their energies, 4 hardnesses, SAYS (shells?, what they are made from, light's gas, phosphate's slot, ten cycles?, obsidian?, one rock?)...
+const int NR = 19;                            // reactions. Then in the book: their energies, 4 hardnesses, SAYS (shells?, what they are made from, light's gas, phosphate's slot, ten cycles?, obsidian?, one rock?)...
 const int ENERGY = NR * NS, HARD = ENERGY + NR, SAYS = HARD + 4, KINDS_ = SAYS + 8, LOOKS = KINDS_ + 72, WEARS = LOOKS + 6;
 const int COUNT = 100, RAIN = 32, ROOTS = 33, DEATH = 34, WASH = 35, RISE = 36, SOAK = 37, FIZZ = 38, SAND = 39, LEACH = 40;      // in air: how often each reaction, and these moves
-const int LIGHT = 0, USE = 1, BUILD = 2, ROT = 3, HARDEN = 4, CRUMBLE = 5, WEATHER = 6, MELT = 7, FUME = 8, SMOKE = 9, SINK = 10, RUST = 11, FEED = 12, FREE = 13, FLASH = 14, DISSOLVE = 15, CRUST = 16;
-const int ACID = 9, H2S = 15, NITRATE = 22;
-const float FIXING = 1.5;                     // store used up per living matter made from the air's nitrogen
+const int LIGHT = 0, USE = 1, BUILD = 2, ROT = 3, HARDEN = 4, CRUMBLE = 5, WEATHER = 6, MELT = 7, FUME = 8, SMOKE = 9, SINK = 10, RUST = 11, FEED = 12, FREE = 13, FLASH = 14, DISSOLVE = 15, CRUST = 16, NITRIFY = 17, EAT = 18;
+const int ACID = 9, AMMONIA = 10, H2S = 15, NITRATE = 22;
+const float FIXING = 0.85;                    // store used up per ammonia made from the air's nitrogen, besides what it is made with
 const float KEEPING = 0.001;
 const int PER = 6;                            // living matter per phosphate in a plant
 const ivec3 AROUND[6] = ivec3[](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
@@ -664,6 +665,7 @@ void columns() {
 		if (rnd() < (solid(T) ? 0.0004 : 0.005) * float(T.a.z) * wet && full + grows(ROT) <= FULL) full += grows(ROT) * react(ROT, 1, V, WT);
 		if (rnd() < 0.0003 * float(T.a.w) && full + grows(CRUMBLE) <= FULL) react(CRUMBLE, 1, V);
 		if (ten) {
+			if (!solid(T) && V[AMMONIA] > 0) react(NITRIFY, some(float(V[AMMONIA]) * 0.02), V, WT);     // (in open water; in the ground: below)
 			if (rnd() < 0.0001 * float(V[6]) * wet) {              // (dark rock, sulfide: EvoStuff's slots)
 				react(WEATHER, 1, V, WT);                  // (with the carbon gas in the water; what it makes is dissolved)
 			}
@@ -704,6 +706,23 @@ void columns() {
 		M = close_(V);
 		if (!same(M, M0)) put(mc, im, M0, M);
 		salt[im] = pk(WM);
+	}
+	// Where air gets in, ammonia becomes nitrate, faster when moist: the upper 8 blocks. The top of the mud under water
+	// gets a little of it too
+	if (ten && rnd() < 0.1) for (int d = 0; d < 8 && g - d > 0; d++) {
+		ivec3 nc = ivec3(c.x, g - d, c.y);
+		int in_ = at(nc);
+		U N = get(in_), N0 = N;
+		if (N.c.z == 0) continue;
+		float full = float(N.a.y) / float(max(cap(N), 10));
+		float airy = y > g ? (d == 0 ? 0.2 : 0.0) : clamp(1.5 - full * 2.5, 0.0, 1.0) * (0.15 + 0.85 * min(full * 4.0, 1.0));
+		int V[12];
+		open_(N, V);
+		ivec4 WN = un(salt[in_]);
+		if (react(NITRIFY, some(float(V[AMMONIA]) * 0.2 * airy), V, WN) == 0) continue;
+		salt[in_] = pk(WN);
+		N = close_(V);
+		put(nc, in_, N0, N);
 	}
 	// Soaked ground, and the mud under water: no air gets in. What lives there takes the oxygen of nitrate instead, from
 	// the upper 8 blocks, and nitrogen goes back to the air
@@ -776,7 +795,7 @@ void columns() {
 	ivec3 gc = ivec3(c.x, g, c.y);
 	int ig = at(gc);
 	U D = get(ig), D0 = D;
-	ivec4 WD = un(salt[ig]);                               // (rot makes nitrate: it goes into the ground)
+	ivec4 WD = un(salt[ig]);                               // (what is dissolved goes into the ground)
 	int V[12];
 	open_(D, V);
 	float wet = clamp(float(D.a.y) / float(max(cap(D), 10)), 0.0, 1.0);
@@ -927,7 +946,7 @@ void life() {
 		int ore = book[SAYS + 1], ores = want.w > 0 ? -book[HARDEN * NS + ore] : 0;
 		float work = 0.0;
 		float purse = float(V[0]) - m.x * B + charge - 0.1 * B - 0.5;     // (never spends what keeps it alive)
-		bool nitrates = energy(FEED) != 0.0;                       // (living matter from nitrate: sugar goes into it)
+		bool nitrates = energy(FEED) != 0.0;                       // (living matter from ammonia or nitrate: sugar goes into it)
 		float feed = float(-book[FEED * NS]) - energy(FEED);
 		for (int k = 0; k < 6; k++) {
 			ivec3 q = ivec3((c.x + int(floor((rnd() * 2.0 - 1.0) * float(far) + 0.5))) & (p.n - 1), max(g - int(rnd() * float(deep)), 1),
@@ -939,6 +958,12 @@ void life() {
 			for (int e = 2; e < 4; e++) if (want[e] > 0 && purse - work > 3.0 * each) {
 				int t = from_ground(i, e, min(want[e], 3));
 				V[e] += t; want[e] -= t; work += float(t) * each;
+			}
+			if (nitrates && want.z - V[AMMONIA] > 0 && V[0] >= -book[EAT * NS] && purse - work > float(-book[EAT * NS]) + each) {     // (ammonia first: it is cheaper)
+				int t = from_ground(i, AMMONIA, min(want.z - V[AMMONIA], 4));
+				V[AMMONIA] += t; work += float(t) * 0.5 * each;
+				int n = react(EAT, min(V[AMMONIA] / 2, int((purse - work) / float(-book[EAT * NS]))), V);
+				want.z -= 2 * n; purse += float(book[EAT * NS] * n);
 			}
 			for (int e = 0; e < 3 && nitrates && want.z > 1 && purse - work > feed + each && V[0] >= -book[FEED * NS]; e++) {
 				if (!nitrate(q)) break;
@@ -960,9 +985,11 @@ void life() {
 		float fed = thirst == 0 ? 1.0 : float(drunk) / float(thirst);
 		// What isn't there ready is made, and paid with the store
 		if (want.z > 0 && energy(BUILD) != 0.0 && (!nitrates || pl[o + 19] == 1)) {      // (on an Earth only some can, and it is dear)
-			int per = book[BUILD * NS + 2];
-			float dear = max(-energy(BUILD), 0.01) + (nitrates ? FIXING * float(per) : 0.0), goes = float(max(-book[BUILD * NS], 0));
+			int per = book[BUILD * NS + (nitrates ? AMMONIA : 2)];      // (an Earth: ammonia, then living matter from it)
+			float dear = max(-energy(BUILD), 0.01) + (nitrates ? FIXING * float(per) : 0.0);
+			float goes = float(max(-book[BUILD * NS], 0) + (nitrates ? per / 2 * -book[EAT * NS] : 0));
 			int n = react(BUILD, min((want.z + per - 1) / per, int((purse - work) / (dear + goes))), V);
+			if (nitrates && n > 0) react(EAT, V[AMMONIA] / 2, V);
 			work += float(n) * dear; purse -= float(n) * goes;
 		}
 		if (want.w > 0 && purse - work > -energy(HARDEN)) work -= float(react(HARDEN, 1, V)) * min(energy(HARDEN), 0.0);
@@ -1100,10 +1127,13 @@ void sow() {
 	m /= m.x + m.y + m.z + m.w;
 	ivec4 E = ivec4(ceil(m * 14.0));
 	int V[12] = int[12](0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-	int n2 = (E.z - 1) / max(book[BUILD * NS + 2], 1) + 1, n0 = (E.x + 10 + max(-book[BUILD * NS], 0) * n2) / max(book[LIGHT * NS], 1) + 1, n3 = shells() ? E.w : 0;
+	bool eats = energy(EAT) != 0.0;                                // (an Earth: ammonia, then living matter from it)
+	int makes = max(book[BUILD * NS + (eats ? AMMONIA : 2)], 1), n2 = (E.z - 1) / makes + 1;
+	int n0 = (E.x + 10 + (max(-book[BUILD * NS], 0) + (eats ? makes / 2 * -book[EAT * NS] : 0)) * n2) / max(book[LIGHT * NS], 1) + 1, n3 = shells() ? E.w : 0;
 	V[1] = from_air(1, E.y + max(-book[LIGHT * NS + 1], 0) * n0 + max(-book[BUILD * NS + 1], 0) * n2 + max(-book[HARDEN * NS + 1], 0) * n3);
 	react(LIGHT, n0, V);
 	react(BUILD, n2, V);
+	if (eats) react(EAT, V[AMMONIA] / 2, V);
 	if (n3 > 0) { V[book[SAYS + 1]] += from_ground(i, book[SAYS + 1], -book[HARDEN * NS + book[SAYS + 1]] * n3); react(HARDEN, n3, V); }
 	for (int k = 4; k < NB; k++) to_dead(s, k, V[k]);
 	pl[o + 18] = book[SAYS + 3] > 0 ? from_ground(i, book[SAYS + 3], (E.z + PER - 1) / PER) : 0;

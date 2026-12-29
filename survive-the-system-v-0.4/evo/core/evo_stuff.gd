@@ -22,11 +22,12 @@ const Mat := preload("res://evo/core/evo_material.gd")
 const Chem := preload("res://evo/core/evo_chemistry.gd")
 enum { STORE, SEA, BODY, SHELL, ROCK, ORE }
 enum { LIGHT, USE, BUILD, ROT, HARDEN, CRUMBLE, WEATHER, MELT, FUME, SMOKE, SINK, RUST,
-		FEED, FREE, FLASH, DISSOLVE, CRUST }     # the reactions of the planet (from FEED on: an Earth's only)
+		FEED, FREE, FLASH, DISSOLVE, CRUST, NITRIFY, EAT }     # the reactions of the planet (from FEED on: an Earth's only)
 const DARK := 6                                # more slots, on an Earth: dark rock, sulfide, phosphate, acid
 const SULFIDE := 7
 const PHOSPHATE := 8
 const ACID := 9
+const AMMONIA := 10                            # it clings to the ground: water doesn't carry it, as it does nitrate
 const GLASS := 11                              # obsidian: the planet's floor. No element is in it, nothing happens to it
 const BLACK := 255 << 24                       # how a block of it looks (EvoBlocks)
 const AIRY := 12                               # the first gas
@@ -34,9 +35,10 @@ const SLOTS := 20
 const LOST := 20                               # the first of what is dissolved in water: carbon gas, calcium (with carbon), nitrate, silica.
 const ALL := 24                                # It takes no room in a block, and moves with its water
 const NITRATE := 22
-const DOES := ["Catch light", "Use the store", "Fix nitrogen", "Rot makes nitrate", "Make shells", "Shells crumble",
+const DOES := ["Catch light", "Use the store", "Fix nitrogen", "Rot makes ammonia", "Make shells", "Shells crumble",
 		"Water wears dark rock", "Volcano: limestone melts", "Volcano: sulfide melts", "Volcano gas burns", "Mud buries sulfur", "Sulfide rusts",
-		"Roots take nitrate", "Wet mud frees nitrogen", "Lightning", "Water takes limestone", "Limestone settles"]
+		"Roots take nitrate", "Wet mud frees nitrogen", "Lightning", "Water takes limestone", "Limestone settles",
+		"Ammonia becomes nitrate", "Plants use ammonia"]
 const JOBS := ["store", "sea", "living matter", "shell", "rock", "ore"]
 ## Hydrogen, carbon, nitrogen, oxygen, silicon, iron, calcium, sulfur, phosphorus: as EvoElements.REAL;
 ## calcium and sulfur's strengths as measured, phosphorus's too
@@ -45,30 +47,32 @@ const EARTH := [["H", 1.0, 1, 2.2, 436.0], ["C", 12.0, 4, 2.55, 346.0], ["N", 14
 		["Ca", 40.1, 2, 1.0, 105.0], ["S", 32.1, 2, 2.58, 265.0], ["P", 31.0, 3, 2.19, 201.0]]
 ## Per slot: its atoms (as in EARTH)
 const EARTH_HAS := [[2, 1, 0, 1], [2, 0, 0, 1], [5, 2, 1, 2], [0, 1, 0, 3, 0, 0, 1], [0, 0, 0, 2, 1], [0, 0, 0, 3, 0, 2],
-		[0, 0, 0, 3, 1, 0, 1], [0, 0, 0, 0, 0, 2, 0, 3], [0, 0, 0, 4, 0, 1, 0, 0, 1], [0, 0, 0, 2, 0, 0, 0, 1], [], [],
+		[0, 0, 0, 3, 1, 0, 1], [0, 0, 0, 0, 0, 2, 0, 3], [0, 0, 0, 4, 0, 1, 0, 0, 1], [0, 0, 0, 2, 0, 0, 0, 1], [3, 0, 1], [],
 		[0, 0, 0, 2], [0, 1, 0, 2], [0, 0, 2], [2, 0, 0, 0, 0, 0, 0, 1], [], [], [], [],
 		[0, 1, 0, 2], [2, 2, 0, 6, 0, 0, 1], [1, 0, 1, 3], [0, 0, 0, 2, 1]]
 ## Per slot, as measured on Earth: melts (K), boils or falls apart (K), heat of making it from its elements
 ## (kJ/mol). EvoChemistry's own numbers are near, not equal (its water boils at 281 K): they only say how much a
-## changed element changes these. Sugar is counted per carbon; living matter is an amino acid (glycine)
+## changed element changes these. Sugar is counted per carbon; living matter is an amino acid (glycine),
+## and ammonia is in water, as the ground holds it
 const EARTH_IS := {0: [419.0, 520.0, -212.0], 1: [273.15, 373.15, -285.8], 2: [506.0, 560.0, -528.0], 3: [1612.0, 1900.0, -1207.0],
 		4: [1986.0, 3223.0, -911.0], 5: [1838.0, 3300.0, -824.0], 6: [1813.0, 3200.0, -1634.0], 7: [1450.0, 2100.0, -280.0],
-		8: [1520.0, 2300.0, -1297.0], 9: [200.8, 263.1, -296.8], 12: [54.4, 90.2, 0.0], 13: [194.6, 194.7, -393.5],
+		8: [1520.0, 2300.0, -1297.0], 9: [200.8, 263.1, -296.8], 10: [195.4, 239.8, -80.3], 12: [54.4, 90.2, 0.0], 13: [194.6, 194.7, -393.5],
 		14: [63.2, 77.4, 0.0], 15: [187.7, 212.9, -20.6], 21: [373.0, 1100.0, -1926.8], 22: [231.6, 356.0, -207.4]}
 const ASLEEP: PackedInt32Array = [5, 6, 7, 8]      # iron, calcium, sulfur, phosphorus (as in EARTH)
 const LATER := "Not used for now: it comes back later"
 const SAME := {20: 13, 23: 4}                  # dissolved, they are still the compound of this slot
 ## Names, and the bonds of those EvoChemistry can't find by itself: atoms in the order of EARTH, [atom, atom, order]
-const EARTH_NAMES := {0: "CH₂O", 2: "C₂H₅NO₂", 21: "Ca(HCO₃)₂", 22: "HNO₃"}
+const EARTH_NAMES := {0: "CH₂O", 2: "C₂H₅NO₂", 10: "NH₃", 21: "Ca(HCO₃)₂", 22: "HNO₃"}
 const LINKS := {2: [[0, 7, 1], [1, 7, 1], [5, 7, 1], [2, 5, 1], [3, 5, 1], [5, 6, 1], [6, 8, 2], [6, 9, 1], [4, 9, 1]],
 		21: [[2, 4, 2], [2, 5, 1], [2, 6, 1], [0, 5, 1], [6, 10, 1], [3, 7, 2], [3, 8, 1], [3, 9, 1], [1, 8, 1], [9, 10, 1]],
 		22: [[0, 2, 1], [1, 2, 1], [1, 3, 2], [1, 4, 1]]}
 ## Per reaction: slot -> units made (< 0: used)
-const EARTH_DOES := [{13: -1, 1: -1, 0: 1, 12: 1}, {0: -1, 12: -1, 13: 1, 1: 1}, {14: -2, 0: -8, 1: -2, 2: 4, 12: 1}, {2: -2, 12: -7, 22: 2, 13: 4, 1: 4},
+const EARTH_DOES := [{13: -1, 1: -1, 0: 1, 12: 1}, {0: -1, 12: -1, 13: 1, 1: 1}, {14: -2, 0: -3, 1: -3, 10: 4, 13: 3}, {2: -2, 12: -3, 10: 2, 13: 4, 1: 2},
 		{6: -1, 13: -1, 3: 1, 4: 1}, {}, {6: -1, 20: -2, 1: -1, 21: 1, 23: 1}, {3: -1, 4: -1, 6: 1, 13: 1},
 		{7: -1, 1: -3, 5: 1, 15: 3}, {15: -2, 12: -3, 9: 2, 1: 2}, {5: -2, 9: -6, 0: -9, 7: 2, 13: 9, 1: 9}, {7: -2, 12: -9, 5: 2, 9: 6},
 		{22: -2, 0: -4, 2: 2, 12: 3}, {22: -4, 0: -5, 14: 2, 13: 5, 1: 7}, {14: -2, 12: -5, 1: -2, 22: 4},
-		{3: -1, 20: -1, 1: -1, 21: 1}, {21: -1, 3: 1, 20: 1, 1: 1}]
+		{3: -1, 20: -1, 1: -1, 21: 1}, {21: -1, 3: 1, 20: 1, 1: 1},
+		{10: -1, 12: -2, 22: 1, 1: 1}, {10: -2, 0: -4, 12: -1, 2: 2, 1: 2}]
 ## Units per block at the start (slots 0-8: store, sea, living matter, shell, rock, ore, dark rock,
 ## sulfide, phosphate): soil, rich soil, sand, rock, ore; then the sea
 const EARTH_GROUND := [[0, 25, 0, 0, 90, 20, 44, 0, 1], [0, 35, 0, 0, 80, 20, 43, 0, 2], [0, 8, 0, 6, 126, 6, 10, 5, 0],
