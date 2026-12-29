@@ -342,6 +342,7 @@ const int LIGHT = 0, USE = 1, BUILD = 2, ROT = 3, HARDEN = 4, CRUMBLE = 5, WEATH
 const int ACID = 9, AMMONIA = 10, H2S = 15, NITRATE = 22;
 const float FIXING = 0.85;                    // store used up per ammonia made from the air's nitrogen, besides what it is made with
 const float KEEPING = 0.001;
+const float SOIL_ROTS = 10.0;                  // how much faster things rot in the top block of the ground on an Earth (1: as in other worlds)
 const int PER = 6;                            // living matter per phosphate in a plant
 const ivec3 AROUND[6] = ivec3[](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
 
@@ -661,8 +662,11 @@ void columns() {
 		open_(T, V);
 		float wet = clamp(float(T.a.y) / 40.0, 0.0, 1.0);
 		int full = all(T);
-		if (rnd() < 0.0006 * float(T.a.x - 4) * wet && full + grows(USE) <= FULL) full += grows(USE) * react(USE, 1, V);
-		if (rnd() < (solid(T) ? 0.0004 : 0.005) * float(T.a.z) * wet && full + grows(ROT) <= FULL) full += grows(ROT) * react(ROT, 1, V, WT);
+		// In the ground of an Earth all of it rots, slowly where it is dry: else it piles up there and the air runs out of carbon
+		bool soil = ten && solid(T);
+		float rots = soil ? SOIL_ROTS * (0.15 + 0.85 * clamp(float(T.a.y) / float(max(cap(T), 10)), 0.0, 1.0)) : wet;
+		if (rnd() < 0.0006 * float(soil ? T.a.x : T.a.x - 4) * rots && full + grows(USE) <= FULL) full += grows(USE) * react(USE, 1, V);
+		if (rnd() < (solid(T) ? 0.0004 : 0.005) * float(T.a.z) * rots && full + grows(ROT) <= FULL) full += grows(ROT) * react(ROT, 1, V, WT);
 		if (rnd() < 0.0003 * float(T.a.w) && full + grows(CRUMBLE) <= FULL) react(CRUMBLE, 1, V);
 		if (ten) {
 			if (!solid(T) && V[AMMONIA] > 0) react(NITRIFY, some(float(V[AMMONIA]) * 0.02), V, WT);     // (in open water; in the ground: below)

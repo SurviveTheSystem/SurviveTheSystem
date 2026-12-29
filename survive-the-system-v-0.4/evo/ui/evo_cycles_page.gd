@@ -311,7 +311,7 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"No carbon gas, no water, the plant is under water, or its store is full. " + ice_too)
 		Stuff.USE:
 			return _why(LIFE, "A living plant needs energy, all the time. Dead plants rot this way too.",
-					"Bigger and more active plants. Dead plants: about 8 × faster on wet ground than on dry.",
+					"Bigger and more active plants. Dead plants: about 7 × faster on wet ground than on dry.",
 					"No oxygen: then plants die, and the dead no longer rot. " + ice_too)
 		Stuff.BUILD:
 			return _why(LIFE, "A plant that can fix nitrogen grows, and finds too little ammonia, nitrate or living matter in the ground. Only some kinds can: it passes to their seeds. It uses the ammonia at once.",
@@ -319,7 +319,7 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"The plant has too little sugar%s, or the air has no nitrogen. " % (" or water" if few else ", water or phosphate") + ice_too)
 		Stuff.ROT:
 			return _why(DECAY, "A plant died or lost a part. It rots where it lies, or in the top block of the ground, and its nitrogen becomes ammonia, which the ground holds.",
-					"Wet: about 8 × faster than dry. In the ground it is slow, and needs water.",
+					"Wet: about 7 × faster than dry, on the ground and in its top block. Deeper it doesn't rot.",
 					"No oxygen. " + ice_too)
 		Stuff.HARDEN:
 			return _why(LIFE, "A plant that grows a shell reaches dark rock with its roots.",
