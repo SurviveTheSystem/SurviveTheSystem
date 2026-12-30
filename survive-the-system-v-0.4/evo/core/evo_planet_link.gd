@@ -9,6 +9,9 @@ extends RefCounted
 ## And the reactions of the living (EvoBody), per patch: what all living there hold as energy is sugar. More of it than at
 ## the last trade: leaves made it, of the air's carbon gas and the ground's water. Less: it was burnt, with the air's oxygen.
 ## (What came out of food or went into bodies isn't counted: EvoSoil.moved.) Leaves also let water into the air.
+## Nitrogen that what lives on the roots took from the air (only where leaves work) isn't free: who takes it out of its
+## patch's store burns rule fixing_cost of its own sugar per unit. (What the reaction itself takes, FIXED_OF of it, the
+## planet has put forward: LIGHT there and burning here cancel out.)
 ## Main thread only (the planet is on the card that draws).
 
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
@@ -16,6 +19,7 @@ const EVERY := 4                               # planet's steps between two trad
 const UNIT := 1.0                              # planet's units per unit of an agent's mass
 const LEAST := [0.0, 8.0, 4.0, 0.0]            # what a patch always tries to have ready, per element (units)
 const MOST := 400.0
+const FIXED_OF := 0.75                         # sugar in 2 N2 + 3 CH2O + 3 H2O -> 4 NH3 + 3 CO2, per NH3: the least it can cost
 const Body := preload("res://evo/core/evo_body.gd")
 const R := 12                                  # numbers per patch, both ways
 
@@ -32,7 +36,10 @@ var made_now := 0.0                            # ...per second of the world, at 
 var burnt_now := 0.0
 var held := PackedFloat32Array()               # sugar all living held at the last trade, per patch
 var due := PackedFloat32Array()                # ...what the planet still has to give (> 0) or take, per patch
-var kept := {}                                 # a saved world's: {held, due}, taken up at its first trade
+var fixed := PackedFloat32Array()              # nitrogen from the air in the roots' store, not paid yet, per patch
+var fixed_all := 0.0                           # ...taken from the air since the start (units)
+var fixed_now := 0.0                           # ...per second of the world
+var kept := {}                                 # a saved world's: {held, due, fixed}, taken up at its first trade
 var _damp := PackedFloat32Array()              # per patch: how much of the water its leaves need is there, 0..1
 var _since := EVERY                            # (the first time at once: the roots' stores are empty)
 var _aim := PackedFloat32Array()               # per patch and element: what its store should hold
@@ -62,6 +69,7 @@ func tend(w: EvoWorld, most := 1000) -> void:
 		_left = PackedFloat32Array()
 		held = kept.get("held", PackedFloat32Array())
 		due = kept.get("due", PackedFloat32Array())
+		fixed = kept.get("fixed", PackedFloat32Array())
 		kept = {}
 	if _since >= EVERY and _left.is_empty():
 		_trade(w, 0.0)
@@ -96,6 +104,9 @@ func _trade(w: EvoWorld, secs: float) -> void:
 	var ice: bool = _gpu.ice or _gpu.boils
 	var patches := n / 4
 	var sugar := _sugar(w)
+	if fixed.size() != patches:
+		fixed.resize(patches)
+		fixed.fill(0.0)
 	var wanted := [0, 0, 0, 0]
 	for i in n:
 		var have := a[i] * UNIT
@@ -104,6 +115,10 @@ func _trade(w: EvoWorld, secs: float) -> void:
 			var used := _left[i] - have
 			var aim := _aim[i]
 			_aim[i] = clampf(aim * 2.0 if have < 0.1 * aim and used > 0.0 else maxf(used * 2.0, aim * 0.9), LEAST[e], MOST)
+		if e == 2:                                # (roots took of both kinds alike)
+			var f := fixed[i >> 2]
+			if f > 0.0:
+				fixed[i >> 2] = minf(f * clampf(have / _left[i], 0.0, 1.0) if not first and _left[i] > 0.0 else f, have)
 		var o := (i >> 2) * R
 		var want := 0 if ice else maxi(int(_aim[i] - have), 0)
 		if e == 0 or e == 3:                      # (they make their own sugar, and hold no rock for now)
@@ -128,18 +143,25 @@ func _trade(w: EvoWorld, secs: float) -> void:
 		ask[o + 8] = 0 if ice and due[c] > 0.0 else int(due[c])
 		ask[o + 9] = 0 if ice else int(s.made[c] * dry + randf())
 		ask[o + 10] = maxi(int(s.made[c]), 0)
+		ask[o + 11] = int(s.made[c] > 0.0)        # (leaves work here: they feed what fixes nitrogen)
 	var r: PackedInt32Array = _gpu.trade_roots(ask, secs * float(w.rules.get("nitrogen_fixing", 0.0)) * UNIT, secs * float(w.rules.get("root_weathering", 0.0)) * UNIT)
 	view.air_at = _gpu.steps
 	var wet := s.wet
 	var power := s.power
 	var gives := Body.air_gives(_gpu.air[13])
 	var sum := [0, 0, 0, 0]
+	var price := s.price
+	var cost := maxf(float(w.rules.get("fixing_cost", 1.6)), FIXED_OF)
+	var from_air := 0
 	for c in n / 4:
 		for e in 4:
 			var v := r[c * R + e]
 			sum[e] += v
 			a[c * 4 + e] += v / UNIT
 		wet[c] = r[c * R + 8]
+		from_air += r[c * R + 11]
+		fixed[c] = minf(fixed[c] + r[c * R + 11], a[c * 4 + 2] * UNIT)
+		price[c] = cost * fixed[c] / (a[c * 4 + 2] * UNIT) if fixed[c] > 0.0 else 0.0
 		var did := r[c * R + 9]
 		var asked := ask[c * R + 8]
 		due[c] -= did
@@ -154,6 +176,8 @@ func _trade(w: EvoWorld, secs: float) -> void:
 	s.litter = l
 	s.wet = wet
 	s.power = power
+	s.price = price
+	fixed_all += from_air
 	s.breath = Body.breath(_gpu.air[12])
 	s.made.fill(0.0)
 	s.moved.fill(0.0)
@@ -162,6 +186,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 	if secs > 0.0:
 		made_now = lerpf(made_now, sugar.x / secs, 0.3)
 		burnt_now = lerpf(burnt_now, sugar.y / secs, 0.3)
+		fixed_now = lerpf(fixed_now, from_air / secs, 0.3)
 	if w.engine != null:
 		w.engine.push_soil(w)
 	trade_ms = lerpf(trade_ms, (Time.get_ticks_usec() - t0) / 1000.0, 0.1)

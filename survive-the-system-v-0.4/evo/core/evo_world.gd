@@ -299,7 +299,8 @@ var rules := {
 	"max_speed": 8.0,
 	"fly_height": 12.0,
 	"planet_rate": 2.0,       # steps of the planet (rain, rot, rivers...) per second of the world
-	"nitrogen_fixing": 0.02,  # what lives on the roots takes up to this much nitrogen from the air per m² per second, when the ground has too little for the plants; it costs them sugar (0: off)
+	"nitrogen_fixing": 0.02,  # what lives on the roots takes up to this much nitrogen from the air per m² per second, where leaves work and the ground has too little (0: off)
+	"fixing_cost": 1.6,       # sugar a plant burns per unit of nitrogen fixed from the air (at least 0.75: the reaction itself)
 	"root_weathering": 0.02,  # roots dissolve up to this much rock per m² per second, when the water holds too little of it (0: off)
 	"energy_cap": 10.0,       # energy a body can hold, per unit of mass
 	"element_cap": 5.0,       # elements a body can hold beyond its own (its stock), per unit of mass: for its next stage's body and its seeds

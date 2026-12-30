@@ -60,7 +60,7 @@ static func save(w: EvoWorld, save_name: String) -> String:
 		d["planet"] = EvoMoment.pack(w.link.view.moment())
 		d["behind"] = w.link.behind
 		d["given"] = [w.link.got, w.link.back]
-		d["sugar"] = {"held": w.link.held, "due": w.link.due, "made": w.soil.made, "moved": w.soil.moved}
+		d["sugar"] = {"held": w.link.held, "due": w.link.due, "fixed": w.link.fixed, "made": w.soil.made, "moved": w.soil.moved}
 	DirAccess.make_dir_recursive_absolute(DIR)
 	var f := FileAccess.open(path_of(save_name), FileAccess.WRITE)
 	if f == null:

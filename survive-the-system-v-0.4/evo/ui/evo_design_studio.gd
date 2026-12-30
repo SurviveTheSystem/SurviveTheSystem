@@ -708,6 +708,8 @@ func _update_makeup(d: Dictionary) -> void:
 	if makes > 1e-4:
 		_makeup_box.add_child(_text("Water its leaves let out: up to %.2f units per second (dry air)." % (makes * float(rules.get("transpiration", 4.0))), EvoTheme.DIM, 13, true))
 	_makeup_box.add_child(_text("To build 1 kg of itself: %.2f sugar, %.2f water, %.3f nitrogen." % [comp[0], comp[1], comp[2]], EvoTheme.DIM, 13, true))
+	if comp[0] > 0.0:
+		_makeup_box.add_child(_text("Nitrogen from the air costs it more sugar: %+d %% if all of it comes from there. From the ground it is free." % roundi(100.0 * comp[2] * maxf(float(rules.get("fixing_cost", 1.6)), 0.75) / comp[0]), EvoTheme.DIM, 13, true))
 	_makeup_box.add_child(_text("With little carbon gas its leaves make less; with little oxygen, living costs more.", EvoTheme.DIM, 13, true))
 
 

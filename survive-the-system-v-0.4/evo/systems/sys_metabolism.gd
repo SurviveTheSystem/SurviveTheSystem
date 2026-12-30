@@ -277,7 +277,7 @@ func _mover(i: int, o: int, step: float) -> void:
 func _fill_stock(i: int, o: int, mass: float, adult: float, leaf: float, step: float, e: float, over: float) -> float:
 	if mass < adult * 0.999:
 		return e
-	var sugar := maxf(_mix[i * EvoRegistry.ELEMENTS] * _se, 1e-6)
+	var sugar := maxf(_mix[i * EvoRegistry.ELEMENTS] * _se + _fixing(i), 1e-6)
 	var want := minf(minf(_gen[o + _growth] * _grow_rate * mass * step, _ecap * mass - _stock[i]),
 			_gen[o + _uptake] * _uptake_rate * leaf * step)
 	want = minf(want, minf(0.5 * maxf(over, 0.0) + maxf(e - 0.9 * _cap * mass, 0.0), e) / sugar)
@@ -286,6 +286,11 @@ func _fill_stock(i: int, o: int, mass: float, adult: float, leaf: float, step: f
 	var got := _take(i, want)
 	_stock[i] += got
 	return e - got * sugar
+
+
+## Energy it burns per unit of body for the nitrogen fixed from the air (EvoPlanetLink), where it stands.
+func _fixing(i: int) -> float:
+	return _mix[i * EvoRegistry.ELEMENTS + 2] * _soil.price[_soil.cell_at(_pos[i])] * _se
 
 
 ## Matter for a body or its stock: sugar of its own (the caller takes its energy), the rest from the ground.
@@ -309,7 +314,7 @@ func _grow(i: int, o: int, mass: float, leaf: float, e: float, step: float, adul
 		return e                                  # grown for this stage: nothing to do
 	var g := minf(_gen[o + _growth] * _grow_rate * mass * step, target - mass)
 	g = minf(g, _gen[o + _uptake] * _uptake_rate * leaf * step)   # roots limit it
-	var sugar := _mix[i * EvoRegistry.ELEMENTS] * _se          # (energy: the sugar that becomes body)
+	var sugar := _mix[i * EvoRegistry.ELEMENTS] * _se + _fixing(i)          # (energy: the sugar that becomes body)
 	g = minf(g, maxf(e - keep, 0.0) / (_grow_cost + sugar))                 # energy limits it (above its reserve, if mature)
 	if g <= 1e-6:
 		return e

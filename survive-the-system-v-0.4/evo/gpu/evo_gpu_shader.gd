@@ -340,9 +340,11 @@ bool under_water(vec3 p) {
 	return ((SOIL[2 * W * H * NE + (x >> 2) + W * (z >> 2)] >> ((x & 3) + 4 * (z & 3))) & 1) == 1;
 }
 // The sugar of the living, per patch, after `wet` (EvoSoil): made by leaves, moved from food less into bodies (SF per
-// unit), what leaves make here (x 1000), what all living there hold (energy x SE: K_SUGAR)
+// unit), what leaves make here (x 1000), what all living there hold (energy x SE: K_SUGAR),
+// sugar a unit of the nitrogen there costs (x 1000)
 const float SF = 4096.0, SE = 256.0;
 int sugar_at(int c, int what) { int n = PI[PI_SOIL_W] * PI[PI_SOIL_H]; return n * (2 * NE + 1 + what) + c; }
+float fixing(int c, float nitrogen) { return nitrogen * float(SOIL[sugar_at(c, 4)]) * 0.001 * P[P_SUGAR]; }   // energy (sys_metabolism._fixing)
 int soil_cell(vec3 p) { return cell_in(p, P[P_SOIL_CELL], PI[PI_SOIL_W], PI[PI_SOIL_H]); }
 
 // pcg hash random: deterministic per (agent, tick, salt), not between runs of the same world
@@ -1359,7 +1361,7 @@ void k_metab_request(int i) {
 	rng_seed(i, 78);
 	sugar(here, 0, gain / P[P_SUGAR]);
 	vec4 comp = comp_of(o);
-	float dear = max(comp.x * P[P_SUGAR], 1e-6);   // (energy: the sugar that becomes body)
+	float dear = max(comp.x * P[P_SUGAR] + fixing(here, comp.z), 1e-6);   // (energy: the sugar that becomes body)
 	float sreq = 0.0, g = 0.0;
 	// healing wanted (bitten: back to its life stage's body; it takes the soil's answer in
 	// K_METAB_APPLY)
@@ -1434,6 +1436,7 @@ void k_metab_apply(int i) {
 		el.x += v; added += v;
 		e -= v * P[P_SUGAR];
 		sugar(c, 1, -v);
+		e -= min(fixing(c, g * comp.z), max(e, 0.0));   // (burnt)
 	}
 	for (int k = 1; k < NE; k++) {
 		float x = g * comp[k] * P[P_SS];

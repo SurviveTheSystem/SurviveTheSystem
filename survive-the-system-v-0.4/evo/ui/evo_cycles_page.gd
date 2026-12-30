@@ -314,7 +314,7 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"Bigger and more active plants. Dead plants: about 7 × faster on wet ground than on dry.",
 					"No oxygen: living costs up to 4 x more sugar below 0.1 M units, and the dead no longer rot. " + ice_too)
 		Stuff.BUILD:
-			return _why(LIFE, "A plant that can fix nitrogen grows, and finds too little ammonia, nitrate or living matter in the ground. Only some kinds can: it passes to their seeds. It uses the ammonia at once.",
+			return _why(LIFE, "A plant that can fix nitrogen grows, and finds too little ammonia, nitrate or living matter in the ground. Of the planet's own simple plants only some kinds can: it passes to their seeds. The lab's plants all can, and burn sugar for it (rule fixing_cost). It uses the ammonia at once.",
 					"More of these plants. It is dear: much sugar is used up, so where the ground has ammonia or nitrate the others win.",
 					"The plant has too little sugar%s, or the air has no nitrogen. " % (" or water" if few else ", water or phosphate") + ice_too)
 		Stuff.ROT:

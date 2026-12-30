@@ -848,11 +848,12 @@ func _soil_bytes(w: EvoWorld) -> PackedByteArray:
 	out.append_array(s.wet)
 	var c := s.wet.size()
 	var more := PackedInt32Array()
-	more.resize(4 * c)
+	more.resize(5 * c)
 	for k in c:
 		more[k] = roundi(s.made[k] * SF)
 		more[c + k] = roundi(s.moved[k] * SF)
 		more[2 * c + k] = roundi(s.power[k] * 1000.0)
+		more[4 * c + k] = roundi(s.price[k] * 1000.0)
 	out.append_array(more)
 	return out.to_byte_array()
 

@@ -215,8 +215,9 @@ func hand(what: int, at_: Vector3, radius: float, much: float, slot := 0, mask :
 
 
 ## Life that isn't the planet's own (EvoPlanetLink) takes and gives back, per patch of 4 x 4 columns, 12 numbers:
-## asks for carbon, water, nitrogen, rock; gives of the same; then not used. Returns for each what it got, 4 not
-## used, and which columns are under water (bits). fix: units of nitrogen per column that may come from the air,
+## asks for carbon, water, nitrogen, rock; gives of the same; sugar, water let out, sugar made, do leaves work here (0/1:
+## only there nitrogen is fixed). Returns for each what it got, 4 not
+## used, which columns are under water (bits), sugar made, water let out, nitrogen fixed. fix: units of nitrogen per column that may come from the air,
 ## melt: units of rock roots may dissolve themselves.
 ## (Waits for the card. Reads the air too.)
 func trade_roots(ask_: PackedInt32Array, fix: float, melt: float) -> PackedInt32Array:
@@ -1687,7 +1688,7 @@ void trade_roots() {
 			to_dead(col, 4, v - t);
 		}
 	}
-	int fix = some(p.part * float(land) / 4.0);             // (four at a time)
+	int fix = roots_[o + 11] > 0 ? some(p.part * float(land) / 4.0) : 0, fixed_ = 0;   // (four at a time)
 	int melt = some(float(p.a) * 0.001 * float(land));
 	int sugar = roots_[o + 8], damp = roots_[o + 9], gross = roots_[o + 10], made = 0, wetted = 0;
 	if (sugar < 0) {                                         // the living burnt it: CH2O + O2 -> CO2 + H2O, breathed out
@@ -1728,19 +1729,21 @@ void trade_roots() {
 		if (t > 0) { V[1] -= t; atomicAdd(air[1], t); wetted += t; damp -= t; }
 		t = min(min(ask[0], part), V[1] - keep);
 		if (t > 0) { t = react(LIGHT, t, V); V[0] -= t; got[0] += t; ask[0] -= t; }
-		if (ask[2] >= 4 && fix > 0 && V[1] - keep >= 6) {    // what lives on the roots takes it from the air, for sugar
+		if (ask[2] >= 4 && fix > 0 && V[1] - keep >= 6) {    // what lives on the roots takes it from the air, for sugar: the plants
+			// burn as much of theirs when they take it (EvoPlanetLink), so this LIGHT and that burning are none
 			t = min(min(fix, ask[2] / 4), (V[1] - keep) / 6);
 			int s = react(LIGHT, 3 * t, V);
 			int n = react(BUILD, s / 3, V);
 			V[0] -= s - 3 * n; got[0] += s - 3 * n;
-			V[AMMONIA] -= 4 * n; got[2] += 4 * n; ask[2] -= 4 * n; fix -= n;
+			V[AMMONIA] -= 4 * n; got[2] += 4 * n; ask[2] -= 4 * n; fix -= n; fixed_ += 4 * n;
+			atomicAdd(air[COUNT + LIGHT], -3 * n); atomicAdd(air[COUNT + USE], -3 * n);
 		}
 		u = close_(V);
 		if (!same(u, u0)) put(b, i, u0, u);
 		salt[i] = pk(W);
 	}
 	for (int e = 0; e < 4; e++) roots_[o + e] = got[e];
-	roots_[o + 8] = wet; roots_[o + 9] = made; roots_[o + 10] = wetted;
+	roots_[o + 8] = wet; roots_[o + 9] = made; roots_[o + 10] = wetted; roots_[o + 11] = fixed_;
 	gross -= max(made, 0);                                   // (made and burnt again since: both count)
 	if (gross > 0) { atomicAdd(air[COUNT + LIGHT], gross); atomicAdd(air[COUNT + USE], gross); }
 }
