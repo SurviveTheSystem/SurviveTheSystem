@@ -56,7 +56,7 @@ var _gup := 0.3                                   # growth_upkeep
 var _age_save := 0.5                              # aging_max_saving
 var _shh := 0.9                                  # shape_height
 var _shslope := 0.8                              # shape_slope
-var _shk := 1.2                                  # shape_strictness
+var _shk := 0.1                                  # shape_strictness
 var _lme := 0.5                                   # leaf_mass_exp
 var _excl := false                                # plants take room (EvoWorld.solid)
 var _move_c := 0.0
@@ -105,7 +105,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_age_save = clampf(float(r.get("aging_max_saving", 0.5)), 0.0, 1.0)
 	_shh = maxf(float(r.get("shape_height", 0.9)), 1e-3)
 	_shslope = float(r.get("shape_slope", 0.8))
-	_shk = float(r.get("shape_strictness", 1.2))
+	_shk = float(r.get("shape_strictness", 0.1))
 	_move_c = r.move_cost
 	_fly_c = r.flight_cost
 	_def_c = r.defence_cost

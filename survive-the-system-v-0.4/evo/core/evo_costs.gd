@@ -118,7 +118,7 @@ static func shape_cost(bd: Vector4, rules: Dictionary) -> float:
 	var ch := maxf(bd.w - bd.y, 1e-3)
 	var off := log(ch / (maxf(float(rules.get("shape_height", 0.9)), 1e-3) * pow(cw, float(rules.get("shape_slope", 0.8)))))
 	return EvoLight.leaf_areas(bd, float(rules.get("side_light", 1.0))).y \
-			* float(rules.get("shape_strictness", 1.2)) * off * off
+			* float(rules.get("shape_strictness", 0.1)) * off * off
 
 
 ## Energy per second of a body of mass m (energy in, out, by part).

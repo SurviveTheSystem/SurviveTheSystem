@@ -491,7 +491,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[56] = clampf(float(r.get("aging_max_saving", 0.5)), 0.0, 1.0)
 	p[58] = float(r.get("min_age", EvoRegistry.MIN_AGE))
 	p[60] = maxf(float(r.get("shape_height", 0.9)), 1e-3)
-	p[61] = float(r.get("shape_strictness", 1.2))
+	p[61] = float(r.get("shape_strictness", 0.1))
 	p[34] = float(r.get("light_spread", 0.25))
 	p[35] = float(r.get("leaf_cost_exp", 0.5))
 	p[36] = float(r.get("size_step", 0.25))
