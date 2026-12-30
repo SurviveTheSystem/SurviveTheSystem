@@ -137,6 +137,7 @@ static var _dev_error := ""
 
 ## True once the GPU device was lost (the driver reset it): this world's GPU state is gone.
 var lost := false
+var _told := false                             # it has the world's rules and sizes (since push_all)
 
 
 static func _device() -> RenderingDevice:
@@ -450,6 +451,7 @@ func _set_hdr(k: int, v: int) -> void:
 # --- params --------------------------------------------------------------------------------
 
 func _write_params(w: EvoWorld, dt: float) -> void:
+	_told = true
 	var r := w.rules
 	var p := PackedFloat32Array()
 	p.resize(80)
@@ -594,6 +596,7 @@ static func _defines() -> String:
 
 ## The world's state (EvoPopulation, soil, scent) to the GPU. Rebuilds every buffer.
 func push_all(w: EvoWorld) -> void:
+	_told = false
 	var p := w.pop
 	var N := EvoRegistry.ELEMENTS
 	var NI := EvoPopulation.NI
@@ -902,6 +905,8 @@ func held(w: EvoWorld) -> PackedFloat32Array:
 	var none := PackedByteArray()
 	none.resize(c * 4)
 	rd.buffer_update(_buf["soil"], from, c * 4, none)
+	if not _told:                                 # (no step yet: it doesn't know the patches)
+		_write_params(w, 0.0)
 	_run([[K_SUGAR, maxi(count, 1)]])
 	var a := _read("soil", from, c * 4).to_int32_array()
 	for k in a.size():

@@ -39,6 +39,7 @@ var stuff: RefCounted                          # EvoPlanetChemistry
 var volcanoes: Array[Vector2i] = []            # their columns
 var warmth := 0.0                              # K, now
 var boils := false                             # the sea boils: no rain
+var rot := 1.0                                 # how fast dead matter rots on and in the ground, x this (a world of the lab: its rule rot_speed)
 var ice := false                               # the sea is frozen, for now
 var heat := 0.25                               # blocks brought up per step
 
@@ -119,6 +120,11 @@ func _climate() -> void:
 		for k in ceili(world.high / 8.0):
 			_go(cl, FREEZE, k)
 		rd.compute_list_end()
+
+
+## (The columns' step is told how fast things rot.)
+func _go(cl: int, op: int, a := 0, b := 0, part := 0.0) -> void:
+	super(cl, op, a, b, rot if op == COLUMNS else part)
 
 
 func run(count: int, kill := false) -> void:
@@ -726,7 +732,7 @@ void columns() {
 		int full = all(T);
 		// In the ground of an Earth all of it rots, slowly where it is dry: else it piles up there and the air runs out of carbon
 		bool soil = ten && solid(T);
-		float rots = soil ? SOIL_ROTS * (0.15 + 0.85 * clamp(float(T.a.y) / float(max(cap(T), 10)), 0.0, 1.0)) : wet;
+		float rots = soil ? SOIL_ROTS * p.part * (0.15 + 0.85 * clamp(float(T.a.y) / float(max(cap(T), 10)), 0.0, 1.0)) : wet;
 		if (rnd() < 0.0006 * float(soil ? T.a.x : T.a.x - 4) * rots && full + grows(USE) <= FULL) full += grows(USE) * react(USE, 1, V);
 		if (rnd() < (solid(T) ? 0.0004 : 0.005) * float(T.a.z) * rots && full + grows(ROT) <= FULL) full += grows(ROT) * react(ROT, 1, V, WT);
 		if (rnd() < 0.0003 * float(T.a.w) && full + grows(CRUMBLE) <= FULL) react(CRUMBLE, 1, V);
@@ -870,7 +876,7 @@ void columns() {
 	int V[12];
 	open_(D, V);
 	float wet = clamp(float(D.a.y) / float(max(cap(D), 10)), 0.0, 1.0);
-	float rate = 0.025 * (0.15 + wet);
+	float rate = min(0.025 * p.part * (0.15 + wet), 1.0);
 	react(USE, some(float(L[0]) * rate * 0.85 / float(max(-book[USE * NS], 1))), L);
 	react(ROT, some(float(L[2]) * rate * 0.5 / float(max(-book[ROT * NS + 2], 1))), L, WD);
 	if (ten) salt[ig] = pk(WD);

@@ -73,6 +73,7 @@ func tend(w: EvoWorld, most := 1000) -> void:
 		kept = {}
 	if _since >= EVERY and _left.is_empty():
 		_trade(w, 0.0)
+	_gpu.rot = maxf(float(w.rules.get("rot_speed", 3.0)), 0.0)
 	var n := mini(int(behind), most)
 	behind -= n
 	while n > 0:
