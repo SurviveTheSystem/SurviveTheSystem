@@ -497,7 +497,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[36] = float(r.get("size_step", 0.25))
 	p[32] = float(r.get("side_light", 1.0))
 	p[62] = float(r.get("seed_keep", 0.5))
-	p[63] = float(r.get("element_cap", 5.0))
+	p[63] = float(r.get("element_cap", 50.0))
 	p[52] = float(r.get("stage_mutation", 0.02))
 	p[69] = w.soil.breath
 	for k in _pert.size():                        # the perturbation being run (perturb())

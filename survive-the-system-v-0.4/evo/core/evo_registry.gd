@@ -11,7 +11,8 @@ class_name EvoRegistry
 ##   default   value of a new design
 ##   mut       mutation size, as a fraction of (max - min)
 ##   int       true = whole numbers (stages, litter, choices...)
-##   asleep    true = not in use for now: not shown
+##   asleep    true = not in use for now: grey in the designer, and it never mutates (ASLEEP, ASLEEP_GROUPS)
+##   hidden    true = not even shown there
 ##   mutable   false = never mutates (a design choice)
 ##   step      its values go in steps of this (the GPU knows 0.1 only)
 ##   whole     true = one value for the whole plant: the same in every life stage
@@ -37,6 +38,11 @@ const MIN_AGE := 200.0
 const GROUPS := ["body", "metabolism", "senses", "lifecycle", "reproduction",
 		"aging", "behaviour"]
 
+## Not in use for now (plants only): take a gene or a group out of here to wake it. A genome still has them.
+const ASLEEP := ["mobility", "flight", "defence", "bite", "digest", "scavenge"]
+const ASLEEP_GROUPS := ["senses", "behaviour"]
+const LATER := "Not in use for now: it comes back later"
+
 const BASE_GENES := [
 	# BODY
 	# The adult's body (an upright cylinder: an animal's body, a plant's crown), height and
@@ -47,7 +53,7 @@ const BASE_GENES := [
 	{"id": "width", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "steps": true, "label": "Adult width (m)"},
 	{"id": "mobility", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Mobility (speed)"},
 	{"id": "flight", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.03, "label": "Flight"},
-	{"id": "defence", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "mutable": false, "asleep": true, "label": "Defence"},
+	{"id": "defence", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "hidden": true, "label": "Defence"},
 	# METABOLISM
 	{"id": "photo", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.8, "mut": 0.04, "label": "Photosynthesis"},
 	# Its leaves' light curve (EvoLight.response), a Gaussian on the log of light: where it
@@ -121,6 +127,9 @@ static func _build() -> Array[Dictionary]:
 			out.append({"id": pre + "inv", "group": "behaviour", "min": 0, "max": 1,
 					"default": 1 if d[4] else 0, "mut": 0.02, "int": true,
 					"label": lab + "invert", "action": aid})
+	for k in out.size():
+		if out[k]["id"] in ASLEEP or out[k]["group"] in ASLEEP_GROUPS:
+			out[k] = out[k].merged({"asleep": true, "mutable": false}, true)
 	return out
 
 
@@ -138,7 +147,7 @@ static func index_of(id: String) -> int:
 static func genes_in(group: String) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for g in GENES:
-		if g["group"] == group and not g.has("action") and not g.get("asleep", false):
+		if g["group"] == group and not g.has("action") and not g.get("hidden", false):
 			out.append(g)
 	return out
 

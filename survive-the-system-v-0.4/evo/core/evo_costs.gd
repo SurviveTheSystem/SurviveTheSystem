@@ -53,7 +53,7 @@ static func adult_mass(g: PackedFloat32Array, rules := {}) -> float:
 ## What a body of mass m can hold: x = elements beyond its own (its stock: rule element_cap),
 ## y = energy (rule energy_cap).
 static func holds(m: float, rules: Dictionary) -> Vector2:
-	return Vector2(float(rules.get("element_cap", 5.0)), float(rules.energy_cap)) * m
+	return Vector2(float(rules.get("element_cap", 50.0)), float(rules.energy_cap)) * m
 
 
 ## What a body of mass m must have in its stores to become one of mass m2 (its next life

@@ -525,7 +525,7 @@ func set_sow_settings(d: Dictionary) -> void:
 		u[5].visible = not bool(g.random)
 	if d.has("evolve"):
 		for id in _evolve:
-			_evolve[id].button_pressed = id in d.evolve
+			_evolve[id].button_pressed = id in d.evolve and not _evolve[id].disabled
 	_fill_designs(d.get("designs", []))
 	_update_more()
 
@@ -573,6 +573,9 @@ func _more_genes() -> Control:
 				for id in ids:
 					_evolve[id].set_pressed_no_signal(b)
 				_update_more())
+			if group in EvoRegistry.ASLEEP_GROUPS:
+				all_cb.disabled = true
+				all_cb.tooltip_text = EvoRegistry.LATER
 			flow.add_child(all_cb)
 			flow.add_child(hidden)
 			body.add_child(_dim("Behaviour", 11))
@@ -586,6 +589,9 @@ func _more_genes() -> Control:
 			cb.tooltip_text = "%s (%s): evolves" % [gd["label"], gd["id"]]
 			cb.add_theme_font_size_override("font_size", 11)
 			cb.toggled.connect(func(_b): _update_more())
+			if gd.get("asleep", false):
+				cb.disabled = true
+				cb.tooltip_text = EvoRegistry.LATER
 			flow.add_child(cb)
 			_evolve[gd["id"]] = cb
 			any = true

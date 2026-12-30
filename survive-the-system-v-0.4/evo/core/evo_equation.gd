@@ -82,7 +82,7 @@ static func soil_adults(last: PackedFloat32Array, M: float, soil: float, rules: 
 	for k in range(1, EvoRegistry.ELEMENTS):      # (carbon: from the air)
 		if comp[k] > 1e-6:
 			matter = minf(matter, soil / 16.0 / comp[k])
-	return matter / maxf(M * YOUNG * (1.0 + float(rules.get("element_cap", 5.0))), 1e-6)
+	return matter / maxf(M * YOUNG * (1.0 + float(rules.get("element_cap", 50.0))), 1e-6)
 
 
 ## One life, alone in this light (0..1) and soil: T (first seeds at), B (seeds per s from

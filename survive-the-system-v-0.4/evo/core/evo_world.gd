@@ -303,8 +303,8 @@ var rules := {
 	"nitrogen_fixing": 0.02,  # what lives on the roots takes up to this much nitrogen from the air per m² per second, where leaves work and the ground has too little (0: off)
 	"fixing_cost": 1.6,       # sugar a plant burns per unit of nitrogen fixed from the air (at least 0.75: the reaction itself)
 	"root_weathering": 0.02,  # roots dissolve up to this much rock per m² per second, when the water holds too little of it (0: off)
-	"energy_cap": 10.0,       # energy a body can hold, per unit of mass
-	"element_cap": 5.0,       # elements a body can hold beyond its own (its stock), per unit of mass: for its next stage's body and its seeds
+	"energy_cap": 50.0,       # energy a body can hold, per unit of mass
+	"element_cap": 50.0,      # elements a body can hold beyond its own (its stock), per unit of mass: for its next stage's body and its seeds
 	"seed_keep": 0.5,         # an adult plant keeps this share of its energy store; what it has above goes into seeds
 	"bite_rate": 1.5,         # mass bitten per second, x bite gene x size
 	"sugar_energy": 4.0,      # energy in a unit of sugar (EvoBody): leaves make it, bodies burn it or are built of it

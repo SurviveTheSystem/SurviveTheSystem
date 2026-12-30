@@ -67,7 +67,7 @@ var _grow_rate := 0.0
 var _uptake_rate := 0.0
 var _grow_cost := 1.0
 var _cap := 0.0
-var _ecap := 5.0                                 # element_cap
+var _ecap := 50.0                                # element_cap
 var _inv_speed := 0.0
 
 
@@ -116,7 +116,7 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_uptake_rate = r.uptake_rate
 	_grow_cost = maxf(r.grow_cost, 1e-6)
 	_cap = r.energy_cap
-	_ecap = float(r.get("element_cap", 5.0))
+	_ecap = float(r.get("element_cap", 50.0))
 	_inv_speed = 1.0 / maxf(r.max_speed, 0.01)
 	var G := p.genes
 

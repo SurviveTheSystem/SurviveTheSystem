@@ -29,7 +29,7 @@ const GROUP_NAMES := {
 	"aging": "Aging", "behaviour": "Behaviour",
 }
 const GROUP_INFO := {
-	"body": "Size, and what the body can do. Moving or flying makes it an animal: it thinks, and costs much more to simulate.",
+	"body": "Its size. Moving and flying are not in use for now.",
 	"metabolism": "Energy is sugar. Leaves make it from the air's carbon gas, water and light; eaters take it from other bodies. Living burns it, and growing builds the body of it.",
 	"senses": "How far it sees, and how well it smells food from afar. A bigger range costs more computing (more neighbours to look at).",
 	"lifecycle": "This life stage: how fast its stores fill (the next stage's matter, from roots or food, and its seeds), whether it makes seeds, and when it moves on (at least its min time here; then once it can pay the next body and keep that share of its store). Its children are born with the first stage's body. How many per litter, how much they vary, and when it dies of old age.",
@@ -566,6 +566,9 @@ func _build_groups() -> Control:
 		b.toggle_mode = true
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.pressed.connect(_show_group.bind(group))
+		if group in EvoRegistry.ASLEEP_GROUPS:
+			b.disabled = true
+			b.tooltip_text = EvoRegistry.LATER
 		box.add_child(b)
 		_group_btns[group] = b
 	box.add_child(HSeparator.new())
@@ -646,6 +649,9 @@ func _energy_page() -> void:
 			_set_gene(EvoRegistry.index_of("bite"), t[2], true))
 		b.toggle_mode = true
 		b.custom_minimum_size.x = 64
+		if t[2] > 0.0 and "bite" in EvoRegistry.ASLEEP:
+			b.disabled = true
+			b.tooltip_text = EvoRegistry.LATER
 		row.add_child(b)
 		_energy_btns.append(b)
 	_editor.add_child(row)
@@ -781,6 +787,15 @@ func _gene_row(box: Control, k: int, text := "") -> void:
 	w["row"] = row
 	box.add_child(row)
 	_widgets[k] = w
+	if d.get("asleep", false):
+		row.modulate = Color(1, 1, 1, 0.4)
+		l.tooltip_text = EvoRegistry.LATER
+		if w["ctrl"] is HSlider:
+			w["ctrl"].editable = false
+			w["spin"].editable = false
+		else:
+			w["ctrl"].disabled = true
+		reset.visible = false
 	if d["id"] == "age_speed":                    # what it gives: its lifespan, its upkeep (_sync_one)
 		w["note"] = _text("", EvoTheme.DIM, 12)
 		box.add_child(w["note"])
@@ -1952,6 +1967,9 @@ func _build_bench() -> Control:
 	_bench_food_n.max_value = 3000
 	_bench_food_n.value = 300
 	grid.add_child(_bench_food_n)
+	if "bite" in EvoRegistry.ASLEEP:              # (nothing eats for now)
+		for k in range(2, 6):
+			grid.get_child(k).visible = false
 	_bench_chart = BenchChart.new()
 	col.add_child(_bench_chart)
 	_bench_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
