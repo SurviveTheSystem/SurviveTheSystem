@@ -7,6 +7,8 @@ class_name EvoGenome
 ## its whole list is in EvoPopulation.life.
 
 
+const Body := preload("res://evo/core/evo_body.gd")
+
 ## How many life stages genome g has.
 static func stage_count(g: PackedFloat32Array) -> int:
 	return maxi(g.size() / EvoRegistry.gene_count(), 1)
@@ -211,17 +213,14 @@ static func snap_size(g: PackedFloat32Array, step: float, rng: RandomNumberGener
 	return out
 
 
-## Body proportions of the elements (sum = 1), from the composition genes.
+## What its body is made of (parts of each element, sum 1): EvoBody, from its last life stage. The same in
+## every life stage: a child's body is a slice of its mother's.
 static func composition(g: PackedFloat32Array) -> PackedFloat32Array:
-	var c := PackedFloat32Array()
-	c.resize(EvoRegistry.ELEMENTS)
-	var total := 0.0
-	for e in EvoRegistry.ELEMENTS:
-		c[e] = g[EvoRegistry.index_of("comp_%d" % e)]
-		total += c[e]
-	for e in EvoRegistry.ELEMENTS:
-		c[e] /= maxf(total, 1e-6)
-	return c
+	return Body.mix_of(tissues(g))
+
+
+static func tissues(g: PackedFloat32Array) -> PackedFloat32Array:
+	return Body.tissues_at(g, (stage_count(g) - 1) * EvoRegistry.gene_count())
 
 
 ## Genetic distance (0 = identical), every gene scaled to its range, over every stage (the

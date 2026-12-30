@@ -1,6 +1,6 @@
 extends EvoSystem
 ## Energy in (photosynthesis), energy out (upkeep), and growth: building body mass from
-## soil elements, in the body's own proportions (composition genes). Out of energy: dies.
+## its own sugar (its energy: EvoBody) and the water and nitrogen of the ground. Out of energy: dies.
 ## Movers are ticked every step; plants (tier 0) every `every` steps (with
 ## that much more time): they cost a fraction of a moving agent.
 
@@ -18,7 +18,6 @@ var _fly := EvoRegistry.index_of("flight")
 var _def := EvoRegistry.index_of("defence")
 var _maxs := EvoRegistry.index_of("max_size")
 var _growth := EvoRegistry.index_of("growth")
-var _comp := EvoRegistry.index_of("comp_0")      # comp_0 .. comp_N-1 follow each other
 var _aging := EvoRegistry.index_of("age_speed")
 
 
@@ -33,6 +32,8 @@ func _init() -> void:
 var _w: EvoWorld
 var _soil: EvoSoil
 var _gen := PackedFloat32Array()
+var _mix: Array[float] = []
+var _se := 4.0                                    # sugar_energy
 var _tier := PackedByteArray()
 var _state: Array[int] = []
 var _pos: Array[Vector3] = []
@@ -86,6 +87,10 @@ func tick(w: EvoWorld, dt: float) -> void:
 	_size = p.size
 	_stock = p.stock
 	_comp_v.resize(EvoRegistry.ELEMENTS)
+	_mix = p.mix
+	_se = float(r.get("sugar_energy", 4.0))
+	var power := w.soil.power
+	var breath := w.soil.breath
 	_sun = w.soil.light
 	_rate = r.photo_rate
 	_shade = p.light
@@ -184,22 +189,28 @@ func tick(w: EvoWorld, dt: float) -> void:
 			var z := log(L / lo) * sp / _spread
 			pr = sp * exp(-0.5 * z * z) * share[i]
 		# (all its upkeep x its aging speed's saving: EvoCosts.age_cost)
-		var e := energy[i] + photo * work * lo * pr * rate_step - (1.0 - _age_save * gen[o + _aging]) \
+		var c := _soil.cell_at(_pos[i])
+		var gain := photo * work * lo * pr * rate_step * power[c]     # (sugar: what the air and the water here allow)
+		var spent := breath * (1.0 - _age_save * gen[o + _aging]) \
 				* (photo * leaf * lc * photo_c_step + um * upkeep_step + side * step
 				+ mass * (def_step * gen[o + _def]
 					+ mob_step * gen[o + _mob] + fly_step * gen[o + _fly]))
+		var e := energy[i] + gain - spent
 		# Its body is its life stage's (it changes only at a stage jump: sys_lifecycle). Below
 		# it (bitten): it heals back to it, continuously. Whole: its element stock fills, up to
 		# element_cap x its mass; its next body (sys_lifecycle) and its seeds (sys_reproduction)
 		# are made from it, and paid from its energy then.
 		if e > 0.0 and gen[o + _uptake] > 0.0:
 			e = _grow(i, o, mass, s * s, e, step, adult)
-		_fill_stock(i, o, mass, adult, s * s, step)
+			e = _fill_stock(i, o, mass, adult, s * s, step, e, gain - spent)
 		if e < 0.0 and reserve[i] > 0.0:              # short: its seed reserve pays
 			var take := minf(reserve[i], -e)
 			e += take
 			reserve[i] -= take
-		e = minf(e, biomass[i] * cap)             # its store holds no more
+		if e > biomass[i] * cap:                      # its store holds no more: its leaves stop
+			gain -= e - biomass[i] * cap
+			e = biomass[i] * cap
+		_soil.sugar(c, gain / _se, 0.0)
 		energy[i] = e
 		if e < 0.0:
 			if i == w.immortal:
@@ -230,18 +241,25 @@ func _mover(i: int, o: int, step: float) -> void:
 			_share[i] = 1.0
 		var L := _sun * _shade[i]
 		pr = EvoLight.response(L, _gen[o + _lo], _gen[o + _spec], _spread) * _share[i]
-	var e := _energy[i] + photo * (work * _gen[o + _lo] * pr * _rate - leaf * pow(maxf(_gen[o + _lo], 1e-3), _lcexp) * _photo_c) * step \
-			- um * _upkeep * step - mass * (_def_c * _gen[o + _def]
+	var c := _soil.cell_at(_pos[i])
+	var gain := photo * work * _gen[o + _lo] * pr * _rate * step * _soil.power[c]
+	var spent := photo * leaf * pow(maxf(_gen[o + _lo], 1e-3), _lcexp) * _photo_c * step \
+			+ um * _upkeep * step + mass * (_def_c * _gen[o + _def]
 				+ (_move_c * _gen[o + _mob] + _fly_c * _gen[o + _fly]) * (0.3 + moving)) * step
+	spent *= _soil.breath
+	var e := _energy[i] + gain - spent
 	var adult := EvoLight.adult_mass(_gen, o, _lme)
 	if e > 0.0 and _gen[o + _uptake] > 0.0:
 		e = _grow(i, o, mass, s * s, e, step, adult)
-	_fill_stock(i, o, mass, adult, s * s, step)
+		e = _fill_stock(i, o, mass, adult, s * s, step, e, gain - spent)
 	if e < 0.0 and _reserve[i] > 0.0:               # short: its reserve pays
 		var take := minf(_reserve[i], -e)
 		e += take
 		_reserve[i] -= take
-	e = minf(e, _biomass[i] * _cap)
+	if e > _biomass[i] * _cap:
+		gain = maxf(gain - e + _biomass[i] * _cap, 0.0)
+		e = _biomass[i] * _cap
+	_soil.sugar(c, gain / _se, 0.0)
 	_energy[i] = e
 	if e < 0.0:
 		if i == _w.immortal:
@@ -251,26 +269,36 @@ func _mover(i: int, o: int, step: float) -> void:
 			_w.kill(i, "starved")
 
 
-## Its element stock: once its body is whole, matter comes in from the soil under it through
-## its roots (uptake x uptake_rate x size² per s), at most its growth gene x grow_rate x its
-## mass per s, in its body's proportions, until it holds element_cap x its mass. (What a
-## mover eats fills it too: sys_act.)
-func _fill_stock(i: int, o: int, mass: float, adult: float, leaf: float, step: float) -> void:
-	if mass < adult * 0.999 or _gen[o + _uptake] <= 0.0:
-		return
+## Its element stock: once its body is whole, water and nitrogen come in from the ground under it through
+## its roots (uptake x uptake_rate x size² per s), and sugar from its own store, at most its growth gene x
+## grow_rate x its mass per s, in its body's proportions, until it holds element_cap x its mass. Half of the
+## sugar it has over goes there; all of it once its energy store is nearly full. (What a mover eats fills
+## it too: sys_act.) Returns the energy left.
+func _fill_stock(i: int, o: int, mass: float, adult: float, leaf: float, step: float, e: float, over: float) -> float:
+	if mass < adult * 0.999:
+		return e
+	var sugar := maxf(_mix[i * EvoRegistry.ELEMENTS] * _se, 1e-6)
 	var want := minf(minf(_gen[o + _growth] * _grow_rate * mass * step, _ecap * mass - _stock[i]),
 			_gen[o + _uptake] * _uptake_rate * leaf * step)
+	want = minf(want, minf(0.5 * maxf(over, 0.0) + maxf(e - 0.9 * _cap * mass, 0.0), e) / sugar)
 	if want <= 1e-6:
-		return
+		return e
+	var got := _take(i, want)
+	_stock[i] += got
+	return e - got * sugar
+
+
+## Matter for a body or its stock: sugar of its own (the caller takes its energy), the rest from the ground.
+func _take(i: int, g: float) -> float:
 	var N := EvoRegistry.ELEMENTS
-	var total := 0.0
 	for k in N:
-		_comp_v[k] = _gen[o + _comp + k]
-		total += _comp_v[k]
-	total = maxf(total, 1e-6)
-	for k in N:
-		_comp_v[k] /= total
-	_stock[i] += _soil.grow_into(_soil.cell_at(_pos[i]), _comp_v, want, _elem, i * N)
+		_comp_v[k] = _mix[i * N + k]
+	_comp_v[0] = 0.0
+	var c := _soil.cell_at(_pos[i])
+	g = _soil.grow_into(c, _comp_v, g, _elem, i * N)
+	_elem[i * N] += g * _mix[i * N]
+	_soil.sugar(c, 0.0, -g * _mix[i * N])
+	return g
 
 
 ## Healing: a body below its life stage's (bitten) grows back to it, with elements from the
@@ -281,23 +309,15 @@ func _grow(i: int, o: int, mass: float, leaf: float, e: float, step: float, adul
 		return e                                  # grown for this stage: nothing to do
 	var g := minf(_gen[o + _growth] * _grow_rate * mass * step, target - mass)
 	g = minf(g, _gen[o + _uptake] * _uptake_rate * leaf * step)   # roots limit it
-	g = minf(g, maxf(e - keep, 0.0) / _grow_cost)                 # energy limits it (above its reserve, if mature)
+	var sugar := _mix[i * EvoRegistry.ELEMENTS] * _se          # (energy: the sugar that becomes body)
+	g = minf(g, maxf(e - keep, 0.0) / (_grow_cost + sugar))                 # energy limits it (above its reserve, if mature)
 	if g <= 1e-6:
 		return e
 	var ns := EvoPopulation.size_of(mass + g)
 	if _excl and _tier[i] == 0 and ns > _size[i] and not _w.fits(i, _pos[i],
 			EvoLight.body(_gen, o, ns, _lme), false):
 		return e                                  # no room to grow (a stem in the way; crowns may overlap)
-	var N := EvoRegistry.ELEMENTS
-	var total := 0.0
-	for k in N:
-		var v := _gen[o + _comp + k]
-		_comp_v[k] = v
-		total += v
-	total = maxf(total, 1e-6)
-	for k in N:
-		_comp_v[k] /= total
-	g = _soil.grow_into(_soil.cell_at(_pos[i]), _comp_v, g, _elem, i * N)
+	g = _take(i, g)
 	if g > 0.0:
 		_biomass[i] = mass + g
 		var ns2 := EvoPopulation.size_of(mass + g)
@@ -305,5 +325,5 @@ func _grow(i: int, o: int, mass: float, leaf: float, e: float, step: float, adul
 			_size[i] = ns2
 			if _tier[i] == 0:
 				_w.body_moved(i, EvoLight.body(_gen, o, ns2, _lme))
-		e -= g * _grow_cost
+		e -= g * (_grow_cost + sugar)
 	return e

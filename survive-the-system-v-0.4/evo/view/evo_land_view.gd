@@ -13,18 +13,18 @@ uniform float weights[12];                     // atoms of the element shown in 
 uniform float most = 0.0;                      // atoms at the top of the colour scale (0: true colours)
 uniform vec2 span = vec2(200.0);
 uniform vec3 pal[12];                          // per compound
+uniform vec4 salt_weight = vec4(0.0);          // atoms in a unit of what is dissolved
 uniform float lines = 0.0;                     // m between height lines (0: none)
 uniform vec4 brush = vec4(0.0);                // x, z, radius (0: none)
 uniform vec3 brush_col = vec3(1.0);
 const float N = 256.0;
 varying vec2 at;                               // m, from the terrain's corner
 varying float high;
-uniform float steep = 1.0;                     // EvoLand.steep
 float pond(ivec2 c) { vec4 o = texelFetch(units_tex, c % 256 + ivec2(0, 768), 0) * 255.0; return floor(o.g + 0.5) * 256.0 + floor(o.b + 0.5); }
 float h(vec2 uv) { return textureLod(height_tex, uv + 0.5 / N, 0.0).r; }
 void vertex() {
 	at = UV * span;
-	high = h(UV) + pond(ivec2(round(UV * N))) / 200.0 * steep;                         // (the water lies on it)
+	high = h(UV) + pond(ivec2(round(UV * N))) / 200.0;                         // (the water lies on it)
 	VERTEX.y = high;
 }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -55,7 +55,9 @@ vec4 point(ivec2 c) {
 			sum += u[j] * pal[s];
 		}
 	}
-	float over = texelFetch(units_tex, c + ivec2(0, 768), 0).r * 255.0;              // (the water on it)
+	vec4 on = texelFetch(units_tex, c + ivec2(0, 768), 0) * 255.0;
+	float over = on.r;                                    // (the water on it)
+	v += dot(texelFetch(units_tex, c + ivec2(0, 1024), 0) * 255.0, salt_weight);     // (what its water has dissolved)
 	v += over * weights[1];
 	if (most > 0.0) return vec4(pow(ramp(v / most), vec3(2.2)), 0.0);
 	if (dry < 60.0 || over > 100.0) return vec4(pal[1], 1.0);
@@ -133,11 +135,10 @@ func lay(l: RefCounted, over: Vector2) -> void:
 	(_ground.mesh as PlaneMesh).size = over
 	_ground.position = Vector3(over.x * 0.5, 0.0, over.y * 0.5)
 	_ground.custom_aabb = AABB(Vector3(-over.x * 0.5, Land.LOWEST, -over.y * 0.5),
-			Vector3(over.x, Land.HIGHEST - Land.LOWEST, over.y))
+			Vector3(over.x, Land.TOP, over.y))
 	_mat.set_shader_parameter("span", over)
 	_mat.set_shader_parameter("height_tex", l.height_tex())
 	_mat.set_shader_parameter("units_tex", l.units_tex())
-	water_moved()
 	show_element(element)
 
 
@@ -148,12 +149,9 @@ func show_element(e: int) -> float:
 	if e >= 0 and land != null:
 		most_ = maxf(land.most(e), 1.0)
 		_mat.set_shader_parameter("weights", Land.atoms_in(e))
+		_mat.set_shader_parameter("salt_weight", Land.salt_atoms(e))
 	_mat.set_shader_parameter("most", most_)
 	return most_
-
-
-func water_moved() -> void:
-	_mat.set_shader_parameter("steep", land.steep() if not land.pond.is_empty() else 1.0)
 
 
 func lines(every: float) -> void:

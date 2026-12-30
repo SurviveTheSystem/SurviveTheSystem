@@ -5,12 +5,13 @@ class_name EvoRegistry
 ##
 ## Gene entry:
 ##   id        name used in code: EvoRegistry.index_of("photo")
-##   group     designer tab: body, composition, metabolism, senses, lifecycle,
+##   group     designer tab: body, metabolism, senses, lifecycle,
 ##             reproduction, aging, behaviour
 ##   min, max  range (mutation stays inside)
 ##   default   value of a new design
 ##   mut       mutation size, as a fraction of (max - min)
 ##   int       true = whole numbers (stages, litter, choices...)
+##   asleep    true = not in use for now: not shown
 ##   mutable   false = never mutates (a design choice)
 ##   step      its values go in steps of this (the GPU knows 0.1 only)
 ##   whole     true = one value for the whole plant: the same in every life stage
@@ -20,11 +21,10 @@ class_name EvoRegistry
 ##   label     shown in the UI
 ##   choices   (optional) labels of an int gene's values: shown as a drop-down
 
-## Number of abstract elements: bodies, soil and food are made of them.
+## What bodies and food are made of, from the planet's ground and air (EvoSoil says what each one is).
 const ELEMENTS := 4
-const GREEK := ["α", "β", "γ", "δ"]
-static var ELEMENT_NAMES: Array = GREEK        # on a terrain with a chemistry: "α (C)"... (the lab, for the shown world)
-const ELEMENT_COLORS := [Color(0.3, 0.85, 0.35), Color(0.9, 0.35, 0.3), Color(0.35, 0.5, 0.95), Color(0.95, 0.85, 0.3)]
+const ELEMENT_NAMES := ["carbon", "water", "nitrogen", "rock"]
+const ELEMENT_COLORS := [Color(0.3, 0.85, 0.35), Color(0.35, 0.6, 1.0), Color(0.85, 0.45, 0.9), Color(0.95, 0.8, 0.4)]
 
 ## Most life stages a genome can have (EvoGenome: a genome = 1..MAX_STAGES stages of
 ## gene_count() genes each, one after the other).
@@ -34,7 +34,7 @@ const MAX_STAGES := 5
 const MAX_AGE := 2000.0
 const MIN_AGE := 200.0
 
-const GROUPS := ["body", "composition", "metabolism", "senses", "lifecycle", "reproduction",
+const GROUPS := ["body", "metabolism", "senses", "lifecycle", "reproduction",
 		"aging", "behaviour"]
 
 const BASE_GENES := [
@@ -47,12 +47,7 @@ const BASE_GENES := [
 	{"id": "width", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "steps": true, "label": "Adult width (m)"},
 	{"id": "mobility", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Mobility (speed)"},
 	{"id": "flight", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.03, "label": "Flight"},
-	{"id": "defence", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Defence"},
-	# COMPOSITION: proportions of the elements in the body (normalised when used)
-	{"id": "comp_0", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.6, "mut": 0.05, "label": "Body α"},
-	{"id": "comp_1", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.1, "mut": 0.05, "label": "Body β"},
-	{"id": "comp_2", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.2, "mut": 0.05, "label": "Body γ"},
-	{"id": "comp_3", "group": "composition", "min": 0.01, "max": 1.0, "default": 0.1, "mut": 0.05, "label": "Body δ"},
+	{"id": "defence", "group": "body", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "mutable": false, "asleep": true, "label": "Defence"},
 	# METABOLISM
 	{"id": "photo", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.8, "mut": 0.04, "label": "Photosynthesis"},
 	# Its leaves' light curve (EvoLight.response), a Gaussian on the log of light: where it
@@ -60,15 +55,10 @@ const BASE_GENES := [
 	{"id": "light_opt", "group": "metabolism", "min": 0.05, "max": 3.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Best light for its leaves (1 = full sun)"},
 	# ... and its peak's height (at most 1); its width follows: twice as high, half as wide
 	{"id": "specialisation", "group": "metabolism", "min": 0.05, "max": 1.0, "default": 0.5, "mut": 0.06, "log": true, "label": "Specialisation to its best light (peak height; higher = narrower)"},
-	{"id": "uptake", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Root uptake (soil)"},
-	{"id": "bite", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Bite (eating others)"},
-	{"id": "digest", "group": "metabolism", "min": 0.05, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Digestion efficiency"},
-	# Diet: how much energy each element gives when eaten (what it can digest)
-	{"id": "diet_0", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.05, "label": "Digests α"},
-	{"id": "diet_1", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.05, "label": "Digests β"},
-	{"id": "diet_2", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.05, "label": "Digests γ"},
-	{"id": "diet_3", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.05, "label": "Digests δ"},
-	{"id": "scavenge", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Eats corpses (rot tolerance)"},
+	{"id": "uptake", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Roots (water and nitrogen)"},
+	{"id": "bite", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Eats the living (bite)"},
+	{"id": "digest", "group": "metabolism", "min": 0.05, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Digestion (part of the sugar it gets out of food)"},
+	{"id": "scavenge", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Eats the dead (how well)"},
 	# SENSES
 	{"id": "sense_range", "group": "senses", "min": 2.0, "max": 40.0, "default": 10.0, "mut": 0.05, "label": "Sense range"},
 	{"id": "smell", "group": "senses", "min": 0.0, "max": 1.0, "default": 0.5, "mut": 0.04, "label": "Smell (food scent from afar)"},
@@ -148,7 +138,7 @@ static func index_of(id: String) -> int:
 static func genes_in(group: String) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for g in GENES:
-		if g["group"] == group and not g.has("action"):
+		if g["group"] == group and not g.has("action") and not g.get("asleep", false):
 			out.append(g)
 	return out
 

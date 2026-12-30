@@ -94,7 +94,7 @@ func _fill() -> void:
 				push_warning("Run %d: no GPU (%s), it runs on the CPU" % [k + 1, err])
 		var r := RandomNumberGenerator.new()
 		r.seed = hash(sd * 7919 + 17)              # (the same seed: the same sowing, rerun alike)
-		EvoStrategies.sow_with(plan, w, r)
+		w.when_ready(func(): EvoStrategies.sow_with(plan, w, r))
 		active.append({"world": w, "run": k + 1, "seed": sd, "last_set": "", "since": 0.0})
 		runner.worlds_changed.emit()
 		changed.emit()

@@ -13,8 +13,22 @@ const Screen := preload("res://evo/ui/evo_living_planet_screen.gd")      # (its 
 const Moment := preload("res://evo/core/evo_moment.gd")
 const DRAWS := 6                               # cubes drawn again per frame, at most
 const SHEETS := 4                              # of a cloud
+const NOWHERE := Vector3i(-1, -1, -1)
 const LOOK := 1.0                              # seconds between two looks at what the ground holds
 
+## A corner of a block of the ground: to the slope between its four blocks (EvoLand.SLOPE)
+const RISE := """
+	if (slope > 0.0) {
+		vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz - here;
+		vec2 c = round(w.xz);
+		if (w.y > corner_ends(tops, c).x - 0.01) {
+			VERTEX.y += (corner_mean(tops, c) - w.y) * slope;
+			vec3 n = normalize(vec3(corner_mean(tops, c - vec2(1.0, 0.0)) - corner_mean(tops, c + vec2(1.0, 0.0)), 2.0,
+					corner_mean(tops, c - vec2(0.0, 1.0)) - corner_mean(tops, c + vec2(0.0, 1.0))));
+			NORMAL = normalize(mix(NORMAL, n, slope));
+		}
+	}
+"""
 const SKY := """
 shader_type spatial;
 render_mode unshaded, cull_disabled, shadows_disabled, depth_draw_never;
@@ -49,6 +63,7 @@ var gpu: RefCounted = null
 var error := ""
 var rate := 10.0                               # steps per second
 var paused := false
+var driven := false                             # a world's time runs it (EvoPlanetLink), not this
 var alive := 0.0                               # part of the ground sown with simple plants, once made
 var own_chemistry := false                     # made of its terrain's chemistry; off: always plain Earth
 var stuff: RefCounted = null                   # EvoPlanetChemistry
@@ -64,6 +79,7 @@ var _puffs := ShaderMaterial.new()
 var _ring := MeshInstance3D.new()              # the brush
 var _from := {}                                # the moment it goes on from ({}: a new planet)
 var _plants := MultiMeshInstance3D.new()
+var _tile := MeshInstance3D.new()              # around the block looked at (mark)
 
 var _mm: MultiMesh = null
 var _mat := ShaderMaterial.new()
@@ -78,9 +94,13 @@ var _jobs: Array = []
 var _changed := PackedInt32Array()
 var _behind := 0.0
 var _wait := 0.0
+var _near := Vector3.ZERO                      # where the brush worked, how wide, and until when that goes first (ms)
+var _near_wide := 0.0
+var _near_till := 0
 var _moved := false                            # the ground's heights changed
 var _moved_wait := 0.0
 var _look := 0.0
+var _slope := -1.0
 var _thick := 0.0
 var _task := -1
 var _asked: RefCounted = null                  # the terrain being made
@@ -89,7 +109,7 @@ var _next := {}
 
 func _ready() -> void:
 	var sh := Shader.new()
-	sh.code = Screen.COLOURS.replace("NORMAL_WORLD()", "(INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz")
+	sh.code = Screen.COLOURS.replace("//SLOPE", "uniform sampler2D tops : filter_linear, repeat_enable;\nuniform vec3 here = vec3(0.0);" + Land.SLOPE).replace("//RISE", RISE)
 	_mat.shader = sh
 	_mat.set_shader_parameter("shell_ink", Vector3(0.93, 0.91, 0.82))
 	sh = Shader.new()
@@ -132,6 +152,19 @@ func _ready() -> void:
 	_ring.mesh = ImmediateMesh.new()
 	_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_ring)
+	var b := BoxMesh.new()
+	b.size = Vector3.ONE * 1.06
+	r = StandardMaterial3D.new()
+	r.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	r.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	r.albedo_color = Color(1.0, 0.9, 0.3, 0.55)
+	r.no_depth_test = true
+	r.render_priority = 3
+	b.material = r
+	_tile.mesh = b
+	_tile.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_tile.visible = false
+	add_child(_tile)
 
 
 func _exit_tree() -> void:
@@ -170,6 +203,9 @@ func go_on(d: Dictionary) -> void:
 func hand(what: int, at_: Vector3, radius: float, much: float, slot := 0, mask := 0, level := 0.0) -> void:
 	if gpu != null:
 		edited += 1
+		_near = at_
+		_near_wide = radius + Blocks.CUBE * world.size
+		_near_till = Time.get_ticks_msec() + 3000
 		gpu.hand(what, at_, radius, much, slot, mask, level)
 
 
@@ -188,14 +224,53 @@ func brush(at_: Vector3, radius: float, col := Color.WHITE) -> void:
 	m.surface_end()
 
 
+## Block p stands out (NOWHERE: none).
+func mark(p: Vector3i) -> void:
+	_tile.visible = p != NOWHERE
+	_tile.position = Vector3(p) + Vector3.ONE * 0.5
+
+
+## The block a ray (m of the planet) shows where it meets the ground at `at_` (EvoLand.hit): a top, or the side of a step.
+func block_at(from: Vector3, dir: Vector3, at_: Vector3) -> Vector3i:
+	var p := at_ + dir.normalized() * 0.001
+	var x := floorf(p.x)
+	var z := floorf(p.z)
+	var t := -INF                                  # (where the ray enters this column)
+	if absf(dir.x) > 1e-6:
+		t = maxf(t, ((x if dir.x > 0.0 else x + 1.0) - from.x) / dir.x)
+	if absf(dir.z) > 1e-6:
+		t = maxf(t, ((z if dir.z > 0.0 else z + 1.0) - from.z) / dir.z)
+	var c := Vector2i(posmod(int(x), world.n), posmod(int(z), world.n))
+	var top_: float = land.heights[c.x + world.n * c.y]
+	var y := top_ - 1.0
+	if t > -INF:
+		y = minf(y, floorf(from.y + dir.y * t))
+	return Vector3i(c.x, clampi(int(y), 0, world.high - 1), c.y)
+
+
+## How deep the water over block p is, m. (As drawn.)
+func water_over(p: Vector3i) -> float:
+	var out := 0.0
+	var w: int = world.cubes_n
+	for y in range(p.y + 1, world.high):
+		var a: PackedInt32Array = world.cubes[(p.x >> 4) + w * ((p.z >> 4) + w * (y >> 4))]
+		var v := a[(p.x & 15) + 16 * ((p.z & 15) + 16 * (y & 15))]
+		if v == 0:
+			break
+		out += (v >> 8 & 255) / float(Blocks.FULL)
+	return out
+
+
 func is_making() -> bool:
 	return _task >= 0
 
 
 ## Shows the planet of terrain l, made first if it isn't this one.
-func lay(l: RefCounted) -> void:
+func lay(l: RefCounted, moment_ := {}) -> void:
 	if l == land or l == _asked or _task >= 0:     # (being made: asked again each frame, see the lab)
 		return
+	if not moment_.is_empty():
+		_from = moment_
 	_asked = l
 	visible = false
 	var out := {}
@@ -278,6 +353,8 @@ func _take() -> void:
 	world = _next.world
 	land = _asked
 	_asked = null
+	edited = 0
+	mark(NOWHERE)
 	stuff = _next.stuff
 	_mm = no_plants(world.n)
 	if alive > 0.0:
@@ -294,9 +371,14 @@ func _take() -> void:
 		land.units = _next.units
 		if gpu != null:
 			gpu.lay(_next.laid)
+	elif gpu != null and not _next.has("past"):
+		gpu.moisten()
 	if _next.has("past"):
 		if gpu != null:
 			gpu.restore(_next.past)
+			if driven and gpu.life:                  # (the editor's simple plants: here the world has its own life)
+				gpu.run(1, true)
+				gpu.life = false
 		_from = {}
 	elif gpu != null and alive > 0.0:
 		gpu.sow(alive)
@@ -308,6 +390,7 @@ func _take() -> void:
 	land.sea = world.sea
 	land.has_sea = world.sea > 0.0
 	land.refresh()
+	_mat.set_shader_parameter("tops", land.height_tex())
 	_seen.resize(world.cubes.size())
 	_seen.fill(0)
 	while _drawn.size() < world.cubes.size():
@@ -377,7 +460,12 @@ func _process(d: float) -> void:
 		_take()
 	if gpu == null or not is_visible_in_tree():
 		return
-	if not paused:
+	_mat.set_shader_parameter("here", global_position)
+	if _slope != Land.slope:
+		_slope = Land.slope
+		_mat.set_shader_parameter("slope", _slope)
+		_draw_rim()
+	if not paused and not driven:
 		_behind = minf(_behind + minf(d, 0.05) * rate, 3.0)      # (too slow: it falls behind rather than freezes)
 		var count := int(_behind)
 		_behind -= count
@@ -409,10 +497,11 @@ func _process(d: float) -> void:
 	if _look <= 0.0:
 		_look = LOOK
 		var it := land
-		gpu.peek(func(units: PackedByteArray, over: PackedByteArray):
+		gpu.peek(func(units: PackedByteArray, over: PackedByteArray, carried: PackedByteArray):
 			if land == it:
 				land.units = units
-				land.over = over)
+				land.over = over
+				land.carried = carried)
 	if clouds:                                     # (no rain from a frozen or a boiling sea: no clouds)
 		var rains := 0.0 if gpu.ice or gpu.boils else clampf(gpu.air[Stuff.SEA] / Stuff.holds(gpu.warmth) * 2.0, 0.0, 1.0)
 		_thick = lerpf(_thick, rains, minf(d * 3.0, 1.0))
@@ -426,6 +515,8 @@ func _process(d: float) -> void:
 	gpu.ask("changed", func(b: PackedByteArray):
 		if gpu == mine:
 			_changed = b.to_int32_array())
+	if driven:
+		return
 	var at: int = gpu.steps
 	gpu.ask("air", func(b: PackedByteArray):
 		mine.air = b.to_int32_array()
@@ -433,12 +524,23 @@ func _process(d: float) -> void:
 			air_at = at)
 
 
-## The cubes that changed, the longest ago first.
+## Cube i is under the brush that worked just now.
+func _by_hand(i: int) -> bool:
+	var w: int = world.cubes_n
+	var wide: float = world.n * world.size
+	var side: float = Blocks.CUBE * world.size
+	var x := absf((i % w + 0.5) * side - fposmod(_near.x, wide))
+	var z := absf((i / w % w + 0.5) * side - fposmod(_near.z, wide))
+	return maxf(minf(x, wide - x), minf(z, wide - z)) < _near_wide
+
+
+## The cubes that changed: those under the brush, then the longest ago first.
 func _fetch(changed: PackedInt32Array) -> void:
 	var list: Array = []
+	var first := Time.get_ticks_msec() < _near_till
 	for i in changed.size():
 		if changed[i] > _seen[i] and not _busy.has(i):
-			list.append([_seen[i], i])
+			list.append([-1 if first and _by_hand(i) else _seen[i], i])
 	list.sort()
 	var mine := gpu
 	for x in list.slice(0, maxi(24 - _busy.size(), 0)):
@@ -501,12 +603,15 @@ func _draw_rim() -> void:
 		for k in n:
 			var line := n - 1 if side % 2 == 1 else 0
 			var h: float = land.heights[k + n * line if side < 2 else line + n * k]
-			var parts := [[0.0, 1.0, Color(0.06, 0.05, 0.08)], [1.0, maxf(h - 4.0, 1.0), Color(0.36, 0.35, 0.36)], [maxf(h - 4.0, 1.0), maxf(h, 1.0), Color(0.42, 0.33, 0.24)]]
+			var end := [h, h]                      # (at its two corners: the slope there)
+			for q in 2:
+				end[q] = maxf(lerpf(h, land.corner(land.heights, k + q, 0) if side < 2 else land.corner(land.heights, 0, k + q), Land.slope), 1.0)
+			var parts := [[0.0, 1.0, Color(0.06, 0.05, 0.08)], [1.0, maxf(h - 4.0, 1.0), Color(0.36, 0.35, 0.36)], [maxf(h - 4.0, 1.0), 0.0, Color(0.42, 0.33, 0.24)]]
 			if land.has_sea and h < land.sea:
 				parts.append([h, land.sea, Color(0.12, 0.30, 0.42)])
 			for p in parts:
 				for q in [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]:
-					var y: float = p[q[1]]
+					var y: float = p[q[1]] if p != parts[2] or q[1] == 0 else end[q[0]]
 					v.append(Vector3(k + q[0], y, far) if side < 2 else Vector3(far, y, k + q[0]))
 					col.append(p[2])
 					nor.append(out)

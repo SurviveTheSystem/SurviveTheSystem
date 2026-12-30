@@ -34,13 +34,7 @@ static func remove(n: String) -> void:
 static func save(n: String, d: Dictionary) -> String:
 	if n.strip_edges().validate_filename() == "":
 		return "give it a name first"
-	var out := d.duplicate()
-	out["version"] = VERSION
-	out["sizes"] = {}
-	for k in d:
-		if d[k] is PackedByteArray:
-			out.sizes[k] = d[k].size()
-			out[k] = d[k].compress(FileAccess.COMPRESSION_ZSTD)
+	var out := pack(d)
 	DirAccess.make_dir_recursive_absolute(DIR)
 	var part := path_of(n) + ".part"               # (an older one stays whole until this one is)
 	var f := FileAccess.open(part, FileAccess.WRITE)
@@ -53,6 +47,17 @@ static func save(n: String, d: Dictionary) -> String:
 		DirAccess.remove_absolute(part)
 		return "can't write " + path_of(n)
 	return ""
+
+
+static func pack(d: Dictionary) -> Dictionary:
+	var out := d.duplicate()
+	out["version"] = VERSION
+	out["sizes"] = {}
+	for k in d:
+		if d[k] is PackedByteArray:
+			out.sizes[k] = d[k].size()
+			out[k] = d[k].compress(FileAccess.COMPRESSION_ZSTD)
+	return out
 
 
 ## What was saved ({}: it can't be read). Its big parts stay packed: unpack().

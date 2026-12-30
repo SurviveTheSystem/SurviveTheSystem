@@ -23,8 +23,6 @@ const RANDOM_GENES := [
 	["specialisation", 0.1, 1.0, "log"],
 	["photo", 0.3, 1.0, "lin"], ["uptake", 0.1, 1.0, "lin"], ["growth", 0.02, 0.6, "log"],
 	["litter", 1, 1000, "log"], ["age_speed", 0.0, 1.0, "lin"],
-	["comp_0", 0.05, 1.0, "lin"], ["comp_1", 0.05, 1.0, "lin"], ["comp_2", 0.05, 1.0, "lin"],
-	["comp_3", 0.05, 1.0, "lin"],
 ]
 ## What the analysis compares: those genes, and how many life stages the genome has (not a
 ## gene: EvoWorld.trait_index). Same rows: the range scales the differences (one stage more
@@ -239,7 +237,7 @@ func _sow(worlds: Array) -> void:
 		if _clear.button_pressed:
 			w.erase_all(EvoWorld.Pick.ALL, true)
 			w.restart_clock()
-		sow_with(plan, w, rng)
+		w.when_ready(func(): sow_with(plan, w, rng))
 	_selected = -1
 	_timer = 0.0
 
@@ -677,7 +675,7 @@ func _ticked_designs() -> Array:
 static func _short(id: String) -> String:
 	return {"max_size": "height", "width": "width", "light_opt": "best light", "specialisation": "specialisation", "photo": "photo",
 			"uptake": "roots", "growth": "growth", "litter": "litter",
-			"age_speed": "aging speed", "comp_0": "body α", "comp_1": "body β", "comp_2": "body γ", "comp_3": "body δ", "stages": "life stages"}.get(id, id)
+			"age_speed": "aging speed", "stages": "life stages"}.get(id, id)
 
 
 func _title(t: String) -> Label:

@@ -1,0 +1,210 @@
+extends RefCounted
+## Joins a world's life (EvoWorld) to its planet (EvoPlanetView, EvoPlanetRulesGpu). The planet's time is the
+## world's: rule planet_rate steps of it per second. Every EVERY steps they trade matter, per patch of 4 x 4 m
+## (EvoSoil), in whole units of the planet (UNIT of them per unit of mass):
+##   - the roots' stores are filled up again from the air and the blocks under them (EvoPlanetRulesGpu.trade_roots);
+##     a patch asks for what its plants used, more if they ran out
+##   - what died goes back: carbon and nitrogen lie on the ground and rot, water and rock go into it
+##   - it learns which places are under water
+## And the reactions of the living (EvoBody), per patch: what all living there hold as energy is sugar. More of it than at
+## the last trade: leaves made it, of the air's carbon gas and the ground's water. Less: it was burnt, with the air's oxygen.
+## (What came out of food or went into bodies isn't counted: EvoSoil.moved.) Leaves also let water into the air.
+## Main thread only (the planet is on the card that draws).
+
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
+const EVERY := 4                               # planet's steps between two trades
+const UNIT := 1.0                              # planet's units per unit of an agent's mass
+const LEAST := [0.0, 8.0, 4.0, 0.0]            # what a patch always tries to have ready, per element (units)
+const MOST := 400.0
+const Body := preload("res://evo/core/evo_body.gd")
+const R := 12                                  # numbers per patch, both ways
+
+var view: Node3D                               # EvoPlanetView
+var behind := 0.0                              # planet's steps still to do
+var trade_ms := 0.0
+var got := PackedInt64Array([0, 0, 0, 0])      # units taken from the planet so far, per element
+var back := PackedInt64Array([0, 0, 0, 0])     # ...and given back
+var short := PackedFloat32Array([0, 0, 0, 0])  # part of what was asked that wasn't there, at the last trades
+var made := 0.0                                # sugar made by leaves, and burnt, since the start (units)
+var burnt := 0.0
+var let_out := 0.0                             # water leaves let into the air
+var made_now := 0.0                            # ...per second of the world, at the last trade
+var burnt_now := 0.0
+var held := PackedFloat32Array()               # sugar all living held at the last trade, per patch
+var due := PackedFloat32Array()                # ...what the planet still has to give (> 0) or take, per patch
+var kept := {}                                 # a saved world's: {held, due}, taken up at its first trade
+var _damp := PackedFloat32Array()              # per patch: how much of the water its leaves need is there, 0..1
+var _since := EVERY                            # (the first time at once: the roots' stores are empty)
+var _aim := PackedFloat32Array()               # per patch and element: what its store should hold
+var _left := PackedFloat32Array()              # ...and what it held after the last trade
+var _gpu: RefCounted = null
+
+
+func _init(v: Node3D) -> void:
+	view = v
+
+
+## Its planet is made and runs.
+func ready(w: EvoWorld) -> bool:
+	return view.gpu != null and view.land == w.land
+
+
+## ...and the world knows its waters.
+func known(w: EvoWorld) -> bool:
+	return ready(w) and _gpu == view.gpu and not _left.is_empty()
+
+
+## Runs the planet as far as the world has gone. At most `most` steps.
+func tend(w: EvoWorld, most := 1000) -> void:
+	if _gpu != view.gpu:                          # (another planet)
+		_gpu = view.gpu
+		_since = EVERY
+		_left = PackedFloat32Array()
+		held = kept.get("held", PackedFloat32Array())
+		due = kept.get("due", PackedFloat32Array())
+		kept = {}
+	if _since >= EVERY and _left.is_empty():
+		_trade(w, 0.0)
+	var n := mini(int(behind), most)
+	behind -= n
+	while n > 0:
+		var k := mini(n, EVERY - _since)
+		_gpu.run(k)
+		n -= k
+		_since += k
+		if _since >= EVERY:
+			_trade(w, EVERY / maxf(float(w.rules.get("planet_rate", 2.0)), 0.01))
+
+
+## secs: the world's time since the last trade.
+func _trade(w: EvoWorld, secs: float) -> void:
+	var t0 := Time.get_ticks_usec()
+	_since = 0
+	if w.engine != null:
+		w.engine.pull_soil(w)
+	var s := w.soil
+	var a := s.amount
+	var l := s.litter
+	var n := a.size()
+	if _aim.size() != n:
+		_aim.resize(n)
+		for i in n:
+			_aim[i] = LEAST[i & 3]
+	var first := _left.size() != n
+	var ask := PackedInt32Array()
+	ask.resize(n / 4 * R)
+	var ice: bool = _gpu.ice or _gpu.boils
+	var patches := n / 4
+	var sugar := _sugar(w)
+	var wanted := [0, 0, 0, 0]
+	for i in n:
+		var have := a[i] * UNIT
+		var e := i & 3
+		if not first:
+			var used := _left[i] - have
+			var aim := _aim[i]
+			_aim[i] = clampf(aim * 2.0 if have < 0.1 * aim and used > 0.0 else maxf(used * 2.0, aim * 0.9), LEAST[e], MOST)
+		var o := (i >> 2) * R
+		var want := 0 if ice else maxi(int(_aim[i] - have), 0)
+		if e == 0 or e == 3:                      # (they make their own sugar, and hold no rock for now)
+			want = 0
+		if e == 2 and want > 0:
+			want = maxi(want, 4)                    # (what lives on the roots makes four at a time)
+		ask[o + e] = want
+		wanted[e] += want
+		if have > 2.0 * _aim[i] + 4.0:            # (its plants are gone: back to the ground)
+			var more := floorf(have - _aim[i])
+			a[i] -= more / UNIT
+			l[i] += more / UNIT
+		var give := int(l[i] * UNIT)
+		ask[o + 4 + e] = give
+		l[i] -= give / UNIT
+		back[e] += give
+	# The living's reactions
+	var warm_ := Stuff.holds(_gpu.warmth)
+	var dry := clampf(1.0 - float(_gpu.air[Stuff.SEA]) / maxf(warm_, 1.0), 0.0, 1.0) * float(w.rules.get("transpiration", 4.0))
+	for c in patches:
+		var o := c * R
+		ask[o + 8] = 0 if ice and due[c] > 0.0 else int(due[c])
+		ask[o + 9] = 0 if ice else int(s.made[c] * dry + randf())
+		ask[o + 10] = maxi(int(s.made[c]), 0)
+	var r: PackedInt32Array = _gpu.trade_roots(ask, secs * float(w.rules.get("nitrogen_fixing", 0.0)) * UNIT, secs * float(w.rules.get("root_weathering", 0.0)) * UNIT)
+	view.air_at = _gpu.steps
+	var wet := s.wet
+	var power := s.power
+	var gives := Body.air_gives(_gpu.air[13])
+	var sum := [0, 0, 0, 0]
+	for c in n / 4:
+		for e in 4:
+			var v := r[c * R + e]
+			sum[e] += v
+			a[c * 4 + e] += v / UNIT
+		wet[c] = r[c * R + 8]
+		var did := r[c * R + 9]
+		var asked := ask[c * R + 8]
+		due[c] -= did
+		let_out += r[c * R + 10]
+		_damp[c] = lerpf(_damp[c], clampf(float(did) / asked, 0.0, 1.0) if asked > 0 else 1.0, 0.5)
+		power[c] = 0.0 if ice else gives * maxf(_damp[c], 0.05)
+	for e in 4:
+		got[e] += sum[e]
+		short[e] = lerpf(short[e], 1.0 - float(sum[e]) / wanted[e] if wanted[e] > 0 else 0.0, 0.2)
+	_left = a.duplicate()
+	s.amount = a
+	s.litter = l
+	s.wet = wet
+	s.power = power
+	s.breath = Body.breath(_gpu.air[12])
+	s.made.fill(0.0)
+	s.moved.fill(0.0)
+	made += sugar.x
+	burnt += sugar.y
+	if secs > 0.0:
+		made_now = lerpf(made_now, sugar.x / secs, 0.3)
+		burnt_now = lerpf(burnt_now, sugar.y / secs, 0.3)
+	if w.engine != null:
+		w.engine.push_soil(w)
+	trade_ms = lerpf(trade_ms, (Time.get_ticks_usec() - t0) / 1000.0, 0.1)
+
+
+## Adds to `due` what the living made and burnt since the last trade. Returns both (units of sugar).
+func _sugar(w: EvoWorld) -> Vector2:
+	var s := w.soil
+	var n := s.wet.size()
+	var now := PackedFloat32Array()
+	if w.engine != null:
+		now = w.engine.held(w)
+	else:
+		now.resize(n)
+		var p := w.pop
+		for i in p.count:
+			if p.state[i] == EvoPopulation.ALIVE:
+				now[s.cell_at(p.pos[i])] += p.energy[i] + p.reserve[i]
+	var each := maxf(float(w.rules.get("sugar_energy", 4.0)), 1e-3)
+	for c in n:
+		now[c] /= each
+	if _damp.size() != n:
+		_damp.resize(n)
+		_damp.fill(1.0)
+	if held.size() != n:                          # (a planet just joined: from now on)
+		held = now.duplicate()
+	if due.size() != n:
+		due.resize(n)
+		due.fill(0.0)
+	var sum := Vector2.ZERO
+	for c in n:
+		var d := now[c] - held[c] - s.moved[c]
+		due[c] += d
+		sum.x += s.made[c]
+		sum.y += s.made[c] - d
+	held = now
+	return sum
+
+
+## Sugar the living held at the last trade, less what the planet hasn't settled yet: for the count of atoms (with
+## EvoSoil.moved since).
+func sugar_total() -> float:
+	var t := 0.0
+	for c in held.size():
+		t += held[c] - due[c]
+	return t

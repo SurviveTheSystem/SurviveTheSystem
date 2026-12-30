@@ -62,6 +62,7 @@ const H_SEED_FAIL := 16
 const H_SEED_DUD := 17
 const H_PLACE_ROOM := 18
 const H_SEED_SPACE := 24
+const H_SEED_WET := 30
 const H_SEED_HEAVY := 28
 const H_ADULT_OUTER := 27                      # the widest adult's radius (float bits; rule adult_room)
 const H_PERTURB := 19                          # died in perturbations (EvoWorld.PERTURBED)
@@ -87,7 +88,9 @@ enum { K_GRID_CLEAR, K_GRID_COUNT, K_GRID_SCAN, K_GRID_SCATTER, K_LIGHT_CLEAR, K
 		K_ACT, K_BITE_RESOLVE, K_EAT, K_METAB_REQUEST, K_SOIL_SCALE, K_METAB_APPLY, K_LIFE,
 		K_REPRO, K_DECAY, K_SPAWN, K_FIXUP, K_DRAW, K_STATS, K_SAMPLE, K_ERASE, K_PERTURB,
 		K_LIN_CLEAR, K_LIN_LIGHT, K_GATHER, K_EXCL_CULL, K_CLADE_CLEAR, K_CLADE_COUNT,
-		K_JUMP_CHECK, K_JUMP_UNDO, K_GRID_SCAN3, K_PICK }
+		K_JUMP_CHECK, K_JUMP_UNDO, K_GRID_SCAN3, K_PICK, K_SUGAR }
+const SF := 4096.0                             # sugar, per unit, in "soil" (the shader's SF, SE)
+const SE := 256.0
 const GBLK := 256                              # cells per block of the grids' scan (shader GBLK)
 
 ## Buffers, in binding order (EvoGpuShader: binding = index here)
@@ -101,7 +104,7 @@ var error := ""
 var cap := 0                                   # agent slots on the GPU
 var count := 0                                 # slots in use (last read)
 var G := 0
-var ss := 1000000.0                            # soil units per 1.0 of an element
+var ss := 200000.0                             # soil units per 1.0 of an element
 var gpu_ms := 0.0                              # last step: record + run + wait (smoothed)
 
 var _shader: RID
@@ -399,6 +402,9 @@ func _read_header(w: EvoWorld) -> void:
 	var sp: int = _deaths0.get(EvoWorld.SEED_SPACE, 0) + _hdr[H_SEED_SPACE]
 	if sp > 0:
 		w.deaths[EvoWorld.SEED_SPACE] = sp
+	var sw: int = _deaths0.get(EvoWorld.SEED_WET, 0) + _hdr[H_SEED_WET]
+	if sw > 0:
+		w.deaths[EvoWorld.SEED_WET] = sw
 	var sh: int = _deaths0.get(EvoWorld.SEED_HEAVY, 0) + _hdr[H_SEED_HEAVY]
 	if sh > 0:
 		w.deaths[EvoWorld.SEED_HEAVY] = sh
@@ -454,7 +460,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[4] = w.size.y
 	var keys := ["photo_rate", "upkeep_base", "move_cost", "flight_cost", "defence_cost",
 			"photo_cost", "grow_rate", "uptake_rate", "grow_cost", "child_energy", "decay_rate",
-			"max_speed", "fly_height", "energy_cap", "bite_rate", "food_energy", "scent_scale",
+			"max_speed", "fly_height", "energy_cap", "bite_rate", "sugar_energy", "scent_scale",
 			"mutation_scale", "crown_darkness"]
 	for k in keys.size():
 		p[5 + k] = float(r.get(keys[k], 0.0))
@@ -491,6 +497,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[62] = float(r.get("seed_keep", 0.5))
 	p[63] = float(r.get("element_cap", 5.0))
 	p[52] = float(r.get("stage_mutation", 0.02))
+	p[69] = w.soil.breath
 	for k in _pert.size():                        # the perturbation being run (perturb())
 		p[40 + k] = _pert[k]
 	p[50] = w.control.x                           # (EvoPlay)
@@ -552,12 +559,12 @@ static func _defines() -> String:
 	d.append("#define NA %d" % EvoBrainDefs.ACTIONS.size())
 	d.append("#define NCONS %d" % EvoBrainDefs.CONSIDERATIONS)
 	var genes := {"G_PHOTO": "photo", "G_LOPT": "light_opt", "G_SPEC": "specialisation", "G_UPTAKE": "uptake", "G_BITE": "bite",
-			"G_DIGEST": "digest", "G_DIET": "diet_0", "G_SCAV": "scavenge", "G_RANGE": "sense_range",
+			"G_DIGEST": "digest", "G_SCAV": "scavenge", "G_RANGE": "sense_range",
 			"G_SMELL": "smell", "G_GROWTH": "growth",
 			"G_SEEDS": "seeds", "G_DORM": "dormant", "G_STIME": "stage_time", "G_SRES": "stage_reserve", "G_LITTER": "litter",
 			"G_MUTATION": "mutation", "G_AGING": "age_speed",
 			"G_COMMIT": "commitment", "G_THINK": "think_every", "G_MAXS": "max_size",
-			"G_MOB": "mobility", "G_FLY": "flight", "G_DEF": "defence", "G_COMP": "comp_0", "G_WIDTH": "width"}
+			"G_MOB": "mobility", "G_FLY": "flight", "G_DEF": "defence", "G_WIDTH": "width"}
 	for k in genes:
 		d.append("#define %s %d" % [k, EvoRegistry.index_of(genes[k])])
 	for inp in ["hunger", "grown", "food_near", "food_quality", "food_scent", "food_any",
@@ -580,7 +587,7 @@ static func _defines() -> String:
 	for e in EvoRegistry.ELEMENTS:
 		var col: Color = EvoRegistry.ELEMENT_COLORS[e]
 		d.append("#define EL_COL%d vec3(%f, %f, %f)" % [e, col.r, col.g, col.b])
-	return "\n".join(d) + "\n"
+	return "\n".join(d) + "\n" + EvoGenome.Body.glsl()
 
 
 # --- moving the state: GDScript <-> GPU -------------------------------------------------------
@@ -668,16 +675,10 @@ func push_all(w: EvoWorld) -> void:
 	_sc = Vector2i(w.scent.W, w.scent.H)
 	_mg = Vector2i(w.grid_movers.W, w.grid_movers.H)
 	_sg = Vector2i(w.grid_still.W, w.grid_still.H)
-	# Soil in whole units: as fine as possible, with room for 50x a fresh cell
-	var fresh: float = float(w.rules.soil_per_cell) * pow(w.soil.cell / EvoWorld.SOIL_REF, 2.0)
-	var most := maxf(fresh * 50.0, 1.0)
-	for v in w.soil.amount:
-		most = maxf(most, v * 4.0)
-	ss = minf(1000000.0, floorf(2.0e9 / most))
-	var soil := PackedInt32Array()
-	soil.resize(w.soil.amount.size())
-	for k in soil.size():
-		soil[k] = int(floor(w.soil.amount[k] * ss))
+	_movers_n = 0                                 # (what the last step drew: another state)
+	_movers_fresh = false
+	# Soil in whole units (up to 10,000 per patch)
+	var soil := _soil_bytes(w)
 	var C := N + 1
 	var ginfo := _ginfo(w)
 	var scf := w.scent.field.duplicate()
@@ -692,9 +693,9 @@ func push_all(w: EvoWorld) -> void:
 	_make_empty("qf", QCAP * QFS * 4)
 	_make_empty("qi", QCAP * QIS * 4)
 	_make_empty("qgen", QCAP * G * EvoRegistry.MAX_STAGES * 4)   # (every life stage)
-	_make("soil", soil.to_byte_array())
-	_make_empty("sdem", soil.size() * 4)
-	_make_empty("sscale", soil.size() * 4)
+	_make("soil", soil)
+	_make_empty("sdem", _soil.x * _soil.y * N * 4)
+	_make_empty("sscale", _soil.x * _soil.y * N * 4)
 	_make_empty("lai", _lg.x * _lg.y * _nl * 4)
 	_make_empty("ltab", _lg.x * _lg.y * _nl * 4)   # LDARK: darkness per cell and layer
 	_make_empty("labove", _lg.x * _lg.y * _nl * 4)
@@ -835,17 +836,76 @@ func pull_grids(w: EvoWorld) -> void:
 	w.light.restart()                             # (written here: the CPU's canopy built whole when it steps again)
 
 
-## The soil only (into w.soil.amount).
+## In "soil": what is ready for the roots, what died, then which places are under water (EvoSoil).
+func _soil_bytes(w: EvoWorld) -> PackedByteArray:
+	var s := w.soil
+	var out := PackedInt32Array()
+	var n := s.amount.size()
+	out.resize(2 * n)
+	for k in n:
+		out[k] = roundi(s.amount[k] * ss)
+		out[n + k] = roundi(s.litter[k] * ss)
+	out.append_array(s.wet)
+	var c := s.wet.size()
+	var more := PackedInt32Array()
+	more.resize(4 * c)
+	for k in c:
+		more[k] = roundi(s.made[k] * SF)
+		more[c + k] = roundi(s.moved[k] * SF)
+		more[2 * c + k] = roundi(s.power[k] * 1000.0)
+	out.append_array(more)
+	return out.to_byte_array()
+
+
+func push_soil(w: EvoWorld) -> void:
+	if lost:
+		return
+	var b := _soil_bytes(w)
+	rd.buffer_update(_buf["soil"], 0, b.size(), b)
+
+
+## The soil only (into w.soil).
 func pull_soil(w: EvoWorld) -> void:
 	if lost:
 		return
 	var soil := _read("soil").to_int32_array()
 	var a := w.soil.amount
-	if a.size() == soil.size():
-		var inv := 1.0 / ss
-		for k in soil.size():
-			a[k] = soil[k] * inv
-		w.soil.amount = a
+	var l := w.soil.litter
+	var n := a.size()
+	if soil.size() < 2 * n:
+		return
+	var inv := 1.0 / ss
+	for k in n:
+		a[k] = soil[k] * inv
+		l[k] = soil[n + k] * inv
+	w.soil.amount = a
+	w.soil.litter = l
+	var c := w.soil.wet.size()
+	var made := w.soil.made
+	var moved := w.soil.moved
+	for k in c:
+		made[k] = soil[2 * n + c + k] / SF
+		moved[k] = soil[2 * n + 2 * c + k] / SF
+	w.soil.made = made
+	w.soil.moved = moved
+
+
+## What all living hold as energy, per patch.
+func held(w: EvoWorld) -> PackedFloat32Array:
+	var c := w.soil.wet.size()
+	var out := PackedFloat32Array()
+	out.resize(c)
+	if lost:
+		return out
+	var from := (2 * w.soil.amount.size() + 4 * c) * 4
+	var none := PackedByteArray()
+	none.resize(c * 4)
+	rd.buffer_update(_buf["soil"], from, c * 4, none)
+	_run([[K_SUGAR, maxi(count, 1)]])
+	var a := _read("soil", from, c * 4).to_int32_array()
+	for k in a.size():
+		out[k] = a[k] / SE
+	return out
 
 
 ## The scent only (into w.scent.field).
@@ -1240,11 +1300,16 @@ func _soil_totals() -> PackedFloat32Array:
 	t.resize(N)
 	var acc := PackedFloat64Array()
 	acc.resize(N)
-	for c in soil.size() / N:
+	for c in _soil.x * _soil.y * 2:
 		for e in N:
 			acc[e] += soil[c * N + e]
 	for e in N:
 		t[e] = acc[e] / ss
+	var cells := _soil.x * _soil.y
+	var moved := 0.0                              # (sugar on its way between bodies and stores: EvoSoil.moved)
+	for c in cells:
+		moved += soil[cells * (2 * N + 2) + c]
+	t[0] += moved / SF
 	return t
 
 

@@ -24,14 +24,13 @@ static var pending_name := ""
 static var pending_genome := PackedFloat32Array()
 
 const GROUP_NAMES := {
-	"body": "Body", "composition": "Body make-up", "metabolism": "Energy and food",
+	"body": "Body", "metabolism": "Energy and food",
 	"senses": "Senses", "lifecycle": "Life, breeding, aging", "reproduction": "Breeding",
 	"aging": "Aging", "behaviour": "Behaviour",
 }
 const GROUP_INFO := {
 	"body": "Size, and what the body can do. Moving or flying makes it an animal: it thinks, and costs much more to simulate.",
-	"composition": "What the body is made of. Each element must come from the soil (roots) or from food: the scarcest one limits growth.",
-	"metabolism": "Where energy comes from: light (photosynthesis), food (bite + what it can digest), and how it takes elements from the soil.",
+	"metabolism": "Energy is sugar. Leaves make it from the air's carbon gas, water and light; eaters take it from other bodies. Living burns it, and growing builds the body of it.",
 	"senses": "How far it sees, and how well it smells food from afar. A bigger range costs more computing (more neighbours to look at).",
 	"lifecycle": "This life stage: how fast its stores fill (the next stage's matter, from roots or food, and its seeds), whether it makes seeds, and when it moves on (at least its min time here; then once it can pay the next body and keep that share of its store). Its children are born with the first stage's body. How many per litter, how much they vary, and when it dies of old age.",
 	"reproduction": "What it puts in each offspring, how many, and how much its children vary. They land up to its crown's radius + seed_reach / mass^(1/3) m from its centre (rule).",
@@ -66,7 +65,8 @@ var _group_btns := {}
 var _editor := VBoxContainer.new()
 var _widgets := {}                              # gene -> {ctrl, spin, label, reset}
 var _previews: Array = []
-var _comp_bar: Control
+var _makeup_box := VBoxContainer.new()          # (tab Make-up)
+var _energy_btns: Array[Button] = []            # Light, Food, Both
 var _dirty := true
 var _setting := false                           # (widgets being synced: no feedback)
 
@@ -97,7 +97,6 @@ var _env_rows := {}                             # slider / pick -> [its row's co
 # Population (EvoEquation)
 var _pop_tab: Control = null
 var _pop_light := HSlider.new()
-var _pop_soil := HSlider.new()
 var _pop_dist := HSlider.new()
 var _pop_labels: Array[Label] = []
 var _pop_verdict := Label.new()
@@ -166,8 +165,6 @@ func _ready() -> void:
 ## each time the studio opens), so they say what happens in that world.
 func use_rules(r: Dictionary) -> void:
 	rules = r.duplicate(true)
-	_pop_soil.max_value = maxf(float(rules.soil_per_cell), 30000.0)
-	_pop_soil.value = float(rules.soil_per_cell)
 	_sync_widgets()                               # (the lifespan next to the aging speed)
 	_dirty = true
 
@@ -598,7 +595,7 @@ func _show_group(group: String) -> void:
 		c.queue_free()
 	_widgets.clear()
 	_previews.clear()
-	_comp_bar = null
+	_energy_btns.clear()
 	var title := Label.new()
 	title.text = GROUP_NAMES.get(group, group)
 	title.add_theme_font_size_override("font_size", 17)
@@ -609,11 +606,10 @@ func _show_group(group: String) -> void:
 	info.modulate = EvoTheme.DIM
 	_editor.add_child(info)
 	_editor.add_child(HSeparator.new())
-	if group == "composition":
-		_comp_bar = CompBar.new()
-		_comp_bar.studio = self
-		_editor.add_child(_comp_bar)
 	var parts: Array = MERGED.get(group, [group])
+	if group == "metabolism":
+		_energy_page()
+		parts = []
 	for gp in parts:
 		if parts.size() > 1:                      # a merged tab: a small heading per part
 			var h := Label.new()
@@ -627,6 +623,92 @@ func _show_group(group: String) -> void:
 		for a in EvoBrainDefs.ACTIONS.size():
 			_editor.add_child(_action_card(a))
 	_sync_widgets()
+
+
+## Energy and food: what it lives on (light, food, both), then only the genes that matter for it (_show_needed).
+const ENERGY_PAGE := [
+	["Light", ["photo", "light_opt", "specialisation"]],
+	["Food", ["bite", "scavenge", "digest"]],
+	["From the ground", ["uptake"]],
+]
+const ENERGY_TYPES := [["Light", 0.8, 0.0, "Leaves: it makes its own sugar"], ["Food", 0.0, 0.5, "It eats other bodies, living or dead"],
+	["Both", 0.5, 0.3, "Leaves, and it eats too"]]
+
+
+func _energy_page() -> void:
+	var row := HBoxContainer.new()
+	var l := _text("It lives on")
+	l.custom_minimum_size.x = 180
+	row.add_child(l)
+	for t in ENERGY_TYPES:
+		var b := _btn(t[0], t[3], func():
+			_set_gene(EvoRegistry.index_of("photo"), t[1], true)
+			_set_gene(EvoRegistry.index_of("bite"), t[2], true))
+		b.toggle_mode = true
+		b.custom_minimum_size.x = 64
+		row.add_child(b)
+		_energy_btns.append(b)
+	_editor.add_child(row)
+	for part in ENERGY_PAGE:
+		var h := _text(part[0], EvoTheme.ACCENT, 14)
+		_editor.add_child(h)
+		for id in part[1]:
+			_gene_row(_editor, EvoRegistry.index_of(id))
+	_editor.add_child(_text("Its roots bring water and nitrogen. Carbon comes from the air, through its leaves, or from what it eats. " +
+			"What its body is made of: tab Make-up, on the right.", EvoTheme.DIM, 12, true))
+
+
+## Hides the genes that do nothing without leaves, or without a mouth.
+func _show_needed() -> void:
+	if _energy_btns.is_empty():
+		return
+	var leaves := EvoCosts.gene(genome, "photo") > 0.05
+	var eats := EvoCosts.gene(genome, "bite") > 0.05
+	for r in [["light_opt", leaves], ["specialisation", leaves], ["scavenge", eats], ["digest", eats]]:
+		var w: Dictionary = _widgets.get(EvoRegistry.index_of(r[0]), {})
+		if w.has("row"):
+			w["row"].visible = r[1]
+	_energy_btns[0].set_pressed_no_signal(leaves and not eats)
+	_energy_btns[1].set_pressed_no_signal(eats and not leaves)
+	_energy_btns[2].set_pressed_no_signal(leaves and eats)
+
+
+## Tab Make-up: the tissues, what they are made of, and the reactions of the planet's cycles it does.
+func _update_makeup(d: Dictionary) -> void:
+	_clear(_makeup_box)
+	var Body := EvoGenome.Body
+	var tis := EvoGenome.tissues(design)
+	var comp := EvoGenome.composition(design)
+	_makeup_box.add_child(_text("Not chosen: it follows from its height, what it lives on, and how it moves, in its last life stage.", EvoTheme.DIM, 13, true))
+	_makeup_box.add_child(_text("Tissues", EvoTheme.ACCENT, 14))
+	for k in Body.TISSUES.size():
+		if tis[k] > 0.001:
+			_pbar(_makeup_box, Body.TISSUES[k][0], tis[k], "%d %%" % roundi(tis[k] * 100.0), Body.TINTS[k], Body.TISSUES[k][3])
+	_makeup_box.add_child(_text("So its body is", EvoTheme.ACCENT, 14))
+	for e in EvoRegistry.ELEMENTS:
+		if comp[e] > 1e-6:
+			_pbar(_makeup_box, EvoRegistry.ELEMENT_NAMES[e], comp[e], "%.1f %%" % (comp[e] * 100.0), EvoRegistry.ELEMENT_COLORS[e],
+					["As sugar and wood (CH2O)", "Water (H2O)", "As ammonia built into protein (NH3)", ""][e])
+	var each := maxf(float(rules.get("sugar_energy", 4.0)), 1e-3)
+	var makes: float = d["light_in"] / each
+	var eaten: float = d["food_in"] / each
+	var burns: float = d["out"] / each
+	_makeup_box.add_child(_text("Its reactions, per second (this life stage, in the light of the Costs tab)", EvoTheme.ACCENT, 14, true))
+	var top := maxf(maxf(makes + eaten, burns), 1e-6)
+	if makes > 1e-4:
+		_makeup_box.add_child(_text("Leaves:  CO2 + H2O + light  →  CH2O + O2", Color.WHITE, 13))
+		_bar(_makeup_box, "Sugar made", makes, top, Color(0.45, 0.8, 0.4), true)
+	if eaten > 1e-4:
+		_bar(_makeup_box, "Sugar from food", eaten, top, Color(0.95, 0.7, 0.35), true)
+	_makeup_box.add_child(_text("Living:  CH2O + O2  →  CO2 + H2O", Color.WHITE, 13))
+	_bar(_makeup_box, "Sugar burnt", burns, top, Color(0.9, 0.5, 0.45), false)
+	var net := makes - burns
+	_makeup_box.add_child(_text("So the air: carbon gas %+.3f, oxygen %+.3f units per second." % [-net, net],
+			EvoTheme.GOOD if net >= 0.0 else EvoTheme.DIM, 13, true))
+	if makes > 1e-4:
+		_makeup_box.add_child(_text("Water its leaves let out: up to %.2f units per second (dry air)." % (makes * float(rules.get("transpiration", 4.0))), EvoTheme.DIM, 13, true))
+	_makeup_box.add_child(_text("To build 1 kg of itself: %.2f sugar, %.2f water, %.3f nitrogen." % [comp[0], comp[1], comp[2]], EvoTheme.DIM, 13, true))
+	_makeup_box.add_child(_text("With little carbon gas its leaves make less; with little oxygen, living costs more.", EvoTheme.DIM, 13, true))
 
 
 ## One gene: name (gold when it differs from the default), slider + number, or a drop-down
@@ -729,8 +811,7 @@ func _set_gene(k: int, v: float, sync := false) -> void:
 		_sync_one(k)
 	for p in _previews:
 		p.queue_redraw()
-	if _comp_bar != null:
-		_comp_bar.queue_redraw()
+	_show_needed()
 	_dirty = true
 
 
@@ -739,8 +820,7 @@ func _sync_widgets() -> void:
 		_sync_one(k)
 	for p in _previews:
 		p.queue_redraw()
-	if _comp_bar != null:
-		_comp_bar.queue_redraw()
+	_show_needed()
 
 
 func _sync_one(k: int) -> void:
@@ -863,6 +943,14 @@ func _build_sheet() -> Control:
 	lb.add_child(_life_chart)
 	lb.add_child(_life_box)
 	col.add_child(_section("Its life, alone (fresh soil, the light above)", lb))
+	# Make-up: what its body is made of, and its reactions
+	var mscroll := ScrollContainer.new()
+	mscroll.name = "Make-up"
+	mscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(mscroll)
+	_makeup_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_makeup_box.add_theme_constant_override("separation", 5)
+	mscroll.add_child(_makeup_box)
 	# Warnings: a tab of their own (their text no longer moves the Costs page); its title
 	# says how many
 	var wscroll := ScrollContainer.new()
@@ -883,7 +971,7 @@ func _build_sheet() -> Control:
 	return panel
 
 
-## Population: the design as an equation (EvoEquation), with its place to try: light, soil,
+## Population: the design as an equation (EvoEquation), with its place to try: light,
 ## disturbance.
 func _build_population() -> Control:
 	var scroll := ScrollContainer.new()
@@ -900,16 +988,10 @@ func _build_population() -> Control:
 	_pop_light.max_value = 1.0
 	_pop_light.step = 0.01
 	_pop_light.value = 1.0
-	_pop_soil.min_value = 1.0
-	_pop_soil.max_value = maxf(float(rules.soil_per_cell), 30000.0)
-	_pop_soil.step = 1.0
-	_pop_soil.exp_edit = true
-	_pop_soil.value = float(rules.soil_per_cell)
 	_pop_dist.min_value = 0.0                     # (0: none, then DIST_MIN .. DIST_MAX per s, each step the same factor)
 	_pop_dist.max_value = 1.0
 	_pop_dist.step = 0.005
 	for r in [["Light", _pop_light, "Light reaching its seeds and leaves: 1 full sun, 0.22 under one crown, 0.05 under two"],
-			["Soil", _pop_soil, "Of each element per 4 x 4 m of ground, at the start (rule soil_per_cell)"],
 			["Disturbance", _pop_dist, "D: the share of its plants killed each second, at random, whatever their size (the perturbations of a world, on average)"]]:
 		var l := _text(r[0])
 		l.custom_minimum_size.x = 100
@@ -952,7 +1034,7 @@ func _build_population() -> Control:
 	col.add_child(_section("With other species", mix))
 	_show_mix()
 	col.add_child(_text("Estimated from its genes, without running a world. r is its best: every seed that gets its light lives. " +
-			"Around its limit (D near r) chance decides. Not counted: animals, and the time to spread across the ground.",
+			"Around its limit (D near r) chance decides. Not counted: what the planet runs short of, animals, and the time to spread across the ground.",
 			EvoTheme.DIM, 12, true))
 	return scroll
 
@@ -1001,7 +1083,7 @@ func _mix_changed() -> void:
 func _update_mix() -> void:
 	if _mix_task >= 0 or _mix_names.is_empty() or _pop_tab == null or not _pop_tab.visible:
 		return
-	var env := {"light": _pop_light.value, "soil": _pop_soil.value, "D": _disturbance()}
+	var env := {"light": _pop_light.value, "D": _disturbance()}
 	var designs := [design.duplicate()]
 	designs.append_array(_mix_designs.duplicate())
 	var key := [designs, rules.duplicate(true), env]
@@ -1065,12 +1147,11 @@ func _update_population() -> void:
 	_update_mix()
 	var D := _disturbance()
 	_pop_labels[0].text = "%.2f" % _pop_light.value
-	_pop_labels[1].text = "%d" % int(_pop_soil.value)
-	_pop_labels[2].text = "none" if D <= 0.0 else "%.2f %% per s" % (D * 100.0)
-	var key := [design, rules.duplicate(), _pop_light.value, _pop_soil.value]
+	_pop_labels[1].text = "none" if D <= 0.0 else "%.2f %% per s" % (D * 100.0)
+	var key := [design, rules.duplicate(), _pop_light.value]
 	if _pop_key != key:                           # (its life is run again only for a new design or place)
 		_pop_key = key
-		_pop_base = EvoEquation.values(design, rules, {"light": _pop_light.value, "soil": _pop_soil.value})
+		_pop_base = EvoEquation.values(design, rules, {"light": _pop_light.value})
 	var v := EvoEquation.disturbed(_pop_base, D)
 	_pop_chart.data = v
 	_pop_chart.queue_redraw()
@@ -1091,9 +1172,8 @@ func _update_population() -> void:
 	_pop_verdict.add_theme_color_override("font_color", EvoTheme.BAD if v.N <= 0.0 else (EvoTheme.ACCENT if x > EvoEquation.AT_RISK else EvoTheme.GOOD))
 	for r in [
 			["r, growth when rare", "%.3f per s (doubles in %.0f s)" % [v.r, log(2.0) / maxf(v.r, 1e-9)], "Its growth when alone with all the room (Euler-Lotka: from its age at first seeds and its seeds per second). High: quick to fill gaps (r-type)"],
-			["K, when full", "%s adults per 100 m²" % _short(v.K * 100.0), "Adults the ground holds: 1 / K = 1 / K space + 1 / K soil"],
+			["K, when full", "%s adults per 100 m²" % _short(v.K * 100.0), "Adults the ground holds, where the planet gives all they need"],
 			["   by space", _short(v.K_space * 100.0), "Adults' crowns cover about %.0f %% of the ground: their solid tops can't overlap. An adult's crown: %.2f m²" % [EvoEquation.PACK * 100.0, v.crown]],
-			["   by soil", _short(v.K_soil * 100.0), "What this ground's matter could build, young plants included"],
 			["Settles at", "%s adults per 100 m²" % _short(v.N * 100.0), "K x (1 − D / r)"],
 			["Most disturbance", "%.1f %% per s (= r)" % (v.r * 100.0), "Killed faster than this, it is lost; some designs from about 0.7 of it"],
 			["First seeds at", "%.0f s" % v.T, "T: how long a seed takes to make seeds. Short: stands disturbance"],
@@ -1232,7 +1312,7 @@ func _update_stage_costs(env: Dictionary, lf: Dictionary) -> void:
 	for r in [["Gains", ["in"], "Light and food"],
 			["Leaves", ["leaves", "growth_upkeep", "damage", "side"], "All its leaves cost: upkeep, growth capacity, shape (x its aging speed's saving)"],
 			["Body upkeep", ["body"], "Keeping its body alive"],
-			["Defence, moving", ["defence", "motion"], "Its defence, and moving or flying"]]:
+			["Moving", ["motion"], "Moving or flying"]]:
 		var v := PackedFloat32Array()
 		var most := 0.0
 		for d in rates:
@@ -1286,6 +1366,7 @@ func _update_costs() -> void:
 	var env := _env()
 	var en := EvoCosts.energy(design, rules, env)   # (the whole design; its parts per second: the shown stage's)
 	var nu := EvoCosts.nutrients(design, rules, env)
+	_update_makeup(en)
 	var cp := EvoCosts.compute(genome)
 	var lf := EvoCosts.life(design, rules, env, 0.25, _life_run())
 	var warns := EvoCosts.warnings(design, rules, env)
@@ -1403,7 +1484,6 @@ func _update_costs() -> void:
 			lg.add_child(cell)
 		_energy_box.add_child(lg)
 	_bar(_energy_box, "Body upkeep", d["body"], top, Color(0.7, 0.7, 0.75), false)
-	_bar(_energy_box, "Defence", d["defence"], top, Color(0.6, 0.6, 0.9), false)
 	_bar(_energy_box, "Moving / flying", d["motion"], top, Color(0.9, 0.6, 0.8), false)
 	var net: float = d["net"]
 	if at >= 0 or full:
@@ -1483,11 +1563,10 @@ func _update_costs() -> void:
 	# Nutrients: a row per element
 	_clear(_nutr_box)
 	var grid := GridContainer.new()
-	grid.columns = 5
+	grid.columns = 4
 	grid.add_theme_constant_override("h_separation", 14)
 	var heads := [["", ""], ["adult", "In the adult body"], ["offspring", "In each offspring"],
-			["breeding", "Given away per breeding (the whole litter)"],
-			["soil m²", "Fresh soil (m²) holding what the adult body needs (gold: the most)"]]
+			["breeding", "Given away per breeding (the whole litter)"]]
 	for h in heads:
 		var hl := _text(h[0], EvoTheme.DIM)
 		hl.tooltip_text = h[1]
@@ -1496,19 +1575,16 @@ func _update_costs() -> void:
 	for e in EvoRegistry.ELEMENTS:
 		var name_l := _text("● " + EvoRegistry.ELEMENT_NAMES[e], EvoRegistry.ELEMENT_COLORS[e])
 		grid.add_child(name_l)
-		var short: bool = nu["adult"][e] > nu["cell_holds"] and EvoCosts.gene(genome, "uptake") > 0.0 and not eats
-		grid.add_child(_text("%.2f" % nu["adult"][e], EvoTheme.BAD if short else Color.WHITE))
+		grid.add_child(_text("%.2f" % nu["adult"][e]))
 		grid.add_child(_text("%.3f" % nu["offspring"][e]))
 		grid.add_child(_text("%.3f" % nu["breeding"][e]))
-		grid.add_child(_text("%.1f" % nu["soil_m2"][e], EvoTheme.ACCENT if e == nu["limiting"] else Color.WHITE))
 	_nutr_box.add_child(grid)
-	var src := "its roots (up to %.2f / s; they reach one 4 x 4 m soil cell, %.1f of each element when fresh)" % [
-			nu["uptake_per_s"], nu["cell_holds"]]
+	var src := "its roots (water and nitrogen, up to %.2f / s) and its own sugar (carbon)" % nu["uptake_per_s"]
 	if eats and EvoCosts.gene(genome, "uptake") <= 0.0:
 		src = "its food (what it bites builds its body)"
 	elif eats:
 		src += " and its food"
-	_nutr_box.add_child(_text("Taken from %s. Scarcest for it: %s." % [src, EvoRegistry.ELEMENT_NAMES[nu["limiting"]]], EvoTheme.DIM, 13, true))
+	_nutr_box.add_child(_text("Taken from %s." % src, EvoTheme.DIM, 13, true))
 
 	# Compute
 	_clear(_comp_box)
@@ -1689,7 +1765,7 @@ func _update_glance(lf: Dictionary, plant: bool) -> void:
 				["body", "up_body", "Its body's upkeep (rule upkeep_base; a plant pays none)"],
 				["growth upkeep", "up_growth", "Its growth capacity, always (rule growth_upkeep x growth gene x leaf area x best light)"],
 				["shape", "up_shape", "How far it is from the best height for its width (working leaves x shape_strictness x ln(height / best height)²; best height = shape_height x width^shape_slope)"],
-				["defence, moving", "up_other", "Defence, moving and flying"]]:
+				["moving", "up_other", "Moving and flying"]]:
 			var v: float = b[r[1]]
 			if v > 1e-6:
 				_pbar(_glance_box, "    " + r[0], v / need, "%.0f  (%d%%)" % [v, roundi(100.0 * v / need)], Color(0.6, 0.6, 0.65), r[2])
@@ -1882,6 +1958,7 @@ func _build_bench() -> Control:
 
 func _bench_reset() -> void:
 	_bench = EvoWorld.new(randi() % 100000, BENCH_SIZE)
+	_bench.soil.plenty = true
 	_bench.set_rules(rules)                       # (the shown world's rules)
 	var c := BENCH_SIZE * 0.5
 	var at := Vector3(c.x, 0, c.y)
@@ -2054,26 +2131,6 @@ class Bar extends Control:
 	func _draw() -> void:
 		draw_rect(Rect2(0, 3, size.x, size.y - 6), Color(1, 1, 1, 0.06))
 		draw_rect(Rect2(0, 3, size.x * frac, size.y - 6), color)
-
-
-## The body's make-up as one bar of the element colours.
-class CompBar extends Control:
-	var studio: EvoDesignStudio
-
-	func _ready() -> void:
-		custom_minimum_size = Vector2(0, 26)
-
-	func _draw() -> void:
-		var comp := EvoGenome.composition(studio.genome)
-		var x := 0.0
-		for e in EvoRegistry.ELEMENTS:
-			var w := comp[e] * size.x
-			draw_rect(Rect2(x, 0, w, size.y), EvoRegistry.ELEMENT_COLORS[e])
-			if w > 40:
-				draw_string(get_theme_default_font(), Vector2(x + 6, size.y * 0.7),
-						"%s %d%%" % [EvoRegistry.ELEMENT_NAMES[e], roundi(comp[e] * 100.0)],
-						HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0, 0, 0, 0.8))
-			x += w
 
 
 ## A consideration's curve (input 0..1 -> score 0..1).

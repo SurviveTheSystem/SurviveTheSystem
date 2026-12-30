@@ -1,18 +1,14 @@
 extends PanelContainer
-## The main scene's Cycles tab: Earth's cycles as they turn on the small 3D planet (EvoPlanetChemistry,
-## EvoPlanetRulesGpu, scene evo_living_planet.tscn), which runs here without being drawn, beside the lab's worlds,
-## only while the tab is open. The worlds' own life doesn't take part in it.
-## With `watch` it runs nothing: it shows the planet it is given (EvoTrackPanel).
+## The main scene's Cycles tab: Earth's cycles as they turn on the shown world's planet (EvoPlanetChemistry,
+## EvoPlanetRulesGpu), its life included. It runs nothing: it shows the planet it is given (follow, count).
+## Also in the terrain editor, on its running planet (EvoTrackPanel).
 
-const Blocks := preload("res://evo/core/evo_blocks.gd")
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
-const PlanetView := preload("res://evo/view/evo_planet_view.gd")
 const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
 const UP := -1                                 # as a count: water that goes up (rain + what the air gained)
 ## Counts of EvoPlanetRulesGpu that are no reactions
 enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND, LEACH }
 const OVER := 400                              # steps the numbers are an average of
-const SEEDS := 0.03                            # part of the ground sown at the start
 ## name, colour, what is counted, places, moves.
 ##   place   text, slot of EvoPlanetChemistry (-1: none), where (0-1), number of `air` that says how much (-1: not known)
 ##   move    from, to, text, [place in EvoPlanetRulesGpu's counts, units each]..., way: 1 out, -1 back, 0 aside
@@ -60,26 +56,29 @@ const GREY := Color(1, 1, 1, 0.35)
 static var LOOPS := _awake()                   # EVERY, without the places and steps that are asleep (EvoPlanetChemistry.ASLEEP)
 
 signal picked(k: int)                           # another cycle
+signal map(e: int)                              # full: colour the ground by this element, -1: no
 
-var watch := false
+const PLACES := ["Air", "Open water", "Ground", "Dead matter", "Living things"]
+const FROM := [4, 0, 1, 2, 3]                  # per place: its part of EvoPlanetRulesGpu.tally
+const PLACE_TIPS := ["The gases, and what floats in the air", "Seas, puddles and rain on the ground, with all that is in it", "The blocks, with the water in them",
+		"What lies on the ground and rots", "Plants, animals, their seeds and corpses, and what their roots have ready",
+		"Part of the open water and the ground above: it travels with the water"]
+
+var full := false                              # also: where the element is, and its map (the terrain editor's panel has its own)
+var per_second := 0.0                          # planet's steps in a second of the world, if known
+
 var amounts := PackedInt64Array()              # units of each slot on the whole planet, if known
 var loop := 1                                  # the one drawn
-var world: RefCounted = null                   # EvoBlocks
 var stuff: RefCounted = null
 var gpu: RefCounted = null
-var going := true
-var rate := 30.0                               # steps per second
-
-var _mm: MultiMesh = null                      # (where the card would draw the plants)
-var _next: RefCounted = null
-var _next_stuff: RefCounted = null
-var _bytes := PackedByteArray()
-var _task := -1
-var _behind := 0.0
-var _wait := 0.0
 var _seen: Array = []                          # [step, counts, vapour], over the last OVER steps
 var _per := PackedFloat64Array()               # per count: times per step; the last one: water that goes up
 
+var _where := GridContainer.new()              # full: per place, how much
+var _where_name := Label.new()
+var _on_map := CheckBox.new()
+var _renew := Label.new()
+var _past: Array = []                          # [step, per place its units per slot], over the last OVER steps
 var _said := Label.new()
 var _rows: Array[Button] = []                  # per loop
 var _wheel := Control.new()
@@ -113,7 +112,7 @@ static func _awake() -> Array:
 				m[0] = to[m[0]]
 				m[1] = to[m[1]]
 				moves.append(m)
-		if places.size() == 3:                       # (one at the top, two below, whichever are left)
+		if places.size() == 3 and l[3].size() > 3:                       # (one at the top, two below, whichever are left)
 			for i in 2:
 				places[i + 1][2] = 0.2 + 0.6 * i
 				places[i + 1][3] = 0.75
@@ -134,36 +133,6 @@ func _ready() -> void:
 	m.add_theme_constant_override("margin_right", 10)
 	s.add_child(m)
 	m.add_child(v)
-	var note := Label.new()
-	note.text = "On a second planet, hidden, with simple plants. It settles after about 2,000 steps."
-	note.tooltip_text = "The planet of evo_living_planet.tscn runs beside your world, only while this tab is open"
-	note.mouse_filter = MOUSE_FILTER_STOP
-	note.add_theme_font_size_override("font_size", 11)
-	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	note.custom_minimum_size.x = 300
-	note.modulate = EvoTheme.DIM
-	v.add_child(note)
-	note.visible = not watch
-	var row := HBoxContainer.new()
-	row.visible = not watch
-	v.add_child(row)
-	_run.text = "Run"
-	_run.button_pressed = true
-	_run.toggled.connect(func(on): going = on)
-	row.add_child(_run)
-	var speed := OptionButton.new()
-	for x in [10, 30, 60]:
-		speed.add_item("%d steps/s" % x)
-		speed.set_item_metadata(-1, float(x))
-	speed.select(1)
-	speed.tooltip_text = "Faster: your world may slow down"
-	speed.item_selected.connect(func(k): rate = speed.get_item_metadata(k))
-	row.add_child(speed)
-	var again := Button.new()
-	again.text = "Start again"
-	again.tooltip_text = "A new planet, with new seeds"
-	again.pressed.connect(make)
-	row.add_child(again)
 	_said.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(_said)
 	var g := GridContainer.new()
@@ -190,6 +159,8 @@ func _ready() -> void:
 		b.pressed.connect(show_loop.bind(k))
 		g.add_child(b)
 		_rows.append(b)
+	if full:
+		_build_where(v)
 	v.add_child(_name)
 	_wheel.custom_minimum_size = Vector2(300, 188)
 	_wheel.draw.connect(_draw_wheel)
@@ -198,19 +169,133 @@ func _ready() -> void:
 	_moves.add_theme_constant_override("h_separation", 12)
 	_moves.add_theme_constant_override("v_separation", 0)
 	v.add_child(_moves)
-	visibility_changed.connect(func():
-		if not watch and is_visible_in_tree() and world == null and _task < 0:
-			make())
+	_renew.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_renew.custom_minimum_size.x = 300
+	_renew.modulate = EvoTheme.DIM
+	_renew.visible = full
+	v.add_child(_renew)
 	show_loop(loop)
 
 
-func _exit_tree() -> void:
-	if _task >= 0:
-		WorkerThreadPool.wait_for_task_completion(_task)
-		_task = -1
-	if gpu != null and not watch:
-		gpu.free_all()
-	gpu = null
+func _build_where(v: Control) -> void:
+	var row := HBoxContainer.new()
+	v.add_child(row)
+	_where_name.size_flags_horizontal = SIZE_EXPAND_FILL
+	row.add_child(_where_name)
+	_on_map.text = "Show on the map"
+	_on_map.tooltip_text = "Colours the ground by how much of this element its top block holds"
+	_on_map.focus_mode = FOCUS_NONE
+	_on_map.toggled.connect(func(on: bool): map.emit(OF[loop] if on else -1))
+	row.add_child(_on_map)
+	_where.columns = 4
+	_where.add_theme_constant_override("h_separation", 12)
+	_where.add_theme_constant_override("v_separation", 0)
+	v.add_child(_where)
+	for t in ["Where", "Amount", "Share", "Change / step"]:
+		var l := _text(t, _where, t != "Where")
+		l.modulate = EvoTheme.DIM
+	_where.get_child(3).custom_minimum_size.x = 100
+	for k in PLACES.size() + 1:
+		var l := _text(PLACES[k] if k < PLACES.size() else "Dissolved in water", _where)
+		l.size_flags_horizontal = SIZE_EXPAND_FILL
+		l.mouse_filter = MOUSE_FILTER_PASS
+		l.tooltip_text = PLACE_TIPS[k]
+		for i in 3:
+			_text("…", _where, true)
+		if k == PLACES.size():
+			for i in 4:
+				_where.get_child(-1 - i).modulate = EvoTheme.DIM
+
+
+## What there is at step `at`: a tally of the planet (EvoPlanetRulesGpu), and the units living things hold, per slot.
+func take(at: int, parts: Array, living: PackedInt64Array) -> void:
+	var row: Array = []
+	amounts = PackedInt64Array()
+	amounts.resize(Stuff.ALL)
+	for p in FROM:
+		var u: PackedInt64Array = parts[p].duplicate()
+		if p == 3:
+			for s in living.size():
+				u[s] += living[s]
+		row.append(u)
+		for s in Stuff.ALL:
+			amounts[s] += u[s]
+	if not _past.is_empty() and _past[-1][0] >= at:  # (changed by hand while paused)
+		_past.clear()
+	_past.append([at, row])
+	while _past.size() > 2 and _past[1][0] <= at - OVER:
+		_past.pop_front()
+	_show()
+
+
+## Of the element of the loop drawn: how many (atoms; water: molecules) these units hold. carried: only what is dissolved.
+func _of(u: PackedInt64Array, carried := false) -> int:
+	if loop == 0:
+		return 0 if carried else u[Stuff.SEA]
+	var v := 0
+	for s in range(Stuff.LOST if carried else 0, Stuff.ALL):
+		var has: Array = Stuff.EARTH_HAS[s]
+		if OF[loop] < has.size():
+			v += u[s] * has[OF[loop]]
+	return v
+
+
+## [amount, change per step] per place, then dissolved. Empty: not known yet.
+func where() -> Array:
+	var out: Array = []
+	if _past.is_empty():
+		return out
+	var a: Array = _past[0]
+	var b: Array = _past[-1]
+	for k in PLACES.size() + 1:
+		var v := [0, 0]
+		for i in 2:
+			var row: Array = [a, b][i][1]
+			v[i] = _of(row[k]) if k < PLACES.size() else _of(row[1], true) + _of(row[2], true)
+		out.append([v[1], float(v[1] - v[0]) / (b[0] - a[0]) if b[0] > a[0] else 0.0])
+	return out
+
+
+func _show_where() -> void:
+	var what: String = LOOPS[loop][2].get_slice(",", 0).get_slice(" (", 0)
+	_where_name.text = "Where the %s is" % LOOPS[loop][0].to_lower()
+	_where_name.tooltip_text = "Counted in " + ("atoms" if loop > 0 else what)
+	_where_name.add_theme_color_override("font_color", LOOPS[loop][1])
+	var w := where()
+	var all := 0
+	for k in PLACES.size():
+		all += w[k][0] if not w.is_empty() else 0
+	for k in PLACES.size() + 1:
+		var o := (k + 1) * 4
+		if w.is_empty():
+			for i in 3:
+				_where.get_child(o + 1 + i).text = "…"
+			continue
+		_where.get_child(o + 1).text = much(w[k][0])
+		var part: float = 100.0 * w[k][0] / maxi(all, 1)
+		_where.get_child(o + 2).text = "%.0f %%" % part if part >= 1.0 or part == 0.0 else "< 1 %"
+		_where.get_child(o + 3).text = ("+" if w[k][1] > 0.0 else "−" if w[k][1] < 0.0 else "") + few(absf(w[k][1]))
+	# How long the air's part lasts at this speed
+	_renew.text = ""
+	for i in LOOPS[loop][3].size():
+		var p: Array = LOOPS[loop][3][i]
+		if p[4] < 0 or gpu == null:
+			continue
+		var out := 0.0
+		var in_ := 0.0
+		for m in LOOPS[loop][4]:
+			out += amount(m) if m[0] == i else 0.0
+			in_ += amount(m) if m[1] == i else 0.0
+		var held: float = float(gpu.air[p[4]]) * (1 if loop == 0 else Stuff.EARTH_HAS[p[4]][OF[loop]])
+		if maxf(in_, out) > 0.0 and held > 0.0:
+			var steps := held / maxf(in_, out)
+			_renew.text = "At this speed, all the %s of the air is replaced in %s steps%s" % [LOOPS[loop][0].to_lower(), much(roundi(steps)),
+					" (%s of the world's time)" % _time(steps / per_second) if per_second > 0.0 else ""]
+		break
+
+
+static func _time(s: float) -> String:
+	return "%.0f s" % s if s < 90.0 else ("%.0f min" % (s / 60.0) if s < 5400.0 else "%.1f h" % (s / 3600.0))
 
 
 ## The planet to show.
@@ -219,67 +304,9 @@ func follow(g: RefCounted, s: RefCounted) -> void:
 	stuff = s
 	amounts = PackedInt64Array()
 	_seen.clear()
+	_past.clear()
 	_per.clear()
 	_show()
-
-
-## A new planet, on a thread.
-func make() -> void:
-	if _task >= 0:
-		return
-	_said.text = "Making the planet…"
-	_next = Blocks.new()
-	var w := _next
-	var s := randi() % 100000
-	_task = WorkerThreadPool.add_task(func():
-		_next_stuff = Stuff.earth(Stuff.USUAL)
-		for u in _next_stuff.ground():
-			w.blocks.append(_next_stuff.seen(u))
-		w.make(1.0, null, s, 0.3)
-		_bytes = w.bytes())
-
-
-func _take() -> void:
-	WorkerThreadPool.wait_for_task_completion(_task)
-	_task = -1
-	if gpu != null:
-		gpu.free_all()
-	world = _next
-	stuff = _next_stuff
-	_mm = PlanetView.no_plants(world.n)
-	gpu = StuffGpu.new(world, _bytes, _mm.get_rid(), stuff)
-	_bytes = PackedByteArray()
-	_seen.clear()
-	_per.clear()
-	if gpu.error != "":
-		_said.text = "It can't run here: " + gpu.error
-		gpu = null
-		return
-	gpu.sow(SEEDS)
-	show_loop(loop)
-
-
-func _process(d: float) -> void:
-	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
-		_take()
-	if watch or gpu == null or not is_visible_in_tree():
-		return
-	if going:
-		_behind = minf(_behind + minf(d, 0.05) * rate, 3.0)      # (too slow: it falls behind rather than freezes)
-		var count := int(_behind)
-		_behind -= count
-		if count > 0:
-			gpu.run(count)
-	_wait -= d
-	if _wait > 0.0:
-		return
-	_wait = 0.25
-	var mine := gpu
-	var at: int = gpu.steps
-	gpu.ask("air", func(b: PackedByteArray):
-		mine.air = b.to_int32_array()
-		if mine == gpu:
-			count(at))
 
 
 ## What happened per step, from the counts of the card.
@@ -321,7 +348,7 @@ func show_loop(k: int) -> void:
 	loop = k
 	for i in _rows.size():
 		_rows[i].set_pressed_no_signal(i == k)
-	_name.text = "%s, in %s per step" % [LOOPS[k][0], LOOPS[k][2]]
+	_name.text = "%s%s, in %s per step" % [LOOPS[k][0], ": how fast it moves" if full else "", LOOPS[k][2]]
 	_name.add_theme_color_override("font_color", LOOPS[k][1])
 	for c in _moves.get_children():
 		_moves.remove_child(c)
@@ -334,11 +361,13 @@ func show_loop(k: int) -> void:
 		_text("", _moves, true)
 	_show()
 	picked.emit(k)
+	if _on_map.button_pressed:
+		map.emit(OF[k])
 
 
 func _show() -> void:
 	if gpu != null:
-		_said.text = "Step %d  ·  %s plants  ·  average of the last %d steps" % [gpu.steps, much(gpu.air[20]),
+		_said.text = "Step %d%s  ·  average of the last %d steps" % [gpu.steps, "" if full else "  ·  %s plants" % much(gpu.air[20]),
 				_seen[-1][0] - _seen[0][0] if not _seen.is_empty() else 0]
 	for k in LOOPS.size():
 		var w := ways(k)
@@ -346,6 +375,8 @@ func _show() -> void:
 		_rows[k].text = "%s\n%s" % [LOOPS[k][0], "later" if asleep(k) else "–" if k == SILICON or top <= 0.0 else "%.0f %% back" % (100.0 * minf(w[0], w[1]) / top)]
 	for i in LOOPS[loop][4].size():
 		_moves.get_child(i * 3 + 2).text = few(amount(LOOPS[loop][4][i]))
+	if full and _where.get_child_count() > 0:
+		_show_where()
 	_wheel.queue_redraw()
 
 

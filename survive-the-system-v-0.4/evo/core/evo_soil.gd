@@ -1,26 +1,51 @@
 class_name EvoSoil
-## The ground: a 2D grid (x, z) holding an amount of each element per cell, plus light.
-## Plants take elements from it, dead bodies give them back: matter is conserved.
+## What lies between a world's life and its planet (EvoPlanetLink moves it): per patch of ground,
+## what the roots there have ready, and what died there and still has to go into the ground. All of it
+## came out of the planet's blocks and air, or goes back to them: matter is conserved.
+## Always SIDE x SIDE patches, each over 4 x 4 of the planet's columns.
+##
+##   carbon     CH2O: only what died (plants make their own, EvoBody)
+##   water      H2O
+##   nitrogen   NH3
+##   rock       SiO2 (no body has any for now)
+## And the sugar of the living, which is their energy: what leaves made here, what became body or came out of
+## food, and how much of it the air and the water here let them make.
 
 const N := EvoRegistry.ELEMENTS
+const SIDE := 64
+const PLENTY := 1e6
 
-var size := Vector2(200, 200)                  # world size (x, z)
-var cell := 4.0                                # cell size
-var W := 0
-var H := 0
-var amount := PackedFloat32Array()             # N per cell
-var light := 1.0                               # 0..1 (day / night later)
+var size := Vector2(256, 256)                  # world size (x, z)
+var cell := 4.0                                # a patch's side (m)
+var W := SIDE
+var H := SIDE
+var amount := PackedFloat32Array()             # ready for the roots: N per patch
+var litter := PackedFloat32Array()             # on its way to the ground: N per patch
+var wet := PackedInt32Array()                  # per patch: which of its 16 columns are under water, as bits
+var made := PackedFloat32Array()               # per patch: sugar its leaves made since the last trade (units)
+var moved := PackedFloat32Array()              # ...sugar that came out of food, less what was built into bodies
+var power := PackedFloat32Array()              # ...what leaves make here, x this (EvoPlanetLink)
+var breath := 1.0                              # what bodies spend, x this (EvoBody.breath)
+var light := 1.0                               # 0..1 (day / night)
+var plenty := false                            # no planet, all there ever is to take (the designer's bench)
 
 
-func setup(world_size: Vector2, cell_size: float, per_cell: PackedFloat32Array) -> void:
+func setup(world_size: Vector2) -> void:
 	size = world_size
-	cell = cell_size
-	W = maxi(int(ceil(size.x / cell)), 1)
-	H = maxi(int(ceil(size.y / cell)), 1)
+	cell = maxf(size.x, size.y) / SIDE
+	amount = PackedFloat32Array()
 	amount.resize(W * H * N)
-	for c in W * H:
-		for e in N:
-			amount[c * N + e] = per_cell[e]
+	litter = amount.duplicate()
+	wet = PackedInt32Array()
+	wet.resize(W * H)
+	made = PackedFloat32Array()
+	made.resize(W * H)
+	moved = made.duplicate()
+	power = made.duplicate()
+	power.fill(1.0)
+	breath = 1.0
+	if plenty:
+		amount.fill(PLENTY)
 
 
 func cell_at(p: Vector3) -> int:
@@ -29,17 +54,16 @@ func cell_at(p: Vector3) -> int:
 	return x + W * z
 
 
-## Takes up to `want` of element e from cell c; returns what it got.
-func take(c: int, e: int, want: float) -> float:
-	var k := c * N + e
-	var got := minf(amount[k], maxf(want, 0.0))
-	amount[k] -= got
-	return got
+## Is this place under water?
+func under_water(p: Vector3) -> bool:
+	var x := clampi(int(p.x / cell * 4.0), 0, W * 4 - 1)
+	var z := clampi(int(p.z / cell * 4.0), 0, H * 4 - 1)
+	return wet[(x >> 2) + W * (z >> 2)] >> ((x & 3) + 4 * (z & 3)) & 1 == 1
 
 
-## Growth of mass g from cell c, in the proportions comp (fractions summing to 1): limited
+## Growth of mass g from patch c, in the proportions comp (fractions summing to 1): limited
 ## by the scarcest element. The elements go into elem[base .. base + N). Returns the mass
-## actually grown. (Done in here: reading `soil.amount` from outside while take() writes it
+## actually grown. (Done in here: reading `soil.amount` from outside while this writes it
 ## would copy the whole array.)
 func grow_into(c: int, comp: PackedFloat32Array, g: float, elem: Array[float], base: int) -> float:
 	var o := c * N
@@ -50,20 +74,31 @@ func grow_into(c: int, comp: PackedFloat32Array, g: float, elem: Array[float], b
 		return 0.0
 	for k in N:
 		var v := minf(amount[o + k], comp[k] * g)
-		amount[o + k] -= v
+		if not plenty:
+			amount[o + k] -= v
 		elem[base + k] += v
 	return g
 
 
+## Its leaves made this much sugar; this much came out of food (< 0: went into a body).
+func sugar(c: int, made_: float, moved_: float) -> void:
+	made[c] += made_
+	moved[c] += moved_
+
+
+## Dead matter and droppings.
 func give(c: int, e: int, v: float) -> void:
-	amount[c * N + e] += v
+	litter[c * N + e] += v
 
 
-## Total of each element in the soil (for the graphs and the conservation check).
+## Total of each element here (for the conservation check).
 func totals() -> PackedFloat32Array:
 	var t := PackedFloat32Array()
 	t.resize(N)
+	if plenty:
+		return t
 	for c in W * H:
 		for e in N:
-			t[e] += amount[c * N + e]
+			t[e] += amount[c * N + e] + litter[c * N + e]
+		t[0] += moved[c]
 	return t

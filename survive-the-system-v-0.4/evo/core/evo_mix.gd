@@ -34,7 +34,7 @@ var _lives := {}                               # [species, light in steps] -> Ev
 func setup(designs: Array, p_rules: Dictionary, env := {}) -> void:
 	rules = p_rules
 	light = float(env.get("light", 1.0))
-	soil = float(env.get("soil", rules.soil_per_cell))
+	soil = float(env.get("soil", EvoCosts.PLENTY))
 	D = float(env.get("D", 0.0))
 	sp.clear()
 	_lives.clear()

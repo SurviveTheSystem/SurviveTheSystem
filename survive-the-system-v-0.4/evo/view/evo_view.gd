@@ -1,7 +1,7 @@
 class_name EvoView
 extends Node3D
-## Draws one world: one instance per agent, sized by its body, coloured by its composition
-## (the colours of its elements), corpses grey. Each agent is one quad facing the camera
+## Draws one world: one instance per agent, sized by its body, coloured by its tissues
+## (EvoBody: leaves green, wood brown...), corpses grey. Each agent is one quad facing the camera
 ## (billboard), drawn as a shaded disc (or a square): 2 triangles each, so hundreds of
 ## thousands stay cheap. Options (Settings > Rendering): billboard upright (turns around Y
 ## only), round or square, lit or flat colours, size, which layers show.
@@ -20,6 +20,8 @@ extends Node3D
 ##   plants + corpses  redrawn every `still_every` seconds (they don't move), in CHUNKS
 ##                     parts by slot (one part at a time: no big spike on one frame)
 
+const Body := preload("res://evo/core/evo_body.gd")
+const Land := preload("res://evo/core/evo_land.gd")
 const CHUNKS := 4
 
 @export var runner: EvoRunner
@@ -104,6 +106,7 @@ uniform bool land_on = false;                  // on a terrain (EvoWorld.land): 
 uniform sampler2D land_tex : filter_linear, repeat_enable;
 uniform vec2 land_span = vec2(200.0);
 uniform bool land_blocks = false;              // a planet's: one height per block
+//SLOPE
 
 void vertex() {
 	// The instance's size (its scale) and place; the quad turned to the camera
@@ -112,8 +115,7 @@ void vertex() {
 	vec4 origin = MODEL_MATRIX[3];
 	if (land_on) {
 		vec2 at = origin.xz / land_span;
-		at = land_blocks ? (floor(at * 256.0) + 0.5) / 256.0 : at + 0.5 / 256.0;
-		origin.y += textureLod(land_tex, at, 0.0).r;
+		origin.y += land_blocks ? ground_at(land_tex, at * 256.0) : textureLod(land_tex, at + 0.5 / 256.0, 0.0).r;
 	}
 	float ground = origin.y - 0.5 * top;
 	mat4 basis;
@@ -208,7 +210,7 @@ var _flash_mesh := ImmediateMesh.new()
 
 func _init() -> void:
 	var sh := Shader.new()
-	sh.code = SHADER
+	sh.code = SHADER.replace("//SLOPE", Land.SLOPE)
 	_mat.shader = sh
 	_body_mat.shader = sh
 	_body_mat.set_shader_parameter("shape_mode", 2)
@@ -253,6 +255,7 @@ func _sync_solid() -> void:
 ## The terrain under the shown world, if any.
 func _sync_land() -> void:
 	var l: RefCounted = world.land
+	_param("slope", Land.slope)
 	if l == _land and world.size == _land_span:
 		return
 	_land = l
@@ -268,7 +271,7 @@ func _sync_land() -> void:
 
 ## The ground's height at a place of the shown world (0: flat).
 func ground(p: Vector3) -> float:
-	return world.land.height_at(p.x, p.z, world.size) if world != null and world.land != null else 0.0
+	return world.land.drawn_at(p.x, p.z, world.size) if world != null and world.land != null else 0.0
 
 
 func _ready() -> void:
@@ -678,7 +681,6 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 	var G := p.genes
 	var photo_i := EvoRegistry.index_of("photo")
 	var elem := p.elem
-	var colors: Array = EvoRegistry.ELEMENT_COLORS
 	var total := (p.count + CHUNKS - 1) / CHUNKS if n < 0 else n
 	if mm.instance_count < total:
 		mm.instance_count = maxi(total * 3 / 2, 64)  # some room to grow
@@ -715,19 +717,10 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 		var g := 0.45
 		var b := 0.45
 		if st == EvoPopulation.ALIVE:
-			r = 0.0
-			g = 0.0
-			b = 0.0
-			var m := 0.0                      # (all it holds, its stores too: its proportions)
-			for e in N:
-				m += elem[i * N + e]
-			m = maxf(m, 1e-6)
-			for e in N:
-				var f := elem[i * N + e] / m
-				var c: Color = colors[e]
-				r += c.r * f
-				g += c.g * f
-				b += c.b * f
+			var hue: Color = Body.tint(Body.tissues_at(p.life, (i * EvoRegistry.MAX_STAGES + maxi(p.nstages[i], 1) - 1) * G))
+			r = hue.r                             # (its tissues: EvoBody)
+			g = hue.g
+			b = hue.b
 		if st == EvoPopulation.ALIVE and color_mode != 0:   # by species or genetic group
 			var c := _scheme_color(i, gen, G)
 			r = c.r

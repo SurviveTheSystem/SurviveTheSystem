@@ -15,9 +15,7 @@ var _mob := EvoRegistry.index_of("mobility")
 var _fly := EvoRegistry.index_of("flight")
 var _bite := EvoRegistry.index_of("bite")
 var _dig := EvoRegistry.index_of("digest")
-var _diet := EvoRegistry.index_of("diet_0")
 var _scav := EvoRegistry.index_of("scavenge")
-var _comp := EvoRegistry.index_of("comp_0")
 var _maxs := EvoRegistry.index_of("max_size")
 var _wid := EvoRegistry.index_of("width")
 var _growth := EvoRegistry.index_of("growth")
@@ -158,38 +156,31 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 	var of_body := have / maxf(have + w.pop.stock[f], 1e-6)   # (a bite takes body: its elements less its stock's, same proportions)
 	var digest: float = _gen[o + _dig]
 	var scav: float = _gen[o + _scav]
-	var gained := 0.0
 	var got := PackedFloat32Array()
 	got.resize(N)
 	for k in N:
 		var v := _elem[f * N + k] * of_body * share
 		_elem[f * N + k] -= v
 		got[k] = v
-		var d: float = _gen[o + _diet + k]
-		if corpse:
-			d *= scav                                  # rotten: only scavengers get much
-		gained += v * d
 	_biomass[f] = have - amount
 	if _tier[f] != 0 or _state[f] != EvoPopulation.ALIVE:   # (a living plant keeps its shape)
 		_size[f] = minf(_size[f], EvoPopulation.size_of(_biomass[f]))   # (a corpse's stores count in its mass: it never grows)
 	var cap: float = _biomass[i] * r.energy_cap
-	_energy[i] = minf(_energy[i] + gained * digest * r.food_energy, maxf(cap, _energy[i]))
+	var se := float(r.get("sugar_energy", 4.0))
+	var mix: Array[float] = w.pop.mix
 
 	# Healing from food: the bitten elements build its own body back to its life stage's
 	var target := EvoLight.adult_mass(_gen, o, w.light.lme)
 	var mass := _biomass[i]
 	if mass < target and _energy[i] > 0.0:
-		var total := 0.0
+		var g := minf(target - mass, _energy[i] / maxf(r.grow_cost, 1e-6))
 		for k in N:
-			total += _gen[o + _comp + k]
-		var g := minf(target - mass, _energy[i] / r.grow_cost)
-		for k in N:
-			var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
+			var c: float = mix[i * N + k]
 			if c > 1e-6:
 				g = minf(g, got[k] / c)
 		if g > 1e-6:
 			for k in N:
-				var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
+				var c: float = mix[i * N + k]
 				_elem[i * N + k] += c * g
 				got[k] -= c * g
 			_biomass[i] = mass + g
@@ -201,21 +192,23 @@ func _bite_food(w: EvoWorld, i: int, f: int, dt: float) -> void:
 	var p: EvoPopulation = w.pop
 	if _biomass[i] >= target * 0.999:
 		var put := minf(_gen[o + _growth] * float(r.grow_rate) * _biomass[i] * dt, EvoCosts.holds(_biomass[i], r).x - p.stock[i])
-		var total := 0.0
 		for k in N:
-			total += _gen[o + _comp + k]
-		for k in N:
-			var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
+			var c: float = mix[i * N + k]
 			if c > 1e-6:
 				put = minf(put, got[k] / c)
 		if put > 1e-6:
 			for k in N:
-				var c: float = _gen[o + _comp + k] / maxf(total, 1e-6)
+				var c: float = mix[i * N + k]
 				_elem[i * N + k] += c * put
 				got[k] -= c * put
 			p.stock[i] += put
-	# The rest: droppings, back to the soil
+	# The sugar left in it: what it digests is energy (of the dead: only what a scavenger can)
 	var cell: int = w.soil.cell_at(_pos[i])
+	var fed := minf(got[0] * digest * (scav if corpse else 1.0), maxf(cap - _energy[i], 0.0) / se)
+	got[0] -= fed
+	_energy[i] += fed * se
+	w.soil.sugar(cell, 0.0, fed)
+	# The rest: droppings, back to the soil
 	for k in N:
 		if got[k] > 0.0:
 			w.soil.give(cell, k, got[k])

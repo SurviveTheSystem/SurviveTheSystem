@@ -13,21 +13,18 @@ extends Node3D
 ## Worlds start with no life (place it yourself). Off: each starts with a food chain
 ## (grass, grazers, hunters).
 @export var start_empty := true
-## Worlds start on a 3D planet (256 x 256 m), each its own hills. Off: on flat ground (200 x 200 m).
-@export var on_planet := true
 
 const Land := preload("res://evo/core/evo_land.gd")
-const LandView := preload("res://evo/view/evo_land_view.gd")
-const LandPanel := preload("res://evo/ui/evo_land_panel.gd")
+const PlanetBar := preload("res://evo/ui/evo_planet_bar.gd")
+const TileCard := preload("res://evo/ui/evo_tile_card.gd")
 const PlanetView := preload("res://evo/view/evo_planet_view.gd")
 const LandEditor := preload("res://evo/scenes/evo_terrain_editor.tscn")
 const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
+const BrushBar := preload("res://evo/ui/evo_brush_bar.gd")
 const LoopsPanel := preload("res://evo/ui/evo_loops_panel.gd")
 
 var runner := EvoRunner.new()
-var land_view := LandView.new()                # the shown world's terrain (EvoWorld.land), else _ground
-var planet_view := PlanetView.new()            # ...or its 3D planet (EvoLand.planet)
-var land_panel := LandPanel.new()
+var planet_bar := PlanetBar.new()             # the Terrain tool: save, load, new, air
 var land_editor: Control = null               # the terrain editor, while it is open over the lab
 var matter_panel := MatterPanel.new()          # elements and compounds (to look at)
 var loops_panel := LoopsPanel.new()            # the cycles of the 3D planet
@@ -51,10 +48,21 @@ var _world_title := Label.new()
 var _status := Label.new()
 var _status_timer := 0.0
 var _world_pick := OptionButton.new()
-enum { TOOL_NONE = -1, TOOL_PLACE, TOOL_ERASE, TOOL_INSPECT }
+enum { TOOL_NONE = -1, TOOL_PLACE, TOOL_ERASE, TOOL_INSPECT, TOOL_TERRAIN }
 var _tool := TOOL_NONE
 var _tool_btns: Array[Button] = []
-var _place_card := PanelContainer.new()
+var tile := TileCard.new()                    # ...and what the block under the mouse holds
+var _count_wait := 0.0                         # seconds to the next count of the planet, for the Cycles panel
+var _living := PackedInt64Array()              # units living things held, per slot, at the last one
+var _living_wait := 0
+var brush := BrushBar.new()                    # the Terrain tool: it works on the shown world's planet as it runs
+var _stroke := false                           # ...its button is held
+var _stroke_on := PackedFloat32Array()         # the ground's heights when that started: the mouse aims at them
+var _stroke_planet: Node3D = null
+var _strip := PanelContainer.new()             # bottom: what the lit tool can do
+var _dock_title := Label.new()
+var _more := Button.new()                      # opens the world's details
+var _place_card := HBoxContainer.new()
 var _graph_card := PanelContainer.new()
 var _dock := PanelContainer.new()
 var _tabs := TabContainer.new()
@@ -67,7 +75,7 @@ var _gene_pick := OptionButton.new()
 var _marker := MeshInstance3D.new()
 var _paint := CheckBox.new()
 var _replace := CheckBox.new()
-var _erase_card := PanelContainer.new()
+var _erase_card := HBoxContainer.new()
 var _erase_radius := SpinBox.new()
 var _erase_pick := OptionButton.new()
 var _erase_how := OptionButton.new()
@@ -83,8 +91,8 @@ var _last_dab := Vector3.INF                   # where the brush last acted (whi
 var _layer_box := VBoxContainer.new()          # legend, value under the mouse (layer on)
 var _layer_card := PanelContainer.new()         # shown while a layer is on
 var _layer_name := Label.new()
-var _layer_menus := {}                          # group -> MenuButton (the layer bar)
-var _layer_off := Button.new()
+var _layer_btn := MenuButton.new()
+var _layer_menus := {}                          # group -> its PopupMenu
 var _legend_bar := TextureRect.new()
 var _legend_max := Label.new()
 var _legend_note := Label.new()
@@ -103,9 +111,8 @@ const PLAY_LINE := 900000000                   # lineage of the Play entities
 var _ctrl_world: EvoWorld = null
 var _play_btn := Button.new()
 var _ctrl_hint := Label.new()
-var _land: RefCounted = null                   # the terrain shown
-var _ground := MeshInstance3D.new()            # sized to the shown world (_fit_ground)
-var _ground_size := Vector2.ZERO
+var _ground_size := Vector2.ZERO               # of the shown world
+var _air_at := -1                              # the planet's step the Cycles tab has seen
 var _sun := DirectionalLight3D.new()           # follows the world's light (day / night)
 
 
@@ -143,11 +150,6 @@ func _add_world() -> void:
 		runner.add_world("Bright sun %d" % (k + 1), k + 1, {"photo_rate": 2.0}, start)
 	else:
 		runner.add_world("Seed %d" % (k + 1), k + 1, {}, start)
-	if on_planet:
-		var w := runner.worlds[k]
-		w.reshape(Vector2(Land.N, Land.N), w.soil.cell, w.scent.cell, w.grid_movers.cell, w.grid_still.cell)
-		w.land = Land.new()
-		w.land.set_planet(k + 1, 0.3)
 
 
 func _remove_world() -> void:
@@ -189,7 +191,7 @@ func _show_world(k: int) -> void:
 	settings.world = view.world
 	strategies.world = view.world
 	perturb.world = view.world
-	land_panel.world = view.world
+	planet_bar.world = view.world
 	runs.world = view.world
 	analysis.world = view.world
 	_world_title.text = view.world.name
@@ -214,6 +216,7 @@ func _process(delta: float) -> void:
 	var dead := PackedStringArray()
 	for cause in w.deaths:
 		dead.append("%s %d" % [cause, w.deaths[cause]])
+	_more.text = "%s  %d s  ·  %d alive" % ["▾" if _info.get_parent().visible else "▸", int(w.time), _alive(w)]
 	_info.text = "time %ds  ·  tick %d\nalive %d  ·  births %d\ndeaths: %s\nmatter %.1f" % [
 			int(w.time), w.tick, _alive(w), w.births,
 			", ".join(dead) if dead.size() > 0 else "none", total]
@@ -246,30 +249,56 @@ func _process(delta: float) -> void:
 		var s := maxf(w.pop.size[a], 0.3) * 1.4
 		_marker.scale = Vector3(s, 1, s)
 	_update_brush()
+	_tend_brush(delta)
+	_place_strip()
 	_update_hover(get_process_delta_time())
 	_update_layer_info()
 	if w.size != _ground_size:
 		_fit_ground(w.size)
-	var round_: bool = w.land != null and not w.land.planet.is_empty()      # (on a 3D planet)
-	if round_:
-		planet_view.lay(w.land)
-		planet_view.paused = runner.paused
-		planet_view.scale = Vector3(w.size.x / Land.N, 1.0, w.size.y / Land.N)
-	planet_view.visible = round_ and planet_view.land == w.land
-	_ground.visible = w.land == null or (round_ and not planet_view.visible)      # (being made: flat)
-	if _land != w.land or land_view.span != w.size:
-		_land = w.land
-		land_view.lay(null if round_ else w.land, w.size)
+	for other in runner.worlds:                   # (each world has its planet; the shown one is drawn)
+		var v := runner.planet(other)
+		if v != null:
+			v.visible = other == w and v.land == w.land and land_editor == null
+			v.scale = Vector3(w.size.x / Land.N, 1.0, w.size.y / Land.N)
+	var mine := runner.planet(w)
+	if mine != null and mine.gpu != null and loops_panel.is_visible_in_tree():
+		if loops_panel.gpu != mine.gpu:
+			loops_panel.follow(mine.gpu, mine.stuff)
+		if mine.air_at != _air_at:
+			_air_at = mine.air_at
+			loops_panel.count(_air_at)
+		_count_planet(mine, w, delta)
 	_sun.light_energy = 0.15 + w.soil.light
 
 
-## The ground plane covers the shown world; the camera looks at all of it (its size changed,
+## For the Cycles panel: everything on the planet and in what lives on it, counted once a second.
+func _count_planet(v: Node3D, w: EvoWorld, d: float) -> void:
+	loops_panel.per_second = float(w.rules.get("planet_rate", 2.0))
+	_count_wait -= d
+	if _count_wait > 0.0:
+		return
+	_count_wait = 1.0
+	_living_wait -= 1
+	if _living_wait < 0 or _living.is_empty():    # (every agent is counted: less often)
+		_living_wait = 2
+		runner.sync()
+		var m := w.matter_totals()
+		_living.resize(24)
+		_living.fill(0)
+		for e in 4:                                 # (as EvoPlanetRulesGpu.trade_roots gives them: sugar, water, ammonia, rock)
+			_living[[0, 1, 10, 4][e]] = roundi(m[e] * w.link.UNIT)
+	var at: int = v.gpu.steps
+	var g: RefCounted = v.gpu
+	v.gpu.tally(func(parts: Array):
+		if loops_panel.gpu == g:
+			loops_panel.take(at, parts, _living))
+
+
+## The camera looks at all of the shown world (its size changed,
 ## or another world of another size is shown).
 func _fit_ground(world_size: Vector2) -> void:
 	_ground_size = world_size
-	(_ground.mesh as PlaneMesh).size = world_size
-	_ground.position = Vector3(world_size.x * 0.5, 0, world_size.y * 0.5)
-	_target = _ground.position
+	_target = Vector3(world_size.x * 0.5, 0, world_size.y * 0.5)
 	_dist = clampf(maxf(world_size.x, world_size.y) * 1.1, 20.0, 2000.0)
 
 
@@ -286,17 +315,6 @@ func _build_world_scene() -> void:
 	add_child(env)
 	_sun.rotation = Vector3(-0.9, 0.6, 0.0)
 	add_child(_sun)
-	var plane := PlaneMesh.new()
-	var gm := StandardMaterial3D.new()
-	gm.albedo_color = Color(0.22, 0.17, 0.12)
-	plane.material = gm
-	_ground.mesh = plane
-	add_child(_ground)
-	land_view.visible = false
-	add_child(land_view)
-	planet_view.visible = false
-	add_child(planet_view)
-	planet_view.made.connect(func(): land_panel.fill())
 	var ring := TorusMesh.new()
 	ring.inner_radius = 0.45
 	ring.outer_radius = 0.5
@@ -478,13 +496,19 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		if _over_ui():
 			return                                    # (a menu that didn't use it: not the world)
+		if _tool == TOOL_TERRAIN and event.ctrl_pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			brush.radius.value *= 1.15 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 0.87
+			return
 		match event.button_index:
 			MOUSE_BUTTON_WHEEL_UP: _dist = maxf(_dist * 0.9, 1.0)
 			MOUSE_BUTTON_WHEEL_DOWN: _dist = minf(_dist * 1.1, 8000.0)
 			MOUSE_BUTTON_LEFT:
 				_dragging = _tool == TOOL_ERASE or (_tool == TOOL_PLACE and _paint.button_pressed)
 				_last_dab = Vector3.INF
-				_click(event.position)
+				if _tool == TOOL_TERRAIN:
+					_start_stroke(event.position)
+				else:
+					_click(event.position)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		_dragging = false                         # (released)
 	elif event is InputEventMouseMotion:
@@ -503,11 +527,73 @@ func _over_ui() -> bool:
 
 ## The point of the ground under a screen position, or null.
 func _ground_at(screen: Vector2):
-	if view.world != null and view.world.land != null:
-		var got: Array = view.world.land.hit(cam.project_ray_origin(screen), cam.project_ray_normal(screen), view.world.size)
+	if view.world != null and view.world.link != null and view.world.link.ready(view.world):
+		var got: Array = view.world.land.hit(cam.project_ray_origin(screen), cam.project_ray_normal(screen), view.world.size,
+				_stroke_on if _stroke else PackedFloat32Array())
 		return got[1] if got[0] else null
-	return Plane(Vector3.UP, 0.0).intersects_ray(cam.project_ray_origin(screen),
-			cam.project_ray_normal(screen))
+	return null                                   # (its planet is being made)
+
+
+## The Terrain tool, held down from here on.
+func _start_stroke(screen: Vector2) -> void:
+	var v := runner.planet(view.world)
+	var hit = _ground_at(screen)
+	if hit == null or v.gpu == null:
+		return
+	_stroke_planet = v
+	_stroke_on = view.world.land.heights.duplicate()
+	if not brush.start(v, view.world.wrap_pos(hit)):
+		brush.said.text = "Obsidian can't be raised or dug: add an element on it"
+	_stroke = true
+
+
+## Each frame: the Terrain tool's ring, what is under it, and its work while the button is held.
+func _tend_brush(d: float) -> void:
+	var v := runner.planet(view.world)
+	if _stroke and (_tool != TOOL_TERRAIN or v != _stroke_planet or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+		_stroke = false
+	if v == null or v.gpu == null or v.land != view.world.land:
+		return
+	var hit = null
+	if _tool == TOOL_TERRAIN and land_editor == null and (_stroke or not _over_ui()):
+		hit = _ground_at(_mouse())
+	var looks: bool = hit != null and brush.tool == BrushBar.INSPECT
+	var b := PlanetView.NOWHERE
+	if looks:
+		var in_ := v.global_transform.affine_inverse()
+		b = v.block_at(in_ * cam.project_ray_origin(_mouse()), in_.basis * cam.project_ray_normal(_mouse()), in_ * hit)
+	tile.tend(v, b, _mouse(), d)
+	if hit == null or looks:
+		v.brush(Vector3.ZERO, 0.0)
+		if _tool == TOOL_TERRAIN and not _stroke:
+			_say_brush(("Units per block: 200 fill it" if looks else "Point at a block") if brush.tool == BrushBar.INSPECT else "Pick a tool or an element" if brush.tool == BrushBar.NONE else "Hold the left button on the ground. No undo: Save first")
+		return
+	var p := view.world.wrap_pos(hit)
+	v.brush(p, 0.0 if brush.tool == BrushBar.NONE else brush.radius.value, brush.colour())
+	if _stroke:
+		sculpt(p, minf(d, 0.05))
+	var l: RefCounted = v.land
+	var k: int = l.point_at(p.x - 0.5, p.z - 0.5, Vector2(l.size, l.size))
+	var t := "Here: %.0f m" % (l.heights[k] - 1.0)
+	if brush.tool == BrushBar.ELEMENT:
+		t += ", %d atoms of %s in the top block" % [l.atoms(k, brush.element), MatterPanel.called(brush.element)]
+	elif BrushBar.DOES.has(brush.tool):
+		t += "  ·  " + BrushBar.DOES[brush.tool]
+	_say_brush(t)
+
+
+func _say_brush(t: String) -> void:
+	brush.said.text = planet_bar.news if planet_bar.news != "" else t
+	brush.said.tooltip_text = brush.said.text
+
+
+func _mouse() -> Vector2:
+	return get_viewport().get_mouse_position()
+
+
+## The Terrain tool at p for d seconds, on the shown world's planet.
+func sculpt(p: Vector3, d: float) -> void:
+	brush.hand(runner.planet(view.world), p, d)
 
 
 ## The brush's radius for the current tool (Place: its spread; Erase: its radius).
@@ -518,20 +604,13 @@ func _brush_radius() -> float:
 ## The ring under the mouse, for Place and Erase (hidden over the UI).
 func _update_brush() -> void:
 	_brush.visible = false
-	var on_land := view.world.land != null
-	if on_land:
-		land_view.brush(Vector3.ZERO, 0.0)
-	if _tool == TOOL_INSPECT or _tool == TOOL_NONE or _over_ui():
+	if _tool in [TOOL_INSPECT, TOOL_NONE, TOOL_TERRAIN] or _over_ui():
 		return
 	var hit = _ground_at(get_viewport().get_mouse_position())
 	if hit == null:
 		return
 	var r := maxf(_brush_radius(), 0.5)
-	var blocks := on_land and planet_view.visible
-	_brush_mat.no_depth_test = blocks             # (flat over the hills: seen through them)
-	if on_land and not blocks:                    # (a ring that follows the ground)
-		land_view.brush(hit, r, Color(1, 0.35, 0.3) if _tool == TOOL_ERASE else Color(0.5, 1, 0.5))
-		return
+	_brush_mat.no_depth_test = true               # (flat over the hills: seen through them)
 	_brush.visible = true
 	_brush.global_position = hit + Vector3(0, 0.08, 0)
 	_brush.scale = Vector3(r, 1, r)
@@ -629,7 +708,7 @@ func _click(screen: Vector2) -> void:
 # same button.
 
 const DOCK_W := 510.0
-const LEFT_W := 390.0
+const LEFT_W := 340.0
 
 
 func _build_ui() -> void:
@@ -706,13 +785,11 @@ func _build_ui() -> void:
 		speed.editable = not on
 		speed_label.modulate = Color(1, 1, 1, 0.4) if on else Color.WHITE)
 	row.add_child(fast)
-	_dt_label.custom_minimum_size.x = 50
 	_dt_label.tooltip_text = "Simulated seconds per step (also in Settings)"
-	row.add_child(_dt_label)
 	_dt_slider.min_value = 0
 	_dt_slider.max_value = DT_CHOICES.size() - 1
 	_dt_slider.step = 1
-	_dt_slider.custom_minimum_size.x = 56
+	_dt_slider.custom_minimum_size.x = 90
 	_dt_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_dt_slider.tooltip_text = ("Step length (dt): simulated seconds per step. Bigger = fewer " +
 			"steps for the same simulated time (faster), but coarser: plants mostly fine, " +
@@ -720,17 +797,17 @@ func _build_ui() -> void:
 	_dt_slider.value_changed.connect(func(v: float):
 		runner.sync()
 		runner.dt = DT_CHOICES[int(v)])
-	row.add_child(_dt_slider)
 	runner.timing_changed.connect(_show_dt)
 	_show_dt()
 	row.add_child(VSeparator.new())
 
-	for k in 3:
+	for k in 4:
 		var b := Button.new()
-		b.text = ["Place", "Erase", "Inspect"][k]
+		b.text = ["Place", "Erase", "Inspect", "Terrain"][k]
 		b.tooltip_text = ["Left click places the chosen design (drag to paint, if Paint is on)",
 				"Left click / drag erases the life under the brush",
-				"Left click selects an agent"][k] + ".  Click again (or Esc): no tool"
+				"Left click selects an agent",
+				"Changes the living planet: hold the left button to raise, dig, or add and remove elements"][k] + ".  Click again (or Esc): no tool"
 		b.toggle_mode = true
 		# Click the lit one again: no tool. (_set_tool keeps only one lit.)
 		b.toggled.connect(func(on: bool): _set_tool(k if on else TOOL_NONE))
@@ -748,63 +825,100 @@ func _build_ui() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
 	_status.add_theme_font_size_override("font_size", 12)
-	_status.clip_text = true                      # (shrinks first when the bar is short)
-	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_status.custom_minimum_size.x = 24
 	_status.tooltip_text = "Shown world: frames per second, time per step, speed vs real time"
 	_status.mouse_filter = Control.MOUSE_FILTER_PASS
-	row.add_child(_status)
-	row.add_child(VSeparator.new())
-
+	_build_layer_menu(row)
 	var graph_btn := _button("Graph", "Show / hide the graph", func(): _graph_card.visible = not _graph_card.visible)
 	row.add_child(graph_btn)
 	row.add_child(_button("Designer", "Design agents: genes, their costs, a test bench", _open_studio))
-	row.add_child(_button("Strategies", "Sow random plants and see which strategies win", func(): _toggle_tab(strategies)))
-	row.add_child(_button("Analysis", "Which genes make plants succeed in the shown world, sown strategies or not (a big window)", _toggle_analysis))
-	row.add_child(_button("Perturb", "Perturbations: events that kill, everyone alike or aimed at a gene", func(): _toggle_tab(perturb)))
-	row.add_child(_button("Settings", "Simulation settings", func(): _toggle_tab(settings)))
-	row.add_child(_button("Perf", "Performance (F3)", func(): _toggle_tab(perf)))
+	var panels := MenuButton.new()
+	panels.text = "Panels  ▾"
+	panels.flat = false
+	panels.tooltip_text = "Settings, strategies, the planet's elements and cycles..."
+	row.add_child(panels)
+	var pop := panels.get_popup()
+	var list := [["Elements", matter_panel], ["Cycles", loops_panel], [],
+			["Strategies", strategies], ["Runs", runs], ["Analysis (big window)", analysis], ["Perturb", perturb], [],
+			["Inspect", inspector], ["Settings", settings], ["Performance (F3)", perf]]
+	for x in list:
+		if x.is_empty():
+			pop.add_separator()
+		else:
+			pop.add_item(x[0])
+	pop.index_pressed.connect(func(k: int):
+		if list[k][1] == analysis:
+			_toggle_analysis()
+		else:
+			_toggle_tab(list[k][1]))
 
 	# --- Left column: the world, placing
 	var left := VBoxContainer.new()
 	left.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left.add_theme_constant_override("separation", 8)
 	root.add_child(left)
-	left.position = Vector2(8, 108)               # (under the layer bar)
+	left.position = Vector2(8, 58)                # (under the top bar)
 	left.custom_minimum_size.x = LEFT_W
 
-	var wcard := PanelContainer.new()
+	var wcard := PanelContainer.new()             # one line; a click opens the rest
+	wcard.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	left.add_child(wcard)
 	var wcol := VBoxContainer.new()
 	wcard.add_child(wcol)
-	_world_title.add_theme_font_size_override("font_size", 16)
-	wcol.add_child(_world_title)
-	_info.add_theme_font_size_override("font_size", 12)
-	_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_info.custom_minimum_size.x = LEFT_W - 24
-	wcol.add_child(_info)
+	_more.flat = true
+	_more.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_more.focus_mode = Control.FOCUS_NONE
+	_more.tooltip_text = "Open / close the world's details"
+	wcol.add_child(_more)
+	var facts := VBoxContainer.new()
+	facts.visible = false
+	wcol.add_child(facts)
+	_more.pressed.connect(func():
+		facts.visible = not facts.visible
+		wcard.reset_size())
+	facts.add_child(_world_title)
+	for l in [_info, _status]:
+		l.add_theme_font_size_override("font_size", 12)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size.x = LEFT_W - 24
+		facts.add_child(l)
+	var drow := HBoxContainer.new()
+	drow.add_child(_dt_label)
+	drow.add_child(_dt_slider)
+	facts.add_child(drow)
 	var hint := Label.new()
-	hint.text = "Camera: WASD · wheel · right drag   Pause: Space   Layers: L"
+	hint.text = "Camera: WASD · wheel · right drag\nPause: Space   Layers: L"
 	hint.add_theme_font_size_override("font_size", 11)
 	hint.modulate = Color(1, 1, 1, 0.5)
-	wcol.add_child(hint)
-	var about := HBoxContainer.new()              # what the world is made of
-	wcol.add_child(about)
-	about.add_child(_button("Terrain", "The ground under the shown world: load, edit or make one", func(): _toggle_tab(land_panel)))
-	about.add_child(_button("Elements", "Elements, compounds and their properties", func(): _toggle_tab(matter_panel)))
-	about.add_child(_button("Cycles", "Earth's cycles, turning on the small 3D planet", func(): _toggle_tab(loops_panel)))
+	facts.add_child(hint)
 
 	_build_layer_card(left)
-	_build_layer_bar(root)
-	left.add_child(_place_card)
-	var pgrid := GridContainer.new()
-	pgrid.columns = 2
-	pgrid.add_theme_constant_override("h_separation", 10)
-	_fold_card(_place_card, "Place").add_child(pgrid)
+	# --- Bottom: the lit tool's options, in a row
+	root.add_child(_strip)
+	_strip.visible = false
+	var rows := VBoxContainer.new()
+	_strip.add_child(rows)
+	rows.add_child(_place_card)
+	rows.add_child(_erase_card)
+	rows.add_child(planet_bar)
+	rows.add_child(brush)
+	brush.live(true)
+	brush.remove_child(brush.said)                # (its line goes beside the planet's buttons)
+	planet_bar.row.add_child(brush.said)
+	brush.said.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	brush.said.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	brush.add_child(planet_bar.row)
+	planet_bar.runner = runner
+	planet_bar.world = view.world
+	planet_bar.edit_asked.connect(_open_land_editor)
+	tile.formula = brush.formula
+	root.add_child(tile)
+	brush.out.queue_free()                        # (no undo here: not all of an element at once)
+	var pgrid := _place_card
 	pgrid.add_child(_label("Design"))
 	_refresh_designs()
-	_design_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_design_pick.custom_minimum_size.x = 150
+	_design_pick.clip_text = true
+	_design_pick.fit_to_longest_item = false
 	pgrid.add_child(_design_pick)
 	pgrid.add_child(_label("How many"))
 	_count.min_value = 1
@@ -818,33 +932,25 @@ func _build_ui() -> void:
 	_radius.value = 8
 	_radius.tooltip_text = "Scattered at random within this radius of the click"
 	pgrid.add_child(_radius)
-	pgrid.add_child(_label("Paint"))
 	_paint.text = "drag to paint"
 	_paint.tooltip_text = "Hold the left button and drag: places again every time the brush moves about its spread"
 	pgrid.add_child(_paint)
-	pgrid.add_child(_label("Replace"))
-	_replace.text = "plants rooted there"
+	_replace.text = "replace plants"
 	_replace.tooltip_text = ("Removes the plants rooted in the tiles where the new ones land " +
 			"(bodies back to the soil): place anywhere, under a canopy or in a full carpet. " +
 			"Off: a plant isn't placed inside another plant (rule exclusion)")
 	pgrid.add_child(_replace)
 
 	# --- Erase card (Erase tool)
-	left.add_child(_erase_card)
-	var ecol := _fold_card(_erase_card, "Erase")
-	var egrid := GridContainer.new()
-	egrid.columns = 2
-	egrid.add_theme_constant_override("h_separation", 10)
-	ecol.add_child(egrid)
+	var egrid := _erase_card
 	egrid.add_child(_label("What"))
 	for t in ["Everything", "Plants", "Animals (movers)", "Corpses"]:   # = EvoWorld.Pick
 		_erase_pick.add_item(t)
-	_erase_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	egrid.add_child(_erase_pick)
 	egrid.add_child(_label("How"))
-	_erase_how.add_item("Remove (body back to the soil)")
-	_erase_how.add_item("Kill (leaves corpses)")
-	_erase_how.tooltip_text = "Either way no matter is lost: removed bodies go to the soil at once, corpses decay into it"
+	_erase_how.add_item("Remove")
+	_erase_how.add_item("Kill")
+	_erase_how.tooltip_text = "Remove: the body goes back to the soil. Kill: leaves corpses. Either way no matter is lost: removed bodies go to the soil at once, corpses decay into it"
 	egrid.add_child(_erase_how)
 	egrid.add_child(_label("Brush (m)"))
 	_erase_radius.min_value = 0.5
@@ -853,11 +959,10 @@ func _build_ui() -> void:
 	_erase_radius.value = 10
 	_erase_radius.tooltip_text = "Erases within this radius of the mouse (click, or hold and drag)"
 	egrid.add_child(_erase_radius)
-	var erow := HBoxContainer.new()
-	ecol.add_child(erow)
-	erow.add_child(_button("Clear this world", "Erase what is picked above in the whole shown world",
+	var erow := _erase_card
+	erow.add_child(_button("Clear world", "Erase what is picked above in the whole shown world",
 			_ask_clear.bind(false)))
-	erow.add_child(_button("Clear all worlds", "Erase what is picked above in every world",
+	erow.add_child(_button("Clear all", "Erase what is picked above in every world",
 			_ask_clear.bind(true)))
 	_confirm.confirmed.connect(_clear)
 	root.add_child(_confirm)
@@ -881,7 +986,9 @@ func _build_ui() -> void:
 	for g in EvoRegistry.GENES:
 		_gene_pick.add_item(g["label"])
 	_gene_pick.item_selected.connect(func(k: int): graph.gene = k)
-	_gene_pick.custom_minimum_size.x = 150
+	_gene_pick.custom_minimum_size.x = 90
+	_gene_pick.clip_text = true
+	_gene_pick.fit_to_longest_item = false
 	_gene_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_gene_pick.visible = false
 	grow.add_child(_gene_pick)
@@ -897,29 +1004,31 @@ func _build_ui() -> void:
 	grow.add_child(_close_button("Hide the graph (the Graph button shows it again)",
 			func(): _graph_card.visible = false))
 	graph.runner = runner
-	graph.custom_minimum_size = Vector2(LEFT_W - 20, 180)
+	graph.custom_minimum_size = Vector2(LEFT_W - 20, 150)
 	gcol.add_child(graph)
+	_graph_card.visible = false                   # (the Graph button)
 
 	# --- Right dock (tabs), closed at the start
 	root.add_child(_dock)
 	_dock.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE, Control.PRESET_MODE_MINSIZE, 8)
-	_dock.offset_top = 64
+	_dock.offset_top = 58
 	_dock.offset_left = -DOCK_W - 8
 	_dock.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_dock.visible = false
-	_dock.add_child(_tabs)
-	for k in ["tab_selected", "tab_unselected", "tab_hovered"]:
-		var sb: StyleBox = _tabs.get_theme_stylebox(k).duplicate()
-		sb.content_margin_left = 6
-		sb.content_margin_right = 6
-		_tabs.add_theme_stylebox_override(k, sb)
-	_tabs.add_theme_font_size_override("font_size", 11)   # (nine tabs and the close button in a row)
-	# Close: on the tabs' row, at the right (the dock fits it there: shrink flags)
-	var close := _close_button("Close this panel", func(): _dock.visible = false)
-	close.size_flags_horizontal = Control.SIZE_SHRINK_END
-	close.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	_dock.add_child(close)
-	for tab in [inspector, settings, perf, strategies, perturb, runs, land_panel, matter_panel, loops_panel]:
+	var dcol := VBoxContainer.new()
+	_dock.add_child(dcol)
+	var dhead := HBoxContainer.new()
+	dcol.add_child(dhead)
+	_dock_title.add_theme_font_size_override("font_size", 16)
+	_dock_title.add_theme_color_override("font_color", EvoTheme.ACCENT)
+	_dock_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dhead.add_child(_dock_title)
+	dhead.add_child(_close_button("Close this panel", func(): _dock.visible = false))
+	_tabs.tabs_visible = false                    # (the Panels menu picks)
+	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	dcol.add_child(_tabs)
+	loops_panel.full = true
+	for tab in [inspector, settings, perf, strategies, perturb, runs, matter_panel, loops_panel]:
 		var c: Control = tab
 		c.add_theme_stylebox_override("panel", StyleBoxEmpty.new())  # (the dock draws it)
 		_tabs.add_child(c)
@@ -929,14 +1038,14 @@ func _build_ui() -> void:
 	_tabs.set_tab_title(3, "Strategies")
 	_tabs.set_tab_title(4, "Perturb")
 	_tabs.set_tab_title(5, "Runs")
-	_tabs.set_tab_title(6, "Terrain")
-	_tabs.set_tab_title(7, "Elements")
-	_tabs.set_tab_title(8, "Cycles")
-	land_panel.edit_asked.connect(_open_land_editor)
-	land_panel.planet_view = planet_view
-	land_panel.reshaped.connect(func(): settings.world = view.world)
-	land_panel.runner = runner
-	land_panel.world = view.world
+	_tabs.set_tab_title(6, "Elements")
+	_tabs.set_tab_title(7, "Cycles")
+	loops_panel.map.connect(func(e: int):
+		for k in EvoOverlay.LAYERS.size():
+			if e >= 0 and EvoOverlay.LAYERS[k][1] == "earth" and EvoOverlay.LAYERS[k][2] == e:
+				_set_layer(k)
+		if e < 0 and EvoOverlay.LAYERS[overlay.layer][1] == "earth":
+			_set_layer(0))
 	runs.runner = runner
 	runs.world = view.world
 	runs.strategies = strategies
@@ -1057,39 +1166,26 @@ func _set_layer(k: int) -> void:
 	_layer_box.visible = k != 0
 	_layer_card.visible = k != 0
 	_layer_name.text = EvoOverlay.LAYERS[k][0]
-	# The layer bar: the active type lit, its layer ticked
-	var group: String = EvoOverlay.LAYERS[k][3]
-	_layer_off.set_pressed_no_signal(k == 0)
+	# The menu: the layer's name on it, and ticked in its list
+	_layer_btn.text = ("Layers" if k == 0 else EvoOverlay.LAYERS[k][0]) + "  ▾"
+	_layer_btn.get_popup().set_item_checked(0, k == 0)
 	for g in _layer_menus:
-		var mb: MenuButton = _layer_menus[g]
-		mb.set_pressed_no_signal(g == group)
-		var pop := mb.get_popup()
+		var pop: PopupMenu = _layer_menus[g]
 		for x in pop.item_count:
 			pop.set_item_checked(x, pop.get_item_id(x) == k)
 
 
-## The layer bar (under the top bar): Off, then one drop-down per type of layer
-## (Soil, Scent, Life, Light), like the overlay bar of a colony game.
-func _build_layer_bar(parent: Control) -> void:
-	var bar := PanelContainer.new()
-	parent.add_child(bar)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
-	bar.add_child(row)
-	row.add_child(_label("Layers"))
-	_layer_off.text = "Off"
-	_layer_off.toggle_mode = true
-	_layer_off.button_pressed = true
-	_layer_off.tooltip_text = "No layer on the ground (L / Shift+L: next / previous layer)"
-	_layer_off.pressed.connect(func(): _set_layer(0))
-	row.add_child(_layer_off)
+## The Layers menu: none, then a list per type of layer (elements, roots, scent, life, light); and what is drawn.
+func _build_layer_menu(row: Control) -> void:
+	_layer_btn.text = "Layers  ▾"
+	_layer_btn.flat = false
+	_layer_btn.tooltip_text = "Colours on the ground (L / Shift+L: next / previous layer), and what is drawn"
+	row.add_child(_layer_btn)
+	var top := _layer_btn.get_popup()
+	top.add_radio_check_item("None", 0)
+	top.set_item_checked(0, true)
 	for g in EvoOverlay.GROUPS:
-		var mb := MenuButton.new()
-		mb.text = g + "  ▾"
-		mb.toggle_mode = true
-		mb.flat = false
-		mb.tooltip_text = "%s layers on the ground" % g
-		var pop := mb.get_popup()
+		var pop := PopupMenu.new()
 		for k in EvoOverlay.LAYERS.size():
 			if EvoOverlay.LAYERS[k][3] == g:
 				pop.add_radio_check_item(EvoOverlay.LAYERS[k][0], k)
@@ -1097,23 +1193,25 @@ func _build_layer_bar(parent: Control) -> void:
 					pop.set_item_disabled(-1, true)
 					pop.set_item_tooltip(-1, EvoPlanetChemistry.LATER)
 		pop.id_pressed.connect(_set_layer)
-		_layer_menus[g] = mb
-		row.add_child(mb)
-	row.add_child(VSeparator.new())
-	row.add_child(_label("Show"))
-	for k in 2:
-		var b := Button.new()
-		b.text = ["Plants", "Movers"][k]
-		b.toggle_mode = true
-		b.button_pressed = true
-		b.tooltip_text = ["Show / hide plants and corpses", "Show / hide animals (movers)"][k]
-		b.toggled.connect(func(on: bool):
-			if k == 0:
+		_layer_menus[g] = pop
+		top.add_submenu_node_item(g, pop)
+	top.add_separator()
+	for k in 3:
+		top.add_check_item(["Show plants", "Show animals", "Show clouds"][k], 1000 + k)
+		top.set_item_checked(-1, true)
+	top.id_pressed.connect(func(id: int):
+		if id == 0:
+			_set_layer(0)
+		elif id >= 1000:
+			var x := top.get_item_index(id)
+			var on := not top.is_item_checked(x)
+			top.set_item_checked(x, on)
+			if id == 1000:
 				view.show_still = on
+			elif id == 1001:
+				view.show_movers = on
 			else:
-				view.show_movers = on)
-		row.add_child(b)
-	bar.position = Vector2(8, 60)                 # top left, under the top bar (the dock can't cover it)
+				runner.clouds = on)
 
 
 ## Legend scale and the value of the cell under the mouse (every frame, while a layer is on).
@@ -1126,7 +1224,7 @@ func _update_layer_info() -> void:
 	_legend_max.text = "%d" % roundi(m) if m >= 100.0 else ("%.2f" % m if m >= 1.0 else "%.3f" % m)
 	var notes := PackedStringArray()
 	if mix:
-		notes.append("Colour = the mix of α β γ δ in the soil; brighter = more in all")
+		notes.append("Colour = the mix of water and nitrogen the roots have ready; brighter = more")
 	elif overlay.unit != "":
 		notes.append("Scale: 0 to the largest value now (%s)" % overlay.unit)
 	if overlay.note != "":
@@ -1150,6 +1248,14 @@ func _set_tool(k: int) -> void:
 		_tool_btns[b].set_pressed_no_signal(b == k)
 	_place_card.visible = k == TOOL_PLACE
 	_erase_card.visible = k == TOOL_ERASE
+	brush.visible = k == TOOL_TERRAIN
+	planet_bar.visible = k == TOOL_TERRAIN
+	if k != TOOL_TERRAIN:
+		tile.tend(null, PlanetView.NOWHERE, Vector2.ZERO, 0.0)
+		for v in runner.worlds.map(runner.planet):
+			if v != null:
+				v.mark(PlanetView.NOWHERE)
+	_strip.visible = k in [TOOL_PLACE, TOOL_ERASE, TOOL_TERRAIN]
 	if k == TOOL_INSPECT and inspector.agent >= 0:
 		_open_tab(inspector)
 
@@ -1204,6 +1310,31 @@ func _toggle_analysis() -> void:
 func _open_tab(c: Control) -> void:
 	_dock.visible = true
 	_tabs.current_tab = c.get_index()
+	_dock_title.text = _tabs.get_tab_title(c.get_index())
+	_dock.anchor_bottom = 0.0 if c in [inspector, perf] else 1.0      # (short ones: no taller than they are)
+	_dock.offset_bottom = _dock.offset_top if _dock.anchor_bottom == 0.0 else -8.0
+
+
+## The tool's options: at the bottom, in the middle of what the open panels leave; the graph stands above them if they meet.
+func _place_strip() -> void:
+	var by := 8.0 if not _layer_card.visible or _layer_card.get_global_rect().end.y < _graph_card.position.y else LEFT_W + 24.0
+	if _graph_card.offset_left != by:             # (beside the layer's card, not over it)
+		_graph_card.offset_left = by
+		_graph_card.reset_size()
+	if not _strip.visible:
+		_graph_card.offset_bottom = -8.0
+		_graph_card.offset_top = -8.0
+		return
+	_strip.size = Vector2.ZERO                    # (as small as it can be)
+	var room := _strip.get_parent_area_size()
+	var right := room.x - 8.0
+	if _dock.visible and _dock.anchor_bottom == 1.0:
+		right = _dock.position.x - 8.0
+	var left := clampf((8.0 + right - _strip.size.x) * 0.5, 8.0, maxf(room.x - _strip.size.x - 8.0, 8.0))
+	_strip.position = Vector2(left, room.y - _strip.size.y - 8.0)
+	var up := _strip.size.y + 8.0 if left < _graph_card.position.x + _graph_card.size.x + 8.0 else 0.0
+	_graph_card.offset_bottom = -8.0 - up
+	_graph_card.offset_top = -8.0 - up
 
 
 ## Opens the dock on this tab; already open on it: closes the dock.
@@ -1285,13 +1416,11 @@ func _open_studio() -> void:
 	studio.visible = true
 
 
-## Terrain l under world w: as it is, or as a 3D planet if the world is on one.
+## Terrain l under world w: a new planet made from it.
 func _use_land(w: EvoWorld, l: RefCounted) -> void:
-	if w.land != null and not w.land.planet.is_empty():
-		w.land = Land.new()
-		w.land.set_planet(1, 0.3, l)
-	else:
-		w.land = l
+	w.kept = {}
+	w.land = Land.new()
+	w.land.set_planet(1, 0.3, l)
 
 
 ## The terrain editor over the lab, on this terrain (null: a new one). The worlds go on.
@@ -1309,14 +1438,11 @@ func _open_land_editor(l: RefCounted) -> void:
 		land_editor.opened = true
 	else:
 		land_editor.land.size = w.size.x
-	planet_view.process_mode = PROCESS_MODE_DISABLED        # (hidden behind the editor, which may run a planet itself)
 	get_viewport().disable_3d = true
 	var shut := func():
-		planet_view.process_mode = PROCESS_MODE_INHERIT
 		get_viewport().disable_3d = false
 		land_editor = null
 		layer.queue_free()
-		land_panel.fill()
 	land_editor.used.connect(func(made: RefCounted):
 		if runner.worlds.has(w):
 			_use_land(w, made)

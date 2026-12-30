@@ -84,7 +84,7 @@ func _draw() -> void:
 					lines.append([st.modes[a], WORLD_COLORS[a % WORLD_COLORS.size()],
 							EvoBrainDefs.ACTIONS[a]["id"]])
 			"soil":
-				for e in EvoRegistry.ELEMENTS:
+				for e in [1, 2]:                  # (what roots bring)
 					lines.append([st.soil[e], EvoRegistry.ELEMENT_COLORS[e], "soil " + EvoRegistry.ELEMENT_NAMES[e]])
 	# Scale: every series together
 	var lo_v := INF

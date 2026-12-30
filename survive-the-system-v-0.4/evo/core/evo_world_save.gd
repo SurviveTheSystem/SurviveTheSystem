@@ -53,8 +53,14 @@ static func save(w: EvoWorld, save_name: String) -> String:
 			"sow_time": w.sow_time, "lin_base": w.lin_base, "lin_stats": w.lin_stats,
 			"deaths": w.deaths, "births": w.births, "pop": pd,
 			"clades": [w.clade_parent, w.clade_born, w.clade_line, w.clade_found], "soil": w.soil.amount,
+			"litter": w.soil.litter, "wet": w.soil.wet,
 			"scent": w.scent.field, "stats": st,
 			"land": w.land.to_dict() if w.land != null else {}}
+	if w.link != null and w.link.ready(w):
+		d["planet"] = EvoMoment.pack(w.link.view.moment())
+		d["behind"] = w.link.behind
+		d["given"] = [w.link.got, w.link.back]
+		d["sugar"] = {"held": w.link.held, "due": w.link.due, "made": w.soil.made, "moved": w.soil.moved}
 	DirAccess.make_dir_recursive_absolute(DIR)
 	var f := FileAccess.open(path_of(save_name), FileAccess.WRITE)
 	if f == null:
@@ -62,6 +68,38 @@ static func save(w: EvoWorld, save_name: String) -> String:
 	f.store_var(d)
 	f.close()
 	return ProjectSettings.globalize_path(path_of(save_name))
+
+
+## A save from when what a body is made of and what it digests were genes (8 of 87: comp_0..3, diet_0..3): they go
+## (EvoBody finds it now). What was noted of the dead and of the groups had their columns: noted anew.
+const OLD_GENES := 87
+const GONE := [5, 6, 7, 8, 15, 16, 17, 18]
+
+static func _old_genes(d: Dictionary) -> void:
+	var pd: Dictionary = d["pop"]
+	if int(pd["genome"].size()) != int(pd["capacity"]) * OLD_GENES or EvoRegistry.gene_count() != OLD_GENES - GONE.size():
+		return
+	var stay := PackedInt32Array()
+	for k in OLD_GENES:
+		if not k in GONE:
+			stay.append(k)
+	var cut := func(g: PackedFloat32Array) -> PackedFloat32Array:
+		var out := PackedFloat32Array()
+		out.resize(g.size() / OLD_GENES * stay.size())
+		var x := 0
+		for o in range(0, g.size() - OLD_GENES + 1, OLD_GENES):
+			for k in stay:
+				out[x] = g[o + k]
+				x += 1
+		return out
+	pd["genome"] = cut.call(pd["genome"])
+	if pd.has("life"):
+		pd["life"] = cut.call(pd["life"])
+	for ln in d["strategies"]:
+		d["strategies"][ln]["genome"] = cut.call(d["strategies"][ln]["genome"])
+	d["death_log"] = PackedFloat32Array()
+	d["death_n"] = 0
+	d["stats"].erase("geno_stage")
 
 
 ## A save from before the aging speed (its rules have aging_speed: lifespan 1 / (aging x it)):
@@ -129,6 +167,7 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 	f.close()
 	if not d is Dictionary or int(d.get("version", 0)) != VERSION:
 		return "not a world save (or another version)"
+	_old_genes(d)
 	var pd: Dictionary = d["pop"]
 	if int(pd["genome"].size()) != int(pd["capacity"]) * EvoRegistry.gene_count():
 		return "saved with another set of genes: can't load it"
@@ -137,7 +176,10 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		w.use_gpu(false)
 	w.controlled = -1
 	w.immortal = -1
-	w.apply_config(d["config"])                   # (rules, timing, size and cells, limits)
+	w.apply_config(d["config"])                   # (rules, timing, cells, limits)
+	var sz: Array = d["config"].get("size", [200.0, 200.0])   # (from before the planet: 200 m, it is stretched over them)
+	w.reshape(Vector2(float(sz[0]), float(sz[1])), w.scent.cell, w.grid_movers.cell, w.grid_still.cell)
+	w.soil.setup(w.size)
 	var p := EvoPopulation.new(int(pd["capacity"]))
 	p.count = int(pd["count"])
 	p.genome = pd["genome"]
@@ -158,9 +200,16 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		p.life = pd["life"]
 	else:
 		p.life_from_genome()                      # (saved before life stages: one stage each)
+	for i in p.count:
+		p.find_mix(i)
 	w.pop = p
-	if d["soil"].size() == w.soil.amount.size():
+	if d.has("litter"):                           # (else from before the planet: it had a soil of its own)
 		w.soil.amount = d["soil"]
+		w.soil.litter = d["litter"]
+		w.soil.wet = d["wet"]
+		if d.has("sugar"):
+			w.soil.made = d["sugar"].made
+			w.soil.moved = d["sugar"].moved
 	if d["scent"].size() == w.scent.field.size():
 		w.scent.field = d["scent"]
 	w.land = null
@@ -168,6 +217,16 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		var l := Land.new()
 		if l.from_dict(d["land"]) == "":
 			w.land = l
+			if l.planet.is_empty():                   # (a terrain alone: its planet)
+				w.land = Land.new()
+				w.land.set_planet(1, 0.3, l)
+	if w.land == null:
+		w.land = Land.new()
+		w.land.set_planet(int(d["world_seed"]), 0.3)
+	w.kept = d.get("planet", {})
+	if w.link != null:
+		w.link.behind = float(d.get("behind", 0.0))
+		w.link.kept = d.get("sugar", {})
 	w.name = d["name"]
 	w.world_seed = int(d["world_seed"])
 	w.tick = int(d["tick"])

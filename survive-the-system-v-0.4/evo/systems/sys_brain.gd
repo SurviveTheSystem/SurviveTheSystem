@@ -24,7 +24,6 @@ var _range := EvoRegistry.index_of("sense_range")
 var _smell := EvoRegistry.index_of("smell")
 var _bite := EvoRegistry.index_of("bite")
 var _scav := EvoRegistry.index_of("scavenge")
-var _diet := EvoRegistry.index_of("diet_0")
 var _maxs := EvoRegistry.index_of("max_size")
 var _wid := EvoRegistry.index_of("width")
 var _aging := EvoRegistry.index_of("age_speed")
@@ -47,7 +46,8 @@ var _diet_v := PackedFloat32Array()
 func _init() -> void:
 	name = "brain"
 	every_label = "Brains: think every (x the think_every gene)"
-	_diet_v.resize(EvoRegistry.ELEMENTS)
+	_diet_v.resize(EvoRegistry.ELEMENTS)         # (what food is worth: its sugar)
+	_diet_v[0] = 1.0
 
 
 # This step's arrays (looked up once per step: reading `p.x` from another object costs a
@@ -115,8 +115,6 @@ func sense(w: EvoWorld, i: int) -> void:
 	var r2 := rng * rng
 	var bite: float = _gen[o + _bite]
 	var scav: float = _gen[o + _scav]
-	for k in N:
-		_diet_v[k] = _gen[o + _diet + k]
 	var best_food := -1
 	var best_score := 0.0
 	var food_d := INF
@@ -181,10 +179,7 @@ func sense(w: EvoWorld, i: int) -> void:
 			# Threat: it could eat me, and isn't smaller
 			var jo := j * G
 			if sj >= my_size * 0.8 and _gen[jo + _bite] > 0.05 and d2 < thr_d * thr_d:
-				var tv := 0.0
-				for e in N:
-					tv += _gen[jo + _diet + e] * _elem[i * N + e]
-				if tv / my_mass > 0.25:
+				if _elem[i * N] / my_mass > 0.12:
 					thr = j
 					thr_d = sqrt(d2)
 
@@ -271,7 +266,7 @@ func sense(w: EvoWorld, i: int) -> void:
 	_inputs[b + _i_age] = clampf(_age[i] / EvoRegistry.life_of(_gen[o + _aging], w.rules), 0.0, 1.0)   # its wear
 
 
-## How much of agent j's body this agent digests (diet x j's element fractions), 0..1.
+## How much of agent j's body is food: its sugar, 0..1.
 func _value(j: int) -> float:
 	var N := EvoRegistry.ELEMENTS
 	var v := 0.0

@@ -18,6 +18,7 @@ class_name EvoPopulation
 enum { FREE, ALIVE, CORPSE }
 
 const N := EvoRegistry.ELEMENTS
+const Body := preload("res://evo/core/evo_body.gd")
 const NI := 12                                 # >= EvoBrainDefs.INPUTS.size()
 
 var capacity := 0
@@ -55,6 +56,7 @@ var reserve: Array[float] = []            # its seed reserve: energy it was born
 var share: Array[float] = []              # its share of what its layer makes (1: alone; 1/n: n crowns as tall)
 var stock: Array[float] = []              # its element stock: matter it holds beyond its body (at most rule element_cap x its mass), for its next life stage's body and its seeds (from the soil, from food); its elements are in elem
 var stage_t: Array[float] = []            # time (s) in its current life stage
+var mix: Array[float] = []                # N parts: what its body is made of (EvoGenome.composition), sum 1
 var brood: Array[int] = []                # children made so far: picks its next child's mutations, the same until it can pay for it
 
 ## The alive movers' slots, as one list (systems for movers loop over it, not over every
@@ -71,7 +73,7 @@ const PER_AGENT := [
 	["mode", 1, 0], ["food", 1, -1], ["threat", 1, -1], ["wander", 1, 0.0],
 	["kin_off", 1, Vector3.ZERO], ["scent_dir", 1, Vector3.ZERO], ["inputs", NI, 0.0],
 	["light", 1, 1.0], ["share", 1, 1.0], ["reserve", 1, 0.0], ["_mover_at", 1, -1],
-	["stock", 1, 0.0], ["stage_t", 1, 0.0], ["brood", 1, 0],
+	["stock", 1, 0.0], ["stage_t", 1, 0.0], ["brood", 1, 0], ["mix", N, 0.0],
 ]
 
 var _free := PackedInt32Array()                # reusable slots
@@ -128,6 +130,7 @@ func spawn(g: PackedFloat32Array, p: Vector3, body: PackedFloat32Array, e: float
 	var L := genes * EvoRegistry.MAX_STAGES
 	for k in n * genes:
 		life[i * L + k] = g[k]
+	find_mix(i)
 	for k in range(n * genes, L):
 		life[i * L + k] = 0.0
 	tier[i] = _tier_of(i)
@@ -140,6 +143,13 @@ func spawn(g: PackedFloat32Array, p: Vector3, body: PackedFloat32Array, e: float
 		_mover_at[i] = movers.size()
 		movers.append(i)
 	return i
+
+
+## What its body is made of, from its genes.
+func find_mix(i: int) -> void:
+	var c := Body.mix_of(Body.tissues_at(life, (i * EvoRegistry.MAX_STAGES + nstages[i] - 1) * genes))
+	for k in N:
+		mix[i * N + k] = c[k]
 
 
 ## Agent i dies: a corpse on the ground (EvoWorld.kill calls this, then tells the systems).

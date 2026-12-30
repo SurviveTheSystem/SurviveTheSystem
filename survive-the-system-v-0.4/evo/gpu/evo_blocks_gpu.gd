@@ -35,6 +35,7 @@ var _buf := {}
 var _asked := {}                               # reads on their way
 var _edits: Array = []                         # [numbers, what to call with the answer]
 var _kinds := 4                                # amounts per edit (EvoPlanetRulesGpu: 8)
+var rounds := 1                                # of water per step
 var _flag := 0.0                               # one more number for the shader
 
 
@@ -117,6 +118,7 @@ func _go(cl: int, op: int, a := 0, b := 0, part := 0.0) -> void:
 	match op:
 		UPRIGHT: rd.compute_list_dispatch(cl, g, g, world.high / 2)
 		SIDE: rd.compute_list_dispatch(cl, g / 2, g, world.high)
+		16: rd.compute_list_dispatch(cl, ceili(g / 4.0), ceili(g / 4.0), 1)
 		EDIT, CLEAR, 9: rd.compute_list_dispatch(cl, 1, 1, 1)
 		_: rd.compute_list_dispatch(cl, g, g, 1)
 	rd.compute_list_add_barrier(cl)
@@ -156,10 +158,11 @@ func run(count: int, kill := false) -> void:
 	for k in count:
 		if k > 0:
 			tick += 1
-		_go(cl, UPRIGHT, 0)
-		_go(cl, UPRIGHT, 1)
-		for q in 4:
-			_go(cl, SIDE, q / 2, q % 2)
+		for again in rounds:
+			_go(cl, UPRIGHT, 0, 0, again)
+			_go(cl, UPRIGHT, 1, 0, again)
+			for q in 4:
+				_go(cl, SIDE, q / 2, q % 2, again)
 		_go(cl, COLUMNS)
 		_step_more(cl)
 		if life:

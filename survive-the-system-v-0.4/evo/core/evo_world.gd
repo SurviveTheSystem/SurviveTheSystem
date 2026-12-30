@@ -4,8 +4,8 @@ extends RefCounted
 ## one per worker thread) and faster than real time. Reproducible: same seed, same run.
 ##
 ## A step: every system in `systems`, in order, then the stats every few steps.
-## Matter is conserved: the elements are in the soil or in bodies (living or dead), never
-## created or lost (except placing a design, which brings its own body).
+## Matter is conserved: what bodies are made of comes out of the ground and air of the world's planet, and goes
+## back there (EvoSoil, EvoPlanetLink), never created or lost (except placing a design, which brings its own body).
 
 const MetabolismSys := preload("res://evo/systems/sys_metabolism.gd")
 const LifecycleSys := preload("res://evo/systems/sys_lifecycle.gd")
@@ -17,7 +17,7 @@ const ActSys := preload("res://evo/systems/sys_act.gd")
 var name := "World"
 var world_seed := 1
 var rng := RandomNumberGenerator.new()
-var size := Vector2(200, 200)
+var size := Vector2(256, 256)
 var tick := 0
 var time := 0.0
 var max_agents := 0                           # 0 = no limit (the arrays grow as needed)
@@ -272,7 +272,10 @@ var plant_grid_every := 8
 
 var pop: EvoPopulation
 var soil := EvoSoil.new()
-var land: RefCounted = null                   # the terrain drawn under it (EvoLand; null: flat). No rule reads it
+var land: RefCounted = null                   # its planet's ground (EvoLand, with a `planet`)
+var link: RefCounted = null                   # to its planet, once it is made (EvoRunner). It lives on nothing else
+var waiting: Array[Callable] = []             # what waits for its planet (when_ready)
+var kept := {}                                # a loaded world's planet as it was saved, until it is made
 var grid_movers := EvoSpatial.new()           # alive movers
 var grid_still := EvoSpatial.new()            # plants and corpses
 var scent := EvoScent.new()
@@ -290,17 +293,20 @@ var rules := {
 	"photo_cost": 0.2,        # leaves cost too, x light_opt (sun leaves: more machinery to keep)
 	"grow_rate": 1.0,         # growth per second, x growth gene x mass
 	"uptake_rate": 0.5,       # max element uptake per second per unit of leaf
-	"grow_cost": 2.0,         # energy per unit of mass built
+	"grow_cost": 0.4,         # energy burnt per unit of mass built, besides the sugar it is made of
 	"child_energy": 0.0,      # energy given to offspring per unit of their mass (above its energy_cap: its seed reserve). 0: off, a child starts with none (plants live on light at once; animals starve at birth: they need some, 6)
 	"decay_rate": 0.05,       # part of a corpse returned to the soil per second
 	"max_speed": 8.0,
 	"fly_height": 12.0,
-	"soil_per_cell": 30000.0,   # of each element per 4 x 4 m of ground, at the start (a plant draws only from the cell under its stem: a big tree needs a lot)
+	"planet_rate": 2.0,       # steps of the planet (rain, rot, rivers...) per second of the world
+	"nitrogen_fixing": 0.02,  # what lives on the roots takes up to this much nitrogen from the air per m² per second, when the ground has too little for the plants; it costs them sugar (0: off)
+	"root_weathering": 0.02,  # roots dissolve up to this much rock per m² per second, when the water holds too little of it (0: off)
 	"energy_cap": 10.0,       # energy a body can hold, per unit of mass
 	"element_cap": 5.0,       # elements a body can hold beyond its own (its stock), per unit of mass: for its next stage's body and its seeds
 	"seed_keep": 0.5,         # an adult plant keeps this share of its energy store; what it has above goes into seeds
 	"bite_rate": 1.5,         # mass bitten per second, x bite gene x size
-	"food_energy": 15.0,      # energy per unit of digested mass
+	"sugar_energy": 4.0,      # energy in a unit of sugar (EvoBody): leaves make it, bodies burn it or are built of it
+	"transpiration": 4.0,     # units of water leaves let into the air per unit of sugar they make (less in moist air)
 	"scent_scale": 0.5,       # how strong a smell reads (food scent input)
 	"light": 1.0,             # sunlight at noon (0..1)
 	"day_length": 0.0,        # seconds of a day / night cycle (0 = always noon)
@@ -345,12 +351,12 @@ var frame_steps := 0                          # steps done in the last frame (Ev
 var engine: EvoGpu = null
 
 
-func _init(seed_value := 1, world_size := Vector2(200, 200)) -> void:
+func _init(seed_value := 1, world_size := Vector2(256, 256)) -> void:
 	world_seed = seed_value
 	size = world_size
 	rng.seed = world_seed
 	pop = EvoPopulation.new()
-	soil.setup(size, 4.0, _fresh_soil(4.0))
+	soil.setup(size)
 	grid_movers.setup(size, 8.0)
 	grid_still.setup(size, 4.0)                   # dense: smaller cells
 	scent.setup(size, 10.0)
@@ -382,6 +388,9 @@ func use_gpu(on: bool) -> String:
 		perf_names = PackedStringArray(["GPU step (every pass)", "GPU stats sample"])
 	else:
 		engine.pull_all(self)
+		for i in pop.count:
+			if pop.state[i] != EvoPopulation.FREE:
+				pop.find_mix(i)
 		engine.stop()
 		engine = null
 		light.restart()                           # (its canopy: built whole at the next step)
@@ -394,40 +403,25 @@ func use_gpu(on: bool) -> String:
 var _cpu_perf_names := PackedStringArray()
 
 
-## Nutrients, while it runs: every soil cell gets `level` of an element (element -1: of
-## each) per 4 x 4 m of ground, or that much more (add). New matter (or matter gone): an
-## outside change, like a placement. Returns the change in the world's soil.
-func set_soil(level: float, element := -1, add := false) -> float:
-	if engine != null:
-		engine.pull_all(self)                     # the soil lives on the GPU: done here
-	var per := maxf(level, 0.0) * (soil.cell / SOIL_REF) * (soil.cell / SOIL_REF)
-	var N := EvoRegistry.ELEMENTS
-	var a := soil.amount
-	var before := 0.0
-	var after := 0.0
-	for c in soil.W * soil.H:
-		for e in N:
-			if element >= 0 and e != element:
-				continue
-			var o := c * N + e
-			before += a[o]
-			a[o] = a[o] + per if add else per
-			after += a[o]
-	soil.amount = a
-	if engine != null:
-		engine.push_all(self)
-	return after - before
+## Calls f once its planet is made and it knows where the water is: at once, if it is.
+func when_ready(f: Callable) -> void:
+	if land == null or (link != null and link.known(self)):
+		f.call()
+	else:
+		waiting.append(f)
 
 
-## Mean soil per 4 x 4 m of ground, per element.
-func soil_level() -> PackedFloat32Array:
-	if engine != null:
-		engine.pull_soil(self)
-	var t := soil.totals()
-	var cells := maxf(soil.W * soil.H * (soil.cell / SOIL_REF) * (soil.cell / SOIL_REF), 1e-6)
-	for e in t.size():
-		t[e] /= cells
-	return t
+## Of the shown kind: a planet made like that of l, for this world alone.
+func new_planet(l: RefCounted) -> void:
+	kept = {}
+	if l == null:
+		land = null
+		return
+	var n: RefCounted = l.get_script().new()
+	n.planet = l.planet.duplicate(true)
+	n.name = l.name
+	n.size = l.size
+	land = n
 
 
 ## Changes rules then rebuilds the soil (before any agent is placed).
@@ -643,17 +637,16 @@ func set_locked(mask: PackedByteArray) -> void:
 func set_rules(overrides: Dictionary) -> void:
 	for k in overrides:
 		rules[k] = overrides[k]
-	soil.setup(size, soil.cell, _fresh_soil(soil.cell))
+	soil.setup(size)
 
 
 ## A new empty world set up like this one: size, grid cells, rules, timing, perturbations
-## (fresh soil, no agents, time 0). For replicate runs (EvoBatch).
+## (a planet of its own, made alike, no agents, time 0). For replicate runs (EvoBatch).
 func blank_copy(seed_value: int, world_name: String) -> EvoWorld:
 	var w := EvoWorld.new(seed_value, size)
 	w.name = world_name
 	w.apply_config(get_config())
-	w.land = land
-	w.soil.setup(w.size, w.soil.cell, w._fresh_soil(w.soil.cell))   # (fresh, by its rules)
+	w.new_planet(land)
 	return w
 
 
@@ -670,7 +663,7 @@ func get_config() -> Dictionary:
 		c.erase("events")
 		c.erase("killed")
 		perts.append(c)
-	return {"size": [size.x, size.y], "cells": {"soil": soil.cell, "scent": scent.cell,
+	return {"size": [size.x, size.y], "cells": {"scent": scent.cell,
 			"movers": grid_movers.cell, "still": grid_still.cell, "light": light.cell},
 			"rules": rules.duplicate(true), "timing": timing, "plant_grid_every": plant_grid_every,
 			"scent_every": scent.every, "light_every": light.every, "scent_fade": scent.fade,
@@ -704,35 +697,23 @@ func apply_config(c: Dictionary) -> void:
 			p["target"] = int(p["target"])
 			p["who"] = int(p["who"])
 			perturbations.append(p)
-	if c.has("size") or c.has("cells"):
-		var sz: Array = c.get("size", [size.x, size.y])
+	if c.has("cells"):                            # (its size is its planet's: a preset doesn't change it)
 		var ce: Dictionary = c.get("cells", {})
-		var ns := Vector2(float(sz[0]), float(sz[1]))
-		var cs := [float(ce.get("soil", soil.cell)), float(ce.get("scent", scent.cell)),
+		var cs := [float(ce.get("scent", scent.cell)),
 				float(ce.get("movers", grid_movers.cell)), float(ce.get("still", grid_still.cell)),
 				float(ce.get("light", light.cell))]
-		if ns != size or cs != [soil.cell, scent.cell, grid_movers.cell, grid_still.cell, light.cell]:
-			reshape(ns, cs[0], cs[1], cs[2], cs[3], cs[4])
+		if cs != [scent.cell, grid_movers.cell, grid_still.cell, light.cell]:
+			reshape(size, cs[0], cs[1], cs[2], cs[3])
 
 
-## Ground of reference for soil_per_cell: that much of each element per SOIL_REF x SOIL_REF m.
-const SOIL_REF := 4.0
-
-
-## Of each element, in a fresh soil cell of this size (the same per m², whatever the cell).
-func _fresh_soil(cell_size: float) -> PackedFloat32Array:
-	var per := PackedFloat32Array()
-	per.resize(EvoRegistry.ELEMENTS)
-	per.fill(float(rules.soil_per_cell) * (cell_size / SOIL_REF) * (cell_size / SOIL_REF))
-	return per
-
-
-## Starts again from nothing: no agents, fresh soil, no scent, time 0, the same seed.
+## Starts again from nothing: no agents, a fresh planet, no scent, time 0, the same seed.
 ## Keeps the size, grids, rules and timing settings.
 func reset() -> void:
 	pop = EvoPopulation.new()
 	clades_clear()
-	soil.setup(size, soil.cell, _fresh_soil(soil.cell))
+	soil.setup(size)
+	if land != null:
+		new_planet(land)
 	scent.setup(size, scent.cell)
 	light.setup(size, light.cell)
 	grid_movers.setup(size, grid_movers.cell)
@@ -780,11 +761,10 @@ func restart_clock() -> void:
 		engine.push_all(self)
 
 
-## New size and grid cells, while it runs. The ground that stays keeps its soil (spread
-## over the new cells: nothing lost); new ground gets fresh soil; ground cut off is gone,
-## with the agents on it (counted as "cut off"). The scent starts again. Returns how many
-## agents were cut off.
-func reshape(new_size: Vector2, soil_cell: float, scent_cell: float, movers_cell: float,
+## New size and grid cells, while it runs. Its planet is stretched over the new size (new worlds are as
+## large as their planet: 256 m). Agents beyond it are gone (counted as "cut off"). The scent starts
+## again. Returns how many agents were cut off.
+func reshape(new_size: Vector2, scent_cell: float, movers_cell: float,
 		still_cell: float, light_cell := -1.0) -> int:
 	new_size = new_size.max(Vector2(10, 10))
 	if engine != null:
@@ -804,46 +784,8 @@ func reshape(new_size: Vector2, soil_cell: float, scent_cell: float, movers_cell
 		pop.biomass[i] = 0.0
 		pop.free_slot(i)
 		cut += 1
-	# Soil: each old cell's content spread over the new cells it overlaps (by area)
-	var old := soil
-	var ns := EvoSoil.new()
-	var zero := PackedFloat32Array()
-	zero.resize(N)
-	ns.setup(new_size, maxf(soil_cell, 0.5), zero)
-	ns.light = old.light
-	var ox := _overlaps(old.W, old.cell, size.x, ns.W, ns.cell, new_size.x)
-	var oz := _overlaps(old.H, old.cell, size.y, ns.H, ns.cell, new_size.y)
-	var a := ns.amount
-	for z in old.H:
-		var hz := minf((z + 1) * old.cell, size.y) - z * old.cell
-		for x in old.W:
-			var c := x + old.W * z
-			var area := (minf((x + 1) * old.cell, size.x) - x * old.cell) * hz
-			if area <= 0.0:
-				continue
-			for px in ox[x]:
-				for pz in oz[z]:
-					var f: float = px[1] * pz[1] / area
-					var nc: int = px[0] + ns.W * pz[0]
-					for e in N:
-						a[nc * N + e] += old.amount[c * N + e] * f
-	# New ground (beyond the old size): fresh soil, per m²
-	var fresh := _fresh_soil(1.0)
-	for z in ns.H:
-		var z0 := z * ns.cell
-		var hz := minf(z0 + ns.cell, new_size.y) - z0
-		var cz := clampf(minf(z0 + ns.cell, new_size.y), 0.0, size.y) - minf(z0, size.y)
-		for x in ns.W:
-			var x0 := x * ns.cell
-			var hx := minf(x0 + ns.cell, new_size.x) - x0
-			var cx := clampf(minf(x0 + ns.cell, new_size.x), 0.0, size.x) - minf(x0, size.x)
-			var bare := hx * hz - maxf(cx, 0.0) * maxf(cz, 0.0)
-			if bare > 1e-6:
-				var nc := x + ns.W * z
-				for e in N:
-					a[nc * N + e] += fresh[e] * bare
-	ns.amount = a
-	soil = ns
+	soil.size = new_size
+	soil.cell = maxf(new_size.x, new_size.y) / EvoSoil.SIDE
 	size = new_size
 	scent.setup(size, maxf(scent_cell, 1.0))
 	grid_movers.setup(size, maxf(movers_cell, 1.0))
@@ -856,26 +798,6 @@ func reshape(new_size: Vector2, soil_cell: float, scent_cell: float, movers_cell
 	if engine != null:
 		engine.push_all(self)
 	return cut
-
-
-## 1D: for each old cell, the new cells it overlaps and by how much: [[new index, length]...]
-## (each grid covers 0..its length; the last cell may be cut short).
-static func _overlaps(on: int, oc: float, ol: float, nn: int, nc: float, nl: float) -> Array:
-	var out := []
-	for i in on:
-		var a0 := i * oc
-		var a1 := minf(a0 + oc, ol)
-		var list := []
-		var j0 := int(a0 / nc)
-		for j in range(j0, nn):
-			var b0 := j * nc
-			if b0 >= a1:
-				break
-			var l := minf(a1, minf(b0 + nc, nl)) - maxf(a0, b0)
-			if l > 0.0:
-				list.append([j, l])
-		out.append(list)
-	return out
 
 
 ## A new perturbation with its defaults (see `perturbations`).
@@ -969,6 +891,8 @@ func _perturbations_due() -> void:
 func step(dt: float) -> void:
 	tick += 1
 	time += dt
+	if link != null:
+		link.behind += dt * float(rules.planet_rate)
 	if not perturbations.is_empty():
 		_perturbations_due()
 	var day: float = rules.day_length
@@ -1058,6 +982,7 @@ func _flush_births() -> void:
 const SEED_FAIL := "seed: light off its best"
 const SEED_DUD := "seed: didn't germinate"     # a seed (dormant stage) with no room or light off its best when its time was over
 const SEED_SPACE := "seed: no room"
+const SEED_WET := "seed: in water"
 const SEED_HEAVY := "seed: too heavy for its mother"   # more than her stores can ever pay (sys_reproduction)
 const SHADED_OUT := "shaded out"
 
@@ -1073,6 +998,8 @@ func _sprouts(g: PackedFloat32Array, at: Vector3, body: PackedFloat32Array, from
 	if g[_gi_dorm] > 0.5:
 		return ""                                 # a seed: waits where it lands
 	var plant := g[_gi_mob] <= 0.05 and g[_gi_fly] <= 0.05
+	if plant and soil.under_water(at):
+		return SEED_WET
 	var sunny := g[_gi_photo] > 0.05
 	if not plant and not sunny:
 		return ""
@@ -1534,11 +1461,13 @@ func wrap_pos(p: Vector3) -> Vector3:
 	return Vector3(fposmod(p.x, size.x), p.y, fposmod(p.z, size.y))
 
 
-## Elements everywhere (soil + bodies): must stay constant (debug check).
+## Elements in bodies and between them and the planet (EvoSoil).
 func matter_totals() -> PackedFloat32Array:
+	var t := engine.matter_totals() if engine != null else soil.totals()
+	if link != null:
+		t[0] += link.sugar_total()                # (and the sugar the living hold: it is their energy)
 	if engine != null:
-		return engine.matter_totals()
-	var t := soil.totals()
+		return t
 	var N := EvoRegistry.ELEMENTS
 	var state := pop.state
 	var elem := pop.elem

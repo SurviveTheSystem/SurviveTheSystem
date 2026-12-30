@@ -68,6 +68,9 @@ func tick(w: EvoWorld, dt: float) -> void:
 					continue
 				var nd := p.life[b + _dorm] > 0.5
 				var nplant := p.life[b + _mob] <= 0.05 and p.life[b + _fly] <= 0.05
+				if not nd and nplant and w.soil.under_water(p.pos[i]):
+					w.kill(i, EvoWorld.SEED_WET)
+					continue
 				if not nd and nplant:
 					var bd := EvoLight.body(p.life, b, EvoPopulation.size_of(m2), lme)
 					if (w.solid and not (w.fits(i, p.pos[i], bd, true) and w.room_to_grow(i, p.pos[i], w.adult_of(i)))) or (p.life[b + _photo] > 0.05

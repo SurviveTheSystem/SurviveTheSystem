@@ -8,6 +8,7 @@ extends ScrollContainer
 ## Built from the data: a new rule in EvoWorld.rules, or a system with an `every_label`,
 ## shows up here by itself. Changes apply at once (the worlds are synced first).
 
+const Land := preload("res://evo/core/evo_land.gd")
 var runner: EvoRunner
 var view: EvoView
 var strategies: EvoStrategies                  # (presets also keep its sowing settings)
@@ -27,17 +28,20 @@ const RULE_INFO := {
 	"photo_cost": "What leaves cost per second per unit of leaf, x their best light (light_opt) ^ leaf_cost_exp: sun leaves hold more machinery and cost more; shade leaves are cheap. Higher: a plant needs more light to break even",
 	"grow_rate": "Growth per second, x growth gene x mass",
 	"uptake_rate": "Most elements its roots take from the soil per second: this x its roots gene x its size² (size: mass^(1/3))",
-	"grow_cost": "Energy per unit of mass built",
+	"grow_cost": "Energy burnt per unit of mass built, besides the sugar the body is made of",
 	"child_energy": "Energy the parent gives each offspring per unit of its mass (the parent pays it all). What the young can't hold (energy_cap) is kept as its seed reserve, used only when it runs short: a bigger value lets seedlings survive longer in shade or darkness. 0 (default): off, children start with no energy and cost only their body (grow_cost): plants live on light from the start, but ANIMALS STARVE AT BIRTH: set 6 for a world with animals. 6: none kept (under the cap)",
 	"decay_rate": "Part of a corpse returned to the soil per second",
 	"max_speed": "Speed at mobility 1",
 	"fly_height": "Cruising height at flight 1",
-	"soil_per_cell": "Of each element per 4 x 4 m of ground, at the start (restart, new ground)",
+	"planet_rate": "Steps of the planet (rain, rivers, rot, volcanoes) per second of the world. More: dead matter rots sooner, and the world runs slower on your computer",
+	"nitrogen_fixing": "What lives on the roots takes nitrogen from the air when the ground has too little: at most this much per m² per second. It costs the plants sugar. 0: only lightning brings any",
+	"root_weathering": "Roots dissolve rock with their acids when the water holds too little of it: at most this much per m² per second. 0: they only take what water has dissolved",
 	"seed_keep": "An adult plant's seeds are paid from its spare energy: it keeps this share of its energy store (energy_cap x its mass) and puts what it has above it into seeds, at most its growth gene x grow_rate x its mass per second (like its body's growth), and only as the soil under it gives the elements. Each unit of seed mass costs grow_cost + child_energy. A plant that earns more makes more seeds; seeds never put it in debt. Litter: how many it releases at once. 0.5: it seeds once its store is half full; 0: it spends all it earns, with no buffer for shade or night; 1: it seeds only what its full store can't hold",
 	"element_cap": "Elements a body can hold beyond its own (its stock), per unit of mass. Its next life stage's body and its seeds are made from it, so a jump can add at most this x its mass (5: up to 6 x heavier). It goes back to the soil with its body when it dies",
 	"energy_cap": "Energy a body can hold, per unit of mass: income above it is lost. A next life stage must fit: grow_cost x the extra mass + the share it keeps (stage_reserve) of the next body's store (10, 2 and 0.2: up to 3 x heavier). The designer warns (a newborn keeps the rest of what it was given as its seed reserve, see child_energy)",
 	"bite_rate": "Mass bitten per second, x bite gene x size",
-	"food_energy": "Energy per unit of digested mass",
+	"sugar_energy": "Energy in one unit of sugar. Leaves make sugar, bodies burn it, and bodies are built of it. Lower: building a body costs less energy, but the planet's air changes faster for the same life",
+	"transpiration": "Units of water leaves let into the air per unit of sugar they make, in dry air (less in moist air). They need this water in the ground",
 	"scent_scale": "How strong a smell reads (food scent input)",
 	"light": "Sunlight at noon, 0..1 (photosynthesis, and the brains' daylight input)",
 	"day_length": "Seconds of a whole day / night cycle (0 = always noon)",
@@ -311,7 +315,7 @@ func _capture_extra() -> Dictionary:
 		d["rendering"] = {"billboard_y": view.billboard_y, "round_shape": view.round_shape,
 				"plant_shape": view.plant_shape, "top_scale": view.top_scale, "body_scale": view.body_scale,
 				"lit": view.lit, "size_scale": view.size_scale, "outline": view.outline,
-				"show_still": view.show_still, "show_movers": view.show_movers, "still_every": view.still_every,
+				"show_still": view.show_still, "show_movers": view.show_movers, "still_every": view.still_every, "slope": Land.slope,
 				"scale_3d": get_viewport().scaling_3d_scale, "max_fps": Engine.max_fps,
 				"vsync": DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED}
 	return d
@@ -338,6 +342,8 @@ func _apply_extra(d: Dictionary) -> String:
 		for k in ["top_scale", "body_scale", "size_scale", "outline", "still_every"]:
 			if r.has(k):
 				view.set(k, float(r[k]))
+		if r.has("slope"):
+			Land.slope = clampf(float(r.slope), 0.0, 1.0)
 		if r.has("plant_shape"):
 			view.plant_shape = 1 if int(r.plant_shape) == 2 else 0   # (older: 1 stem + crown, 2 panels)
 		if r.has("scale_3d"):
@@ -361,8 +367,9 @@ func _rebuild() -> void:
 	_world_section()
 	_light_soil_section()
 
-	# The rules, by theme (light, sun and soil: in "Light and nutrients" above)
+	# The rules, by theme (light, sun and soil: in "Light and planet" above)
 	var shown := LIGHT_SOIL_RULES.duplicate()
+	shown.append_array(["defence_cost", "root_weathering"])   # (no defence, no rock in bodies for now)
 	for grp in RULE_GROUPS:
 		_section(grp[0], grp[1])
 		for key in grp[2]:
@@ -452,6 +459,8 @@ func _rendering_section() -> void:
 			func(k: int):
 				view.round_shape = k != 1
 				view.plant_shape = 1 if k == 2 else 0)
+	_float_row("Ground slopes (0..1)", Land.slope, "How the ground's blocks are drawn: 0 as steps, 1 as smooth slopes. Only a look: the blocks, and what happens in them, stay the same",
+			func(v: float): Land.slope = clampf(v, 0.0, 1.0))
 	_float_row("Top size x", view.top_scale, "Top + body: the top disc drawn this many times " +
 			"its real width (smaller shows the plants under it)",
 			func(v: float): view.top_scale = clampf(v, 0.05, 5.0))
@@ -512,7 +521,7 @@ func _check_row(label: String, on: bool, tip: String, on_toggle: Callable) -> vo
 
 # --- light and nutrients ------------------------------------------------------------------
 
-const LIGHT_SOIL_RULES := ["light", "day_length", "night_light", "soil_per_cell"]
+const LIGHT_SOIL_RULES := ["light", "day_length", "night_light"]
 ## The rules by theme: [title, info, keys]. Compare worlds with different rules: untick
 ## 'every world' and change one.
 const RULE_GROUPS := [
@@ -521,23 +530,22 @@ const RULE_GROUPS := [
 	["Plant shape and its costs", "What a plant pays for its leaves (its volume: height x width²) and its height, and the room it takes.",
 			["leaf_mass_exp", "growth_upkeep", "max_age", "min_age", "aging_max_saving", "size_step", "shape_height", "shape_slope", "shape_strictness", "core_share", "top_thickness", "adult_room", "exclusion"]],
 	["Body upkeep", "What a body costs to keep, every second.",
-			["upkeep_base", "defence_cost"]],
-	["Growth and soil", "Building a body from the soil, and dead bodies going back to it.",
+			["upkeep_base", "sugar_energy"]],
+	["The planet", "How fast it turns, and how its life feeds on it.",
+			["planet_rate", "nitrogen_fixing", "transpiration"]],
+	["Growth", "Building a body from the ground and the air, and dead bodies going back.",
 			["grow_rate", "grow_cost", "uptake_rate", "decay_rate"]],
 	["Energy and offspring", "What a body holds, what each offspring gets, where it lands and sprouts, how it varies.",
 			["energy_cap", "element_cap", "seed_keep", "child_energy", "seed_reach", "germ_window", "mutation_scale", "linked_mutation", "stage_mutation"]],
 	["Animals", "Moving, flying, eating, smelling.",
-			["move_cost", "flight_cost", "max_speed", "fly_height", "bite_rate", "food_energy", "scent_scale"]],
+			["move_cost", "flight_cost", "max_speed", "fly_height", "bite_rate", "scent_scale"]],
 ]
 var _soil_info: Label
-var _soil_el := 0                                 # picker: 0 = every element, k = element k-1
-var _soil_amount := 500.0
 
 
+## The sun, and what the planet gives now.
 func _light_soil_section() -> void:
-	_section("Light and nutrients", "Sunlight changes at once. Soil: what each cell holds " +
-			"now can be set or topped up (new matter, or matter taken away), per 4 x 4 m of " +
-			"ground; 'Start soil' is for a restart and for new ground.")
+	_section("Light and planet", "Sunlight changes at once. Everything else comes from the planet: carbon from its air, water and nitrogen from its ground.")
 	_float_row("Sunlight at noon", float(world.rules.light),
 			"0..1 is normal (1 = full sun); above 1 = brighter than full sun",
 			func(v: float): _set_rule(v, "light"))
@@ -549,40 +557,6 @@ func _light_soil_section() -> void:
 	_soil_info.add_theme_font_size_override("font_size", 12)
 	_box.add_child(_soil_info)
 	_update_soil_info()
-	var row := _row("Soil amount", "Of the chosen element(s), per 4 x 4 m of ground (a fresh " +
-			"world starts with %.1f of each)" % float(world.rules.soil_per_cell))
-	var pick := OptionButton.new()
-	pick.add_item("every element")
-	for e in EvoRegistry.ELEMENTS:
-		pick.add_item(EvoRegistry.ELEMENT_NAMES[e])
-	pick.select(_soil_el)
-	pick.item_selected.connect(func(k: int): _soil_el = k)
-	row.add_child(pick)
-	var amt := SpinBox.new()
-	amt.min_value = 0.0
-	amt.max_value = 1000.0
-	amt.step = 0.1
-	amt.allow_greater = true
-	amt.value = _soil_amount
-	amt.custom_minimum_size.x = 90
-	amt.value_changed.connect(func(v: float): _soil_amount = v)
-	row.add_child(amt)
-	var buttons := HBoxContainer.new()
-	for spec in [["Set everywhere", false, "Every cell gets exactly this much"],
-			["Add everywhere", true, "Every cell gets this much more"]]:
-		var b := Button.new()
-		b.text = spec[0]
-		b.tooltip_text = spec[2]
-		var add: bool = spec[1]
-		b.pressed.connect(func():
-			var change := [0.0]                       # (an array: the lambda adds to it)
-			_each(func(w: EvoWorld): change[0] += w.set_soil(_soil_amount, _soil_el - 1, add))
-			print("Soil: %+.1f of matter" % change[0])
-			_update_soil_info())
-		buttons.add_child(b)
-	_box.add_child(buttons)
-	_float_row("Start soil (per 4 x 4 m)", float(world.rules.soil_per_cell),
-			RULE_INFO["soil_per_cell"], func(v: float): _set_rule(v, "soil_per_cell"))
 
 
 var _soil_timer := 0.0
@@ -601,11 +575,15 @@ func _process(delta: float) -> void:
 func _update_soil_info() -> void:
 	if _soil_info == null or world == null:
 		return
-	var lv := world.soil_level()
+	var v := runner.planet(world) if runner != null else null
+	if world.link == null or not world.link.ready(world):
+		_soil_info.text = "Its planet is being made…"
+		return
 	var parts := PackedStringArray()
-	for e in lv.size():
-		parts.append("%s %.2f" % [EvoRegistry.ELEMENT_NAMES[e], lv[e]])
-	_soil_info.text = "Soil now, mean per 4 x 4 m:  " + "   ".join(parts)
+	for e in [1, 2]:                              # (water, nitrogen: all that roots bring for now)
+		parts.append("%s %d %%" % [EvoRegistry.ELEMENT_NAMES[e], roundi(100.0 * (1.0 - clampf(world.link.short[e], 0.0, 1.0)))])
+	_soil_info.text = ("Air: %.1f °C, carbon gas %.2f M, oxygen %.2f M\nThe roots find, of what they ask:  " % [
+			v.stuff.warm(v.gpu.air[13]) - 273.15, v.gpu.air[13] / 1e6, v.gpu.air[12] / 1e6]) + "   ".join(parts)
 
 
 # --- world: size, grids, seed --------------------------------------------------------------
@@ -641,16 +619,10 @@ func _engine_section() -> void:
 
 
 func _world_section() -> void:
-	_section("World", "Size and grid cells (m). Bigger cells = cheaper, coarser. Changes " +
-			"apply with the button: the ground that stays keeps its soil and agents, new " +
-			"ground gets fresh soil, ground cut off is lost with what is on it.")
-	_shape = {"width": world.size.x, "depth": world.size.y, "soil": world.soil.cell,
-			"scent": world.scent.cell, "movers": world.grid_movers.cell,
+	_section("World", "Grid cells (m): bigger = cheaper, coarser. Changes apply with the button. A world is as large as its planet.")
+	_shape = {"scent": world.scent.cell, "movers": world.grid_movers.cell,
 			"still": world.grid_still.cell, "light": world.light.cell, "seed": world.world_seed}
 	_shape_info = Label.new()                      # (the section is rebuilt: a new one each time)
-	_shape_row("Width (x)", "width", 10, 4000, "World size along x, in m (it wraps)")
-	_shape_row("Depth (z)", "depth", 10, 4000, "World size along z, in m (it wraps)")
-	_shape_row("Soil cell", "soil", 0.5, 100, "Soil grid: elements and plant uptake, per cell")
 	_shape_row("Scent cell", "scent", 1, 200, "Scent grid: smells spread from cell to cell")
 	_shape_row("Light cell", "light", 0.5, 100,
 			"Canopy grid: plants in the same cell shade each other (taller ones first)")
@@ -665,7 +637,7 @@ func _world_section() -> void:
 	var row := HBoxContainer.new()
 	_box.add_child(row)
 	var apply := Button.new()
-	apply.text = "Apply size and grids"
+	apply.text = "Apply grids"
 	apply.tooltip_text = "Reshape the world (or every world) to the values above, while it runs"
 	apply.pressed.connect(_apply_shape)
 	row.add_child(apply)
@@ -682,7 +654,7 @@ func _world_section() -> void:
 	row.add_child(seed)
 	var restart := Button.new()
 	restart.text = "Restart (empty)"
-	restart.tooltip_text = "Start again from nothing: no agents, fresh soil, time 0 (keeps size, grids, rules)"
+	restart.tooltip_text = "Start again from nothing: no agents, a fresh planet, time 0 (keeps grids, rules)"
 	restart.pressed.connect(_restart)
 	row.add_child(restart)
 
@@ -703,18 +675,18 @@ func _shape_row(label: String, key: String, lo: float, hi: float, tip: String) -
 
 
 func _update_shape_info() -> void:
-	var w: float = _shape["width"]
-	var d: float = _shape["depth"]
+	var w := world.size.x
+	var d := world.size.y
 	var cells := func(c: float) -> String: return "%d x %d" % [ceili(w / c), ceili(d / c)]
-	_shape_info.text = "Now %d x %d m.  After apply: %d x %d m, soil %s cells, scent %s, light %s, movers %s, plants %s" % [
-			world.size.x, world.size.y, w, d, cells.call(_shape["soil"]), cells.call(_shape["scent"]),
+	_shape_info.text = "%d x %d m.  After apply: scent %s cells, light %s, movers %s, plants %s" % [
+			w, d, cells.call(_shape["scent"]),
 			cells.call(_shape["light"]), cells.call(_shape["movers"]), cells.call(_shape["still"])]
 
 
 func _apply_shape() -> void:
 	var cut := [0]                                 # (an array: the lambda adds to it)
 	_each(func(w: EvoWorld):
-		cut[0] += w.reshape(Vector2(_shape["width"], _shape["depth"]), _shape["soil"],
+		cut[0] += w.reshape(w.size,
 				_shape["scent"], _shape["movers"], _shape["still"], _shape["light"]))
 	if cut[0] > 0:
 		print("Reshape: %d agents were on ground cut off" % cut[0])

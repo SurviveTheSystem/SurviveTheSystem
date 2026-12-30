@@ -307,12 +307,12 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 	match k:
 		Stuff.LIGHT:
 			return _why(SUN, "Light falls on a plant's leaves, and its roots find water.",
-					"Wide crown, no shade, more carbon gas (up to 3 M units), and %.0f to %.0f °C.%s" % [s.melts - 261.15, minf(s.melts + 50.0, s.boils) - 283.15, "" if few else " Acid and volcano gas in the air slow it."],
-					"No carbon gas, no water, the plant is under water, or its store is full. " + ice_too)
+					"Wide crown, no shade, more carbon gas (half speed at 0.3 M units in the air, full at 0.8 M, 1.3 x at 3 M), and %.0f to %.0f °C.%s" % [s.melts - 261.15, minf(s.melts + 50.0, s.boils) - 283.15, "" if few else " Acid and volcano gas in the air slow it."],
+					"No carbon gas, too little water in the ground (they need it for the sugar and to breathe out), the plant is under water, or its store is full. " + ice_too)
 		Stuff.USE:
-			return _why(LIFE, "A living plant needs energy, all the time. Dead plants rot this way too.",
+			return _why(LIFE, "Living bodies burn sugar for energy, all the time: it is the same sugar their leaves made or they ate. Dead plants rot this way too.",
 					"Bigger and more active plants. Dead plants: about 7 × faster on wet ground than on dry.",
-					"No oxygen: then plants die, and the dead no longer rot. " + ice_too)
+					"No oxygen: living costs up to 4 x more sugar below 0.1 M units, and the dead no longer rot. " + ice_too)
 		Stuff.BUILD:
 			return _why(LIFE, "A plant that can fix nitrogen grows, and finds too little ammonia, nitrate or living matter in the ground. Only some kinds can: it passes to their seeds. It uses the ammonia at once.",
 					"More of these plants. It is dear: much sugar is used up, so where the ground has ammonia or nitrate the others win.",
@@ -394,13 +394,13 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"More carbon gas in the water, more water in the block.",
 					"The water holds 3 units per full block already, or the ground is dry. " + ice_too)
 		Loops.UP:
-			return _why(SUN, "Water or wet ground lies open to the air. Leaves in the light breathe water out too, and volcanoes give steam.",
+			return _why(SUN, "Water or wet ground lies open to the air. Leaves let out up to 4 units for each unit of sugar they make.",
 					"Warmer, wetter ground, drier air, more leaves.",
-					"The air is full of vapour (leaves go on). Warm air holds more. " + ice_too)
+					"The air is full of vapour (leaves let out less then). Warm air holds more. " + ice_too)
 		Loops.RAIN:
-			return _why(WATER, "A cloud passes over, and there is vapour in the air.",
+			return _why(WATER, "A cloud passes over, and there is vapour in the air. The rain fills the ground block, or the lake, it falls on.",
 					"More vapour, thicker cloud, higher ground.",
-					"No vapour, or the sea boils (above %.0f °C). %s" % [s.boils - 273.15, ice_too])
+					"No vapour, ground that is already full of water, or the sea boils (above %.0f °C). %s" % [s.boils - 273.15, ice_too])
 		Loops.ROOTS:
 			return _why(LIFE, "A plant grows: it needs 1 phosphate for 6 living matter.",
 					"Longer roots, more phosphate in the ground. From hard rock it is slow.",

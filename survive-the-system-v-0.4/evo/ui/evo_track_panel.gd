@@ -6,6 +6,7 @@ extends PanelContainer
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")
 const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
+const AirBox := preload("res://evo/ui/evo_air_box.gd")
 const PLACES := ["Air", "Water", "Ground", "Dead matter", "Plants"]
 const FROM := [4, 0, 1, 2, 3]                  # per place: its part of EvoPlanetRulesGpu.tally
 const TIPS := ["The gases, and what floats in the air", "Sea, rivers and rain on the ground, with what is in it", "The blocks, with the water in them", "What lies on the ground and rots", "What lives"]
@@ -27,7 +28,7 @@ var loops := Loops.new()
 var _start := PackedInt64Array()               # atoms of each element at the first count
 var _given := PackedInt64Array()               # those put in by hand since, less those taken out
 var _edited := 0                               # view.edited at the last count
-var _gases := {}                               # slot -> SpinBox
+var _air := AirBox.new()
 var _wait := 0.0
 var _gpu: RefCounted = null                    # the planet being followed
 var _air_at := -1
@@ -96,8 +97,9 @@ func _ready() -> void:
 	_graph.tooltip_text = "Each line has its own scale, from its lowest to its highest: it shows the change, not how much. In brackets: the change since the start"
 	v.add_child(_graph)
 	_here.modulate = EvoTheme.DIM
+	_here.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART   # (a long line would push the panel off the window)
+	_here.custom_minimum_size.x = 380
 	v.add_child(_here)
-	loops.watch = true
 	loops.size_flags_vertical = SIZE_EXPAND_FILL
 	loops.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	loops.picked.connect(func(_k):
@@ -114,28 +116,8 @@ func _air_tab() -> Control:
 	var v := VBoxContainer.new()
 	v.name = "Air"
 	_title(v, "Air (millions of units)")
-	var g := GridContainer.new()
-	g.columns = 4
-	v.add_child(g)
-	for x in [[13, "CO₂", "Carbon gas: plants live on it, and it keeps the planet warm"], [12, "O₂", "Oxygen"], [14, "N₂", "Nitrogen"], [1, "H₂O", "Vapour: what is too much comes down as rain"], [9, "SO₂", "Volcano smoke, burnt: it comes down as acid rain"], [15, "H₂S", "Volcano gas"]]:
-		var l := Label.new()
-		l.text = x[1]
-		g.add_child(l)
-		var b := SpinBox.new()
-		b.tooltip_text = x[2]
-		b.max_value = 500.0
-		b.step = 0.01
-		b.custom_arrow_step = 0.5
-		b.size_flags_horizontal = SIZE_EXPAND_FILL
-		b.value_changed.connect(func(to: float): set_gas(x[0], to))
-		if Stuff.asleep(x[0]):
-			b.editable = false
-			b.tooltip_text = Stuff.LATER
-			b.modulate = Loops.GREY
-			l.modulate = Loops.GREY
-		b.get_line_edit().text_submitted.connect(func(_t): b.get_line_edit().release_focus())
-		_gases[x[0]] = b
-		g.add_child(b)
+	_air.columns = 4
+	v.add_child(_air)
 	var t := Label.new()
 	t.text = "Changes the running planet at once. What you add or remove isn't counted as lost or made."
 	t.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -147,12 +129,9 @@ func _air_tab() -> Control:
 
 ## Brings a gas to `to` millions of units.
 func set_gas(s: int, to: float) -> void:
-	if view == null or view.gpu == null or view.gpu != _gpu:
-		return
-	var v: int = roundi(to * 1e6) - _gpu.air[s]
-	if v != 0:
-		view.hand(6, Vector3.ZERO, 0.0, v, s)
-		_gpu.air[s] += v                             # (until it is read again)
+	if view != null and view.gpu == _gpu:
+		_air.view = view
+		_air.set_gas(s, to)
 
 
 func _title(v: Control, t: String) -> void:
@@ -199,9 +178,7 @@ func _process(d: float) -> void:
 	if view.air_at != _air_at:
 		_air_at = view.air_at
 		loops.count(_air_at)
-	for s in _gases:                               # (what is there now, but not while it is being typed)
-		if not _gases[s].get_line_edit().has_focus():
-			_gases[s].set_value_no_signal(_gpu.air[s] / 1e6)
+	_air.view = view
 	_wait -= d
 	if _wait > 0.0 or (not steps.is_empty() and steps[-1] == _gpu.steps and view.edited == _edited):
 		return

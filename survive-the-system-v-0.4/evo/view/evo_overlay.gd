@@ -1,7 +1,7 @@
 class_name EvoOverlay
 extends Node3D
 ## Draws one of the world's grids on the ground, as a coloured map (one pixel per cell):
-## the soil's elements, the scent fields, where the agents are, the light. Redrawn every
+## what the roots have ready (EvoSoil), the scent fields, where the agents are, the light. Redrawn every
 ## `every` seconds. The lab picks the layer (`layer`) and shows the legend and the value
 ## under the mouse (value_at). A new layer: one entry in LAYERS, one case in _compute().
 ##
@@ -11,6 +11,7 @@ extends Node3D
 
 @export var runner: EvoRunner
 @export var every := 0.2                       # seconds between redraws
+const Land := preload("res://evo/core/evo_land.gd")
 var world: EvoWorld = null:
 	set(v):
 		world = v
@@ -34,16 +35,16 @@ var lines := false:                            # draw the cell borders
 
 ## label, kind, argument, group (the lab's layer menus). Kinds: soil (element, -1 = all),
 ## soil_mix, scent (channel, -1 = every element), smell (the inspected agent's food smell),
-## count (what), light, canopy, earth (one of the nine elements in the ground: EvoLand.units)
+## count (what), light, canopy, carried (what the planet's water has dissolved: EvoLand.carried, -1 = all), earth (one of the nine elements in the ground: EvoLand.units)
 const LAYERS := [
 	["Off", "", 0, ""],
-	["Soil: all elements", "soil", -1, "Soil"],
-	["Soil: element mix (colours)", "soil_mix", 0, "Soil"],
-	["Soil: α", "soil", 0, "Soil"], ["Soil: β", "soil", 1, "Soil"],
-	["Soil: γ", "soil", 2, "Soil"], ["Soil: δ", "soil", 3, "Soil"],
+	["Roots: all together", "soil", -1, "Roots"],
+	["Roots: mix (colours)", "soil_mix", 0, "Roots"],
+	["Roots: carbon", "soil", 0, "Roots"], ["Roots: water", "soil", 1, "Roots"],
+	["Roots: nitrogen", "soil", 2, "Roots"], ["Roots: rock", "soil", 3, "Roots"],
 	["Scent: all bodies", "scent", -1, "Scent"],
-	["Scent: α", "scent", 0, "Scent"], ["Scent: β", "scent", 1, "Scent"],
-	["Scent: γ", "scent", 2, "Scent"], ["Scent: δ", "scent", 3, "Scent"],
+	["Scent: carbon", "scent", 0, "Scent"], ["Scent: water", "scent", 1, "Scent"],
+	["Scent: nitrogen", "scent", 2, "Scent"], ["Scent: rock", "scent", 3, "Scent"],
 	["Scent: rot (corpses)", "scent", EvoScent.ROT, "Scent"],
 	["Scent: food, as the inspected agent smells it", "smell", 0, "Scent"],
 	["Plants (mass per cell)", "count", 0, "Life"],
@@ -56,13 +57,19 @@ const LAYERS := [
 	["Element: rock (silicon, Si)", "earth", 4, "Elements"], ["Element: iron (Fe)", "earth", 5, "Elements"],
 	["Element: calcium (Ca)", "earth", 6, "Elements"], ["Element: sulfur (S)", "earth", 7, "Elements"],
 	["Element: phosphorus (P)", "earth", 8, "Elements"],
+	["In water: all that is dissolved", "carried", -1, "Dissolved in water"], ["In water: carbon gas", "carried", 0, "Dissolved in water"],
+	["In water: nitrate (nitrogen)", "carried", 2, "Dissolved in water"], ["In water: silica (rock)", "carried", 3, "Dissolved in water"],
 ]
 ## Whether layer k is of an element that isn't used for now.
 static func asleep(k: int) -> bool:
+	if LAYERS[k][1] in ["soil", "scent"] and LAYERS[k][2] == 3:
+		return true                               # (no rock in bodies for now)
+	if LAYERS[k][1] == "soil" and LAYERS[k][2] == 0:
+		return true                               # (carbon comes from the air, not through the roots)
 	return LAYERS[k][1] == "earth" and EvoPlanetChemistry.ASLEEP.has(LAYERS[k][2])
 
 
-const GROUPS := ["Elements", "Soil", "Scent", "Life", "Light"]
+const GROUPS := ["Elements", "Dissolved in water", "Roots", "Scent", "Life", "Light"]
 
 ## Filled by the last redraw: the values (one per cell), the grid, the scale.
 var values := PackedFloat32Array()
@@ -92,7 +99,8 @@ uniform float opacity = 0.75;
 uniform bool lines = false;
 uniform vec2 cells = vec2(50.0, 50.0);
 uniform float atoms[12];           // mode 3: in a unit of each compound
-uniform int mode = 0;            // 3: atoms, tex: EvoLand.units and the water on them (four pictures, one under the other); 0: scale; 1: light under leaf area (sky exp(-k v)); 2: soil mix
+uniform vec4 salt_atoms = vec4(0.0);           // ...of what is dissolved
+uniform int mode = 0;            // 3: atoms, tex: EvoLand.units and the water on them, what it carries (five pictures, one under the other); 0: scale; 1: light under leaf area (sky exp(-k v)); 2: soil mix
 uniform vec4 weights = vec4(1.0, 0.0, 0.0, 0.0);   // value = dot(weights, texel)
 uniform float max_value = 1.0;
 uniform float sky = 1.0;
@@ -101,6 +109,7 @@ uniform bool land_on = false;                  // on a terrain (EvoWorld.land)
 uniform sampler2D land_tex : filter_linear, repeat_enable;
 uniform vec2 land_span = vec2(200.0);
 uniform bool land_blocks = false;              // a planet's: one height per block
+//SLOPE
 uniform vec3 el0; uniform vec3 el1; uniform vec3 el2; uniform vec3 el3;
 const vec3 R0 = vec3(0.18, 0.04, 0.33);
 const vec3 R1 = vec3(0.23, 0.32, 0.55);
@@ -119,9 +128,8 @@ void vertex() {
 		vec2 at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz / land_span;
 		float up = textureLod(land_tex, at + 0.5 / 256.0, 0.0).r;
 		if (land_blocks) {                            // over the highest of the four blocks around
-			for (int q = 0; q < 4; q++) {
-				up = max(up, textureLod(land_tex, at + (vec2(float(q & 1), float(q >> 1)) - 0.5) / 256.0, 0.0).r);
-			}
+			vec2 c = round(at * 256.0);
+			up = mix(corner_ends(land_tex, c).y, corner_mean(land_tex, c), slope);
 		}
 		VERTEX.y += up + 0.1;
 	}
@@ -131,12 +139,13 @@ void fragment() {
 	float v = dot(weights, c);
 	if (mode == 3) {
 		v = 0.0;
-		vec2 at = vec2(UV.x, min(UV.y, 0.99999) * 0.25);
+		vec2 at = vec2(UV.x, min(UV.y, 0.99999) * 0.2);
 		for (int q = 0; q < 3; q++) {
-			vec4 u = textureLod(tex, at + vec2(0.0, 0.25 * float(q)), 0.0) * 255.0;
+			vec4 u = textureLod(tex, at + vec2(0.0, 0.2 * float(q)), 0.0) * 255.0;
 			v += dot(u, vec4(atoms[q * 4], atoms[q * 4 + 1], atoms[q * 4 + 2], atoms[q * 4 + 3]));
 		}
-		v += textureLod(tex, at + vec2(0.0, 0.75), 0.0).r * 255.0 * atoms[1];
+		v += textureLod(tex, at + vec2(0.0, 0.6), 0.0).r * 255.0 * atoms[1];
+		v += dot(textureLod(tex, at + vec2(0.0, 0.8), 0.0) * 255.0, salt_atoms);
 	}
 	vec3 col;
 	if (mode == 2) {
@@ -168,7 +177,7 @@ const RAMP := [Color(0.18, 0.04, 0.33), Color(0.23, 0.32, 0.55), Color(0.13, 0.5
 
 func _ready() -> void:
 	var sh := Shader.new()
-	sh.code = SHADER
+	sh.code = SHADER.replace("//SLOPE", Land.SLOPE)
 	_mat.shader = sh
 	_mat.set_shader_parameter("opacity", opacity)
 	_mat.set_shader_parameter("lines", lines)
@@ -211,6 +220,15 @@ func value_at(p: Vector3) -> String:
 			return ""
 		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / 256.0, p.z - 0.5 * world.size.y / 256.0, world.size)
 		return "%d %s" % [world.land.atoms(k, arg), unit]
+	if kind == "carried":
+		if world.land == null or world.land.carried.is_empty():
+			return ""
+		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / 256.0, p.z - 0.5 * world.size.y / 256.0, world.size)
+		var parts := PackedStringArray()
+		for s in 4:
+			if (arg < 0 or arg == s) and s != 1:
+				parts.append("%s %d" % [["carbon gas", "calcium", "nitrate", "silica"][s], world.land.carried[k * 4 + s]])
+		return ", ".join(parts)
 	var x := clampi(int(p.x / cell), 0, W - 1)
 	var z := clampi(int(p.z / cell), 0, H - 1)
 	var c := x + W * z
@@ -244,6 +262,9 @@ func _compute() -> void:
 	if kind == "earth":
 		_earth(arg)
 		return
+	if kind == "carried":
+		_carried(arg)
+		return
 	var mode := 0
 	var weights := Vector4(1, 0, 0, 0)
 	match kind:
@@ -252,7 +273,7 @@ func _compute() -> void:
 				gpu.pull_soil(world)
 			var s := world.soil
 			_grid(s.W, s.H, s.cell)
-			unit = "per cell"
+			unit = "ready for the roots, per 4 x 4 m"
 			values = s.amount.duplicate()
 			_upload(values, Image.FORMAT_RGBAF)
 			if kind == "soil_mix":
@@ -284,8 +305,7 @@ func _compute() -> void:
 				if agent < 0 or agent >= p.count or p.state[agent] != EvoPopulation.ALIVE:
 					note = "Inspect an alive agent to see what it smells"
 				else:
-					for e in N:
-						w[e] = p.gene(agent, "diet_%d" % e)
+					w[0] = 1.0
 					w[EvoScent.ROT] = p.gene(agent, "scavenge")
 			var out := PackedFloat32Array()
 			out.resize(W * H)
@@ -337,7 +357,6 @@ func _earth(e: int) -> void:
 	var l: RefCounted = world.land
 	_mesh.visible = l != null
 	if l == null:
-		note = "This flat ground holds none of them: load a terrain or make a 3D planet (Terrain)"
 		return
 	values = PackedFloat32Array([0.0])             # (value_at reads the terrain itself)
 	var bytes: PackedByteArray = l.units.duplicate()
@@ -346,14 +365,46 @@ func _earth(e: int) -> void:
 		on = PackedByteArray()
 		on.resize(l.N * l.N * 4)
 	bytes.append_array(on)
+	var salt: PackedByteArray = l.carried          # (and what its water has dissolved)
+	if salt.is_empty():
+		salt = PackedByteArray()
+		salt.resize(l.N * l.N * 4)
+	bytes.append_array(salt)
 	W = l.N
 	H = l.N
 	cell = world.size.x / l.N
-	_place(Image.create_from_data(l.N, l.N * 4, false, Image.FORMAT_RGBA8, bytes), world.size)
+	_place(Image.create_from_data(l.N, l.N * 5, false, Image.FORMAT_RGBA8, bytes), world.size)
 	_mat.set_shader_parameter("atoms", l.atoms_in(e))
+	_mat.set_shader_parameter("salt_atoms", l.salt_atoms(e))
 	_max_seen = maxf(l.most(e), _max_seen * 0.97)
 	max_value = maxf(_max_seen, 1.0)
 	_mat.set_shader_parameter("mode", 3)
+	_mat.set_shader_parameter("max_value", max_value)
+
+
+## What the water of the ground's top block, or on it, has dissolved.
+func _carried(which: int) -> void:
+	unit = "units per block, where it is wettest"
+	var l: RefCounted = world.land
+	_mesh.visible = l != null and not l.carried.is_empty()
+	if not _mesh.visible:
+		return
+	values = PackedFloat32Array([0.0])
+	W = l.N
+	H = l.N
+	cell = world.size.x / l.N
+	_place(Image.create_from_data(l.N, l.N, false, Image.FORMAT_RGBA8, l.carried), world.size)
+	var top := 0
+	for k in range(0, l.N * l.N, 13):
+		var v := 0
+		for s in 4:
+			if which < 0 or which == s:
+				v += l.carried[k * 4 + s]
+		top = maxi(top, v)
+	_max_seen = maxf(top, _max_seen * 0.97)
+	max_value = maxf(_max_seen, 1.0)
+	_mat.set_shader_parameter("mode", 0)
+	_mat.set_shader_parameter("weights", Vector4.ONE * 255.0 if which < 0 else Vector4(int(which == 0), int(which == 1), int(which == 2), int(which == 3)) * 255.0)
 	_mat.set_shader_parameter("max_value", max_value)
 
 
@@ -416,6 +467,7 @@ func _place(img: Image, over: Vector2) -> void:
 	var l: RefCounted = world.land
 	_mat.set_shader_parameter("land_on", l != null)
 	if l != null:
+		_mat.set_shader_parameter("slope", Land.slope)
 		_mat.set_shader_parameter("land_tex", l.height_tex())
 		_mat.set_shader_parameter("land_span", world.size)
 		_mat.set_shader_parameter("land_blocks", not l.planet.is_empty())
@@ -431,7 +483,7 @@ func _place(img: Image, over: Vector2) -> void:
 			plane.subdivide_width = l.N - 1
 			plane.subdivide_depth = l.N - 1
 			_mesh.custom_aabb = AABB(Vector3(-plane.size.x * 0.5, l.LOWEST, -plane.size.y * 0.5),
-					Vector3(plane.size.x, l.HIGHEST - l.LOWEST, plane.size.y))
+					Vector3(plane.size.x, l.TOP, plane.size.y))
 		else:
 			_mesh.custom_aabb = AABB()
 		_mesh.mesh = plane

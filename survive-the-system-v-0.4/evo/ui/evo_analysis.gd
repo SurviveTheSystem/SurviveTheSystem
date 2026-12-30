@@ -176,7 +176,7 @@ func _ready() -> void:
 	_stage.item_selected.connect(func(k: int): set_stage(k - 1))
 	wrow.add_child(_stage)
 	wrow.add_child(_dim("World colours (3D view):", 14))
-	for t in ["Elements (body make-up)", "Species", "Genetic groups", "Clades (ancestry)", "A gene"]:
+	for t in ["Tissues (body make-up)", "Species", "Genetic groups", "Clades (ancestry)", "A gene"]:
 		_wcol.add_item(t)
 	_wcol.tooltip_text = ("How the plants and animals are coloured in the 3D view. Species: the biggest strategies or " +
 			"designs, in the colours of the graph (grey: the rest). Genetic groups: the graph's genetic groups, same " +

@@ -36,7 +36,7 @@ static func values(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	var n := EvoGenome.stage_count(g)
 	var last := EvoGenome.stage(g, n - 1)
 	var light := float(env.get("light", 1.0))
-	var soil := float(env.get("soil", rules.soil_per_cell))
+	var soil := float(env.get("soil", EvoCosts.PLENTY))
 	var D := maxf(float(env.get("D", 0.0)), 0.0)
 	var out := {"why": "", "T": -1.0, "L": 0.0, "B": 0.0, "R0": 0.0, "r": 0.0, "K": 0.0, "K_space": 0.0,
 			"K_soil": 0.0, "D": D, "N": 0.0, "reach": 0.0, "crown": 0.0}
@@ -79,9 +79,9 @@ static func values(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 static func soil_adults(last: PackedFloat32Array, M: float, soil: float, rules: Dictionary) -> float:
 	var comp := EvoGenome.composition(last)
 	var matter := INF                             # the most plant matter a m² of ground can make
-	for k in EvoRegistry.ELEMENTS:
+	for k in range(1, EvoRegistry.ELEMENTS):      # (carbon: from the air)
 		if comp[k] > 1e-6:
-			matter = minf(matter, soil / (EvoWorld.SOIL_REF * EvoWorld.SOIL_REF) / comp[k])
+			matter = minf(matter, soil / 16.0 / comp[k])
 	return matter / maxf(M * YOUNG * (1.0 + float(rules.get("element_cap", 5.0))), 1e-6)
 
 

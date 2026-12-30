@@ -12,8 +12,10 @@ class_name EvoCosts
 ## `env` (all optional): light (0..1, what reaches its leaves), food (a prey genome, for
 ## eaters), eating (part of its time it eats, 0..1), moving (part of its time it moves),
 ## soil (each element in the soil cell under it: roots only reach that one 4 x 4 m cell;
-## default: a fresh cell, rule soil_per_cell).
+## default: PLENTY).
 
+const Body := preload("res://evo/core/evo_body.gd")
+const PLENTY := 30000.0                        # of each element, for roots that find all they want
 const STEPS_PER_S := 30.0                      # EvoRunner: 1/30 s per step
 
 ## Measured on the GDScript engine (µs, one desktop: grass beds and grazers with think
@@ -99,16 +101,11 @@ static func shape_at(g: PackedFloat32Array, m: float, rules := {}) -> Vector2:
 	return Vector2(b.w, 2.0 * b.z)
 
 
-## Energy each unit of the food's mass gives it (diet x the food's elements x digest x
-## food_energy): 0 = it can't live on that food.
+## Energy each unit of the food's mass gives it: its sugar x digest x sugar_energy.
 static func food_value(g: PackedFloat32Array, food: PackedFloat32Array, rules: Dictionary) -> float:
 	if food.is_empty():
 		return 0.0
-	var comp := EvoGenome.composition(food)
-	var v := 0.0
-	for e in EvoRegistry.ELEMENTS:
-		v += comp[e] * gene(g, "diet_%d" % e)
-	return v * gene(g, "digest") * float(rules.food_energy)
+	return EvoGenome.composition(food)[0] * gene(g, "digest") * float(rules.get("sugar_energy", 4.0))
 
 
 ## A plant's shape costs per second (bd: its body now, EvoLight.body), the same on the CPU and
@@ -139,7 +136,8 @@ static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env :=
 	var lo := gene(g, "light_opt")                # its leaves' capacity: they make x lo
 	var lc := pow(maxf(lo, 1e-3), float(rules.get("leaf_cost_exp", 0.5)))   # ... and cost x lo^leaf_cost_exp
 	var photo_in := photo * work * lo * float(rules.photo_rate) * float(env.get("share", 1.0)) \
-			* EvoLight.response(light, lo, gene(g, "specialisation"), float(rules.get("light_spread", 0.25)))
+			* EvoLight.response(light, lo, gene(g, "specialisation"), float(rules.get("light_spread", 0.25))) \
+			* float(env.get("air", 1.0))
 	var leaf_cost := photo * leaf * lc * float(rules.photo_cost)
 	var burn := 0.0                               # (too much light: in the curve itself, EvoLight.response)
 	var bite := gene(g, "bite") * float(rules.bite_rate) * maxf(s, 0.2) * eating   # mass / s
@@ -290,33 +288,23 @@ static func light_response(g: PackedFloat32Array, rules: Dictionary, env := {}) 
 			"rd": rd, "comp": reach.call(rd), "curve": curve, "opt": t}
 
 
-## Elements (per element) of the adult body, one offspring, one breeding; and how much
-## fresh soil (m²) holds each of them.
+## Elements (per element) of the adult body, one offspring, one breeding.
 static func nutrients(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dictionary:
 	var child := child_mass(g, rules)
-	g = stage_of(g, env)                          # (g: the whole genome; this: env's stage)
 	var comp := EvoGenome.composition(g)
+	g = stage_of(g, env)                          # (g: the whole genome; this: env's stage)
 	var m := adult_mass(g, rules)
 	var litter := maxi(int(gene(g, "litter")), 1)
 	var adult := PackedFloat32Array()
 	var each := PackedFloat32Array()
 	var breed := PackedFloat32Array()
-	var soil_m2 := PackedFloat32Array()
-	var cell_holds := float(rules.soil_per_cell)       # EvoSoil: per 4 x 4 m cell, each element
-	var per_m2 := cell_holds / 16.0
 	for e in EvoRegistry.ELEMENTS:
 		adult.append(m * comp[e])
 		each.append(child * comp[e])
 		breed.append(child * litter * comp[e])
-		soil_m2.append(m * comp[e] / maxf(per_m2, 1e-6))
-	var worst := 0
-	for e in EvoRegistry.ELEMENTS:
-		if soil_m2[e] > soil_m2[worst]:
-			worst = e
 	var s := pow(m, 1.0 / 3.0)
 	var sh := shape_at(g, m, rules)
 	return {"comp": comp, "adult": adult, "offspring": each, "breeding": breed,
-			"soil_m2": soil_m2, "limiting": worst, "cell_holds": cell_holds,
 			"uptake_per_s": gene(g, "uptake") * float(rules.uptake_rate) * s * s,
 			"crown_m2": PI * 0.25 * sh.y * sh.y, "height": sh.x, "crown": sh.y,
 			"body": body_at(g, m, rules)}
@@ -367,10 +355,12 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	var food: PackedFloat32Array = env.get("food", PackedFloat32Array())
 	var fcomp := EvoGenome.composition(food) if not food.is_empty() else PackedFloat32Array()
 	var grow_cost := maxf(float(rules.grow_cost), 1e-6)
+	var comp := EvoGenome.composition(g)          # (the same in all its stages)
+	var sugar := maxf(Body.sugar_in(comp, rules), 1e-6)
 	var cap_r := float(rules.energy_cap)
 	var soil := PackedFloat32Array()              # what its roots can still take
 	for k in EvoRegistry.ELEMENTS:
-		soil.append(float(env.get("soil", rules.soil_per_cell)))
+		soil.append(float(env.get("soil", PLENTY)))
 	var soil_short := false
 	var m := child
 	var e := child * float(rules.child_energy)
@@ -395,7 +385,7 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 	# its budget over its life (energy), its milestones, what held its stores back (seconds)
 	var b := {"gained": 0.0, "upkeep": 0.0, "up_leaves": 0.0, "up_body": 0.0, "up_growth": 0.0,
 			"up_shape": 0.0, "up_other": 0.0, "growth": 0.0, "seeds": 0.0, "lost": 0.0,
-			"lim_gene": 0.0, "lim_soil": 0.0, "lim_energy": 0.0}
+			"stored": 0.0, "lim_gene": 0.0, "lim_soil": 0.0, "lim_energy": 0.0}
 	var by := []                                  # its budget so far when it left each stage (and at the end)
 	var t_half := -1.0
 	var t_full := -1.0
@@ -436,13 +426,12 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 		# what its roots and its food bring this step (the scarcest element limits it)
 		var by_soil := gene(gs, "uptake") * float(rules.uptake_rate) * s3 * s3 * dt
 		for k in EvoRegistry.ELEMENTS:
-			var c := EvoGenome.composition(gs)[k]
-			if c > 1e-6:
+			var c := comp[k]
+			if c > 1e-6 and k > 0:                 # (its sugar is its own)
 				by_soil = minf(by_soil, soil[k] / c)
 		var by_food := 0.0
 		if not fcomp.is_empty() and d["bite_mass"] > 0.0:
 			by_food = INF
-			var comp := EvoGenome.composition(gs)
 			for k in EvoRegistry.ELEMENTS:
 				if comp[k] > 1e-6:
 					by_food = minf(by_food, d["bite_mass"] * dt * fcomp[k] / comp[k])
@@ -453,17 +442,23 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 		var able := can_hold(m, jump, rules)      # (else it never leaves this stage)
 		if not dorm and stock < hold2.x - 1e-6:
 			var want := minf(rate * m * dt, hold2.x - stock)
-			var got := want if ideal else minf(want, by_soil + by_food)
+			# (from the ground: with its own sugar, half of what it has over; all once its store is nearly full)
+			var spare := minf(0.5 * maxf(d["net"], 0.0) * dt + maxf(e - 0.9 * hold2.y, 0.0), maxf(e, 0.0)) / sugar
+			var by_sugar := minf(by_soil, spare)
+			var got := minf(want, (spare if ideal else by_sugar) + by_food)
 			if stock < jump.x - 1e-4 and able:    # (what its next body waits for)
 				if got >= want * 0.999:
 					b.lim_gene += dt
+				elif by_food <= 0.0 and spare < by_soil:
+					b.lim_energy += dt
 				else:
 					b.lim_soil += dt
 			if got > 0.0:
-				var from_soil := minf(got, by_soil)
-				var comp := EvoGenome.composition(gs)
-				for k in EvoRegistry.ELEMENTS:
+				var from_soil := minf(got, spare if ideal else by_sugar)
+				for k in range(1, EvoRegistry.ELEMENTS):
 					soil[k] -= from_soil * comp[k]
+				e -= from_soil * sugar
+				b.stored += from_soil * sugar
 				stock += got
 			if got < want * 0.01 and by_food <= 0.0 and gene(gs, "uptake") > 0.0 and not ideal:
 				soil_short = true
@@ -689,12 +684,4 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 			out.append("Its seedlings sprout only in light %.2f .. %.2f: neither in the open (1) nor under two crowns (%.2f)." % [gr.x, gr.y, under * under])
 	if en["net"] < 0.0:
 		out.append("The adult loses energy (%.2f / s) even here: it starves." % en["net"])
-	if gene(g, "uptake") > 0.0 and not eats:
-		var nu := nutrients(g, rules)
-		var short := PackedStringArray()
-		for e in EvoRegistry.ELEMENTS:
-			if nu["adult"][e] > nu["cell_holds"]:
-				short.append("%.1f %s" % [nu["adult"][e], EvoRegistry.ELEMENT_NAMES[e]])
-		if not short.is_empty():
-			out.append("Its roots reach one 4 x 4 m soil cell, holding %.1f of each element when fresh, but its adult body needs %s: it can't grow up on soil alone (smaller adult, or less of that element)." % [nu["cell_holds"], ", ".join(short)])
 	return out

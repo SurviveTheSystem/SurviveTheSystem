@@ -77,9 +77,10 @@ func _process(_delta: float) -> void:
 			EvoCosts.holds(p.biomass[i], world.rules).x, p.biomass[i], p.size[i]])
 	lines.append("stage %d / %d   age %ds" % [p.stage[i] + 1, p.nstages[i], int(p.age[i])])
 	var body := "elements (body + stock):"
-	for e in EvoRegistry.ELEMENTS:
+	for e in 3:                                   # (no rock in bodies for now)
 		body += " %s %.2f" % [EvoRegistry.ELEMENT_NAMES[e], p.elem[i * EvoRegistry.ELEMENTS + e]]
 	lines.append(body)
+	lines.append("sugar held: %.2f units (its energy)" % ((p.energy[i] + p.reserve[i]) / maxf(float(world.rules.get("sugar_energy", 4.0)), 1e-3)))
 	lines.append("mobility %.2f  flight %.2f  photo %.2f  bite %.2f" % [p.gene(i, "mobility"),
 			p.gene(i, "flight"), p.gene(i, "photo"), p.gene(i, "bite")])
 	if p.gene(i, "photo") > 0.0:

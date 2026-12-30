@@ -8,13 +8,18 @@ extends Node
 ## `steps_per_frame` steps (the speed cap). So the frame rate stays up whatever the load:
 ## heavy worlds just run slower (fewer steps per frame), they don't freeze the screen. Only
 ## one step longer than the budget makes the frame wait (lower its cost: fewer agents...).
+##
+## Each world lives on its own planet (EvoPlanetView), made here from its ground (EvoWorld.land).
 
 signal worlds_changed
+signal planet_made(w: EvoWorld)                # its planet is there
 signal timing_changed                          # dt or fast changed (the controls showing them follow)
 
 ## FAST: no speed cap, FAST_BUDGET_MS per frame for the worlds (GPU worlds, run one after
 ## the other on the main thread, share it): fewer frames, nearly all the time simulating.
 const FAST_BUDGET_MS := 45.0
+const Land := preload("res://evo/core/evo_land.gd")
+const PlanetLink := preload("res://evo/core/evo_planet_link.gd")
 
 @export var dt := 1.0 / 30.0:                  # simulated seconds per step
 	set(v):
@@ -30,6 +35,12 @@ var fast := false:
 
 var worlds: Array[EvoWorld] = []
 var _gid := -1
+var clouds := true:                            # drawn over the planets
+	set(on):
+		clouds = on
+		for v in _planets.values():
+			v.clouds = on
+var _planets := {}                             # world -> its planet (EvoPlanetView, a child of this)
 
 ## Performance: how long the main thread waited for the worlds (smoothed ms per frame).
 ## Above 0, the worlds take longer than a frame: lower the speed or the number of worlds.
@@ -55,15 +66,17 @@ func sync() -> void:
 
 
 ## A new world (seed, rules overrides), seeded with designs: [[genome, count, radius], ...]
-## placed around random points. Returns it.
+## placed around random points, once its planet is made (hills number: the seed). Returns it.
 func add_world(world_name: String, world_seed: int, rules := {}, seeds := []) -> EvoWorld:
 	var w := EvoWorld.new(world_seed)
 	w.name = world_name
 	if not rules.is_empty():
 		w.set_rules(rules)
+	w.land = Land.new()
+	w.land.set_planet(world_seed, 0.3)
 	for s in seeds:
 		var at := Vector3(w.rng.randf() * w.size.x, 0.0, w.rng.randf() * w.size.y)
-		w.place(s[0], at, s[1], s[2])
+		w.when_ready(func(): w.place(s[0], at, s[1], s[2]))
 	worlds.append(w)
 	worlds_changed.emit()
 	return w
@@ -75,11 +88,51 @@ func remove_world(w: EvoWorld) -> void:
 		w.engine.stop()
 		w.engine = null
 	worlds.erase(w)
+	w.link = null
+	if _planets.has(w):
+		_planets[w].queue_free()
+		_planets.erase(w)
 	worlds_changed.emit()
+
+
+## The planet of world w (null: it has no ground yet).
+func planet(w: EvoWorld) -> Node3D:
+	return _planets.get(w)
+
+
+## Makes the planets that are missing. A world waits for its own.
+func _tend_planets() -> void:
+	for w in _planets.keys():
+		if not worlds.has(w):
+			_planets[w].queue_free()
+			_planets.erase(w)
+	for w in worlds:
+		if w.land == null:
+			continue
+		var v: Node3D = _planets.get(w)
+		if v == null:
+			v = load("res://evo/view/evo_planet_view.gd").new()   # (not preload: it leads back here)
+			v.driven = true
+			v.clouds = clouds
+			v.visible = false
+			_planets[w] = v
+			add_child(v)
+			w.link = PlanetLink.new(v)
+			v.made.connect(func(): planet_made.emit(w))
+		if w.link.ready(w) and not w.waiting.is_empty():
+			w.link.tend(w)
+			var todo := w.waiting
+			w.waiting = []
+			for f in todo:
+				f.call()
+		if v.land != w.land and not v.is_making():
+			v.lay(w.land, w.kept)
+			w.kept = {}
 
 
 func _process(_delta: float) -> void:
 	_wait()                                       # last frame's steps: done before anything reads
+	_tend_planets()
 	if paused or worlds.is_empty() or steps_per_frame <= 0:
 		for w in worlds:
 			w.frame_steps = 0
@@ -101,12 +154,16 @@ func _process(_delta: float) -> void:
 	# device only takes orders from the thread that made it), meanwhile
 	_cpu_worlds.clear()
 	for k in worlds.size():
+		worlds[k].frame_steps = 0
+		if worlds[k].link == null or not worlds[k].link.ready(worlds[k]):
+			continue
 		if worlds[k].engine == null:
+			worlds[k].link.tend(worlds[k])        # (the planet: on this thread only)
 			_cpu_worlds.append(k)
 	if not _cpu_worlds.is_empty():
 		_gid = WorkerThreadPool.add_group_task(_run_cpu_world, _cpu_worlds.size(), -1, true, "evo_worlds")
 	for k in worlds.size():
-		if worlds[k].engine != null:
+		if worlds[k].engine != null and worlds[k].link != null and worlds[k].link.ready(worlds[k]):
 			_run_world(k)
 
 
@@ -130,6 +187,8 @@ func _run_world(k: int) -> void:
 	var n := 0
 	var budget := _gpu_budget_us if w.engine != null else _world_budget_us
 	while n < _cap:
+		if w.engine != null:
+			w.link.tend(w)
 		w.step(dt)
 		n += 1
 		if Time.get_ticks_usec() - t0 >= budget:

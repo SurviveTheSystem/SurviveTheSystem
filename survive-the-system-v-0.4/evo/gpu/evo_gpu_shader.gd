@@ -81,6 +81,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define H_ERASED 15
 #define H_SEED_FAIL 16
 #define H_SEED_DUD 17                            // seeds (dormant stage) that died: no room or light off their best when their time was over
+#define H_SEED_WET 30     // seeds that fell in water
 #define H_PLACE_ROOM 18
 #define H_PERTURB 19
 #define H_MOVERS 20       // movers alive this step (act + born): the step after, CPU skips their grid at 0
@@ -190,7 +191,8 @@ layout(push_constant, std430) uniform PC {
 #define P_FLY_H 17
 #define P_ECAP 18
 #define P_BITE_RATE 19
-#define P_FOOD_E 20
+#define P_SUGAR 20                               // rule sugar_energy: energy in a unit of sugar (EvoBody)
+#define P_BREATH 69                              // what bodies spend, x this (little oxygen in the air)
 #define P_SCENT_SCALE 21
 #define P_MUT_SCALE 22
 #define P_DARK 23                                // rule crown_darkness: light under n crowns = exp(-this n)
@@ -301,6 +303,7 @@ layout(push_constant, std430) uniform PC {
 #define K_JUMP_UNDO 35
 #define K_GRID_SCAN3 36
 #define K_PICK 37
+#define K_SUGAR 38
 
 shared float red[64 * 16];
 
@@ -330,6 +333,16 @@ vec3 wrap_pos(vec3 p) { return vec3(mod(p.x, P[P_WX]), p.y, mod(p.z, P[P_WZ])); 
 int cell_in(vec3 p, float cell, int W, int H) {
 	return clamp(int(p.x / cell), 0, W - 1) + W * clamp(int(p.z / cell), 0, H - 1);
 }
+// Is this place under water? (EvoSoil.wet)
+bool under_water(vec3 p) {
+	int W = PI[PI_SOIL_W], H = PI[PI_SOIL_H];
+	int x = clamp(int(p.x / P[P_SOIL_CELL] * 4.0), 0, W * 4 - 1), z = clamp(int(p.z / P[P_SOIL_CELL] * 4.0), 0, H * 4 - 1);
+	return ((SOIL[2 * W * H * NE + (x >> 2) + W * (z >> 2)] >> ((x & 3) + 4 * (z & 3))) & 1) == 1;
+}
+// The sugar of the living, per patch, after `wet` (EvoSoil): made by leaves, moved from food less into bodies (SF per
+// unit), what leaves make here (x 1000), what all living there hold (energy x SE: K_SUGAR)
+const float SF = 4096.0, SE = 256.0;
+int sugar_at(int c, int what) { int n = PI[PI_SOIL_W] * PI[PI_SOIL_H]; return n * (2 * NE + 1 + what) + c; }
 int soil_cell(vec3 p) { return cell_in(p, P[P_SOIL_CELL], PI[PI_SOIL_W], PI[PI_SOIL_H]); }
 
 // pcg hash random: deterministic per (agent, tick, salt), not between runs of the same world
@@ -356,6 +369,7 @@ float rndn() {
 // Dies (a corpse), counted in header slot h
 vec4 body_of(int o, float s);   // (below)
 vec4 comp_of(int o);            // (below)
+void sugar(int c, int what, float v) { if (v != 0.0) atomicAdd(SOIL[sugar_at(c, what)], int(floor(v * SF + rnd()))); }
 int lin_idx(int i) {
 	int b = PI[PI_LBASE];
 	if (b < 0) return -1;
@@ -403,7 +417,7 @@ void kill(int i, int cause) { kill_h(i, H_DEATH + cause); }
 // gives float amount v of element k to soil cell c in whole units; returns what was given
 float give_soil(int c, int k, float v) {
 	int u = int(floor(max(v, 0.0) * P[P_SS]));
-	if (u > 0) atomicAdd(SOIL[c * NE + k], u);
+	if (u > 0) atomicAdd(SOIL[(PI[PI_SOIL_W] * PI[PI_SOIL_H] + c) * NE + k], u);   // (what died: the planet takes it from there)
 	return float(u) / P[P_SS];
 }
 
@@ -901,7 +915,7 @@ void sense(int i) {
 	float r2 = rng * rng;
 	float bite = GEN[o + G_BITE];
 	float scav = GEN[o + G_SCAV];
-	vec4 diet = vec4(GEN[o + G_DIET], GEN[o + G_DIET + 1], GEN[o + G_DIET + 2], GEN[o + G_DIET + 3]);
+	vec4 diet = vec4(1.0, 0.0, 0.0, 0.0);         // (what food is worth: its sugar)
 	int best_food = -1;
 	float best_score = 0.0;
 	float food_d = 1e30;
@@ -959,8 +973,7 @@ void sense(int i) {
 					}
 					int jo = j * G;
 					if (sj >= my_size * 0.8 && GEN[jo + G_BITE] > 0.05 && d2 < thr_d * thr_d) {
-						vec4 jd = vec4(GEN[jo + G_DIET], GEN[jo + G_DIET + 1], GEN[jo + G_DIET + 2], GEN[jo + G_DIET + 3]);
-						if (dot(jd, my_elem) / my_mass > 0.25) { thr = j; thr_d = sqrt(d2); }
+						if (my_elem.x / my_mass > 0.12) { thr = j; thr_d = sqrt(d2); }
 					}
 				}
 			}
@@ -1210,20 +1223,15 @@ void k_eat(int i) {
 	vec4 got = vec4(AF[fb], AF[fb + 1], AF[fb + 2], AF[fb + 3]) * frac;
 	bool corpse = ai(f, I_WASC) == 1;
 	int o = i * G;
-	vec4 diet = vec4(GEN[o + G_DIET], GEN[o + G_DIET + 1], GEN[o + G_DIET + 2], GEN[o + G_DIET + 3]);
-	if (corpse) diet *= GEN[o + G_SCAV];
-	float gained = dot(got, diet);
 	float mass = af(i, F_BIOMASS);
 	float cap = mass * P[P_ECAP];
 	float e = af(i, F_ENERGY);
-	e = min(e + gained * GEN[o + G_DIGEST] * P[P_FOOD_E], max(cap, e));
 	// healing from food (its own proportions): back to its life stage's body
 	float target = adult_mass(o);
 	vec4 el = elem_of(i);
 	if (mass < target && e > 0.0) {
-		vec4 comp = vec4(GEN[o + G_COMP], GEN[o + G_COMP + 1], GEN[o + G_COMP + 2], GEN[o + G_COMP + 3]);
-		comp /= max(comp.x + comp.y + comp.z + comp.w, 1e-6);
-		float g = min(target - mass, e / P[P_GROW_COST]);
+		vec4 comp = comp_of(o);
+		float g = min(target - mass, e / max(P[P_GROW_COST], 1e-6));
 		for (int k = 0; k < NE; k++) if (comp[k] > 1e-6) g = min(g, got[k] / comp[k]);
 		if (g > 1e-6) {
 			el += comp * g;
@@ -1248,6 +1256,12 @@ void k_eat(int i) {
 	}
 	// the rest: droppings to the soil (whole units; the last fraction stays in the body)
 	int c = soil_cell(pos_of(i));
+	// (first the sugar left in it: what it digests is energy; of the dead only what a scavenger can)
+	rng_seed(i, 79);
+	float fed = min(max(got.x, 0.0) * GEN[o + G_DIGEST] * (corpse ? GEN[o + G_SCAV] : 1.0), max(cap - e, 0.0) / P[P_SUGAR]);
+	got.x -= fed;
+	e += fed * P[P_SUGAR];
+	sugar(c, 1, fed);
 	for (int k = 0; k < NE; k++) {
 		float v = max(got[k], 0.0);
 		float given = give_soil(c, k, v);
@@ -1270,8 +1284,8 @@ bool metab_turn(int i, out float step) {
 	return i % S == PI[PI_TICK] % S;
 }
 vec4 comp_of(int o) {
-	vec4 c = vec4(GEN[o + G_COMP], GEN[o + G_COMP + 1], GEN[o + G_COMP + 2], GEN[o + G_COMP + 3]);
-	return c / max(c.x + c.y + c.z + c.w, 1e-6);
+	int i = o / G, b = i * LG + (max(ai(i, I_NST), 1) - 1) * G;      // (EvoBody: from its last life stage)
+	return body_mix(LIFE[b + G_MAXS], LIFE[b + G_PHOTO], max(LIFE[b + G_MOB], LIFE[b + G_FLY]));
 }
 void finish_energy(int i, float e) {
 	float rs = af(i, F_RESERVE);
@@ -1280,7 +1294,12 @@ void finish_energy(int i, float e) {
 		e += take;
 		saf(i, F_RESERVE, rs - take);
 	}
-	e = min(e, whole_mass(i) * P[P_ECAP]);         // its store holds no more
+	float full = whole_mass(i) * P[P_ECAP];
+	if (e > full) {                                // its store holds no more: its leaves stop
+		rng_seed(i, 80);
+		if (GEN[i * G + G_PHOTO] > 0.0) sugar(soil_cell(pos_of(i)), 0, (full - e) / P[P_SUGAR]);
+		e = full;
+	}
 	saf(i, F_ENERGY, e);
 	if (e < 0.0) {
 		if (i == PI[PI_IMMORTAL]) saf(i, F_ENERGY, 0.0);
@@ -1305,7 +1324,9 @@ void k_metab_request(int i) {
 	float adult = adult_mass(o);
 	float um = upkeep_mass(mass, photo);
 	float lo = GEN[o + G_LOPT];
-	float e = af(i, F_ENERGY);
+	float e = af(i, F_ENERGY), gain, spent;
+	int here = soil_cell(pos_of(i));
+	float power = float(SOIL[sugar_at(here, 2)]) * 0.001;     // (what the air and the water here let leaves make)
 	if (ai(i, I_TIER) == 0) {
 		float Lt = P[P_SKY] * af(i, F_LIGHT);
 		float pr = response(Lt, lo, GEN[o + G_SPEC]) * af(i, F_SHARE);
@@ -1315,7 +1336,8 @@ void k_metab_request(int i) {
 				* lc                                         // x best light^leaf_cost_exp
 				+ work * P[P_SHK] * off * off * lo;           // its shape (EvoCosts.shape_cost), x best light
 		// (all its upkeep x its aging speed's saving: EvoCosts.age_cost)
-		e += photo * work * lo * pr * P[P_PHOTO_RATE] * step - (1.0 - P[P_AGESAVE] * GEN[o + G_AGING])
+		gain = photo * work * lo * pr * P[P_PHOTO_RATE] * step * power;
+		spent = (1.0 - P[P_AGESAVE] * GEN[o + G_AGING])
 				* (photo * leaf * lc * P[P_PHOTO_C] + um * P[P_UPKEEP] + side
 				+ mass * (P[P_DEF_C] * GEN[o + G_DEF]
 					+ P[P_MOVE_C] * 0.3 * GEN[o + G_MOB] + P[P_FLY_C] * 0.3 * GEN[o + G_FLY])) * step;
@@ -1327,10 +1349,17 @@ void k_metab_request(int i) {
 			if (photo <= 0.05) { sh = shade_at(pos_of(i), bd.w); saf(i, F_LIGHT, sh); saf(i, F_SHARE, 1.0); }
 			pr = response(P[P_SKY] * sh, lo, GEN[o + G_SPEC]) * af(i, F_SHARE);
 		}
-		e += photo * (work * lo * pr * P[P_PHOTO_RATE] - leaf * pow(max(lo, 1e-3), P[P_LCEXP]) * P[P_PHOTO_C]) * step - um * P[P_UPKEEP] * step
-				- mass * (P[P_DEF_C] * GEN[o + G_DEF]
+		gain = photo * work * lo * pr * P[P_PHOTO_RATE] * step * power;
+		spent = photo * leaf * pow(max(lo, 1e-3), P[P_LCEXP]) * P[P_PHOTO_C] * step + um * P[P_UPKEEP] * step
+				+ mass * (P[P_DEF_C] * GEN[o + G_DEF]
 					+ (P[P_MOVE_C] * GEN[o + G_MOB] + P[P_FLY_C] * GEN[o + G_FLY]) * (0.3 + moving)) * step;
 	}
+	spent *= P[P_BREATH];
+	e += gain - spent;
+	rng_seed(i, 78);
+	sugar(here, 0, gain / P[P_SUGAR]);
+	vec4 comp = comp_of(o);
+	float dear = max(comp.x * P[P_SUGAR], 1e-6);   // (energy: the sugar that becomes body)
 	float sreq = 0.0, g = 0.0;
 	// healing wanted (bitten: back to its life stage's body; it takes the soil's answer in
 	// K_METAB_APPLY)
@@ -1340,26 +1369,27 @@ void k_metab_request(int i) {
 		if (mass < target) {
 			g = min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * mass * step, target - mass);
 			g = min(g, GEN[o + G_UPTAKE] * P[P_UPTAKE_RATE] * s * s * step);   // roots: size²
-			g = min(g, e / max(P[P_GROW_COST], 1e-6));
+			g = min(g, e / (P[P_GROW_COST] + dear));
 			// exclusion: a plant only grows if its new body touches no other plant
 			float ns = size_of(mass + g);
 			if (g > 1e-6 && plant && solid_on() && ns > s && !fits(i, pos_of(i), body_of(o, ns), step)) g = 0.0;
 			if (g <= 1e-6) g = 0.0;
 		}
 	}
-	// Its element stock, once its body is whole: from the soil through its roots (uptake x
+	// Its element stock, once its body is whole: its own sugar (half of what it has over, all once its
+	// energy store is nearly full), the rest from the soil through its roots (uptake x
 	// uptake_rate x size²), at most growth x grow_rate x its mass per s, up to element_cap x its
 	// mass. Its next body (k_life) and its seeds (k_repro) are made from it and paid then.
 	// (sys_metabolism._fill_stock)
 	if (is_whole(mass, adult) && GEN[o + G_UPTAKE] > 0.0) {
 		sreq = min(min(GEN[o + G_GROWTH] * P[P_GROW_RATE] * mass * step, P[P_ELCAP] * mass - af(i, F_STOCK)),
 				GEN[o + G_UPTAKE] * P[P_UPTAKE_RATE] * s * s * step);
+		sreq = min(sreq, min(0.5 * max(gain - spent, 0.0) + max(e - 0.9 * P[P_ECAP] * mass, 0.0), max(e, 0.0)) / dear);
 		if (sreq <= 1e-6) sreq = 0.0;
 	}
 	if (g + sreq > 0.0) {                         // body and stock: from the soil under it
-		vec4 comp = comp_of(o);
-		int c = soil_cell(pos_of(i));
-		for (int k = 0; k < NE; k++)
+		int c = here;
+		for (int k = 1; k < NE; k++)
 			if (comp[k] > 1e-6) atomicAdd(SDEM[c * NE + k], int(ceil((g + sreq) * comp[k] * P[P_SS])));
 		saf(i, F_ENERGY, e);
 		saf(i, F_GREQ, g);
@@ -1367,6 +1397,11 @@ void k_metab_request(int i) {
 		return;
 	}
 	finish_energy(i, e);
+}
+// The sugar all living hold, per patch (cleared before)
+void k_sugar(int i) {
+	if (i >= count() || ai(i, I_STATE) != ALIVE) return;
+	atomicAdd(SOIL[sugar_at(soil_cell(pos_of(i)), 3)], int(floor((max(af(i, F_ENERGY), 0.0) + af(i, F_RESERVE)) * SE + 0.5)));
 }
 void k_soil_scale(int o) {
 	if (o >= PI[PI_SOIL_W] * PI[PI_SOIL_H] * NE) return;
@@ -1384,7 +1419,7 @@ void k_metab_apply(int i) {
 	vec4 comp = comp_of(o);
 	int c = soil_cell(pos_of(i));
 	float s = 1.0;
-	for (int k = 0; k < NE; k++) if (comp[k] > 1e-6) s = min(s, SSCALE[c * NE + k]);
+	for (int k = 1; k < NE; k++) if (comp[k] > 1e-6) s = min(s, SSCALE[c * NE + k]);
 	float g = (gb + sr) * s;
 	vec4 el = elem_of(i);
 	float added = 0.0;
@@ -1393,7 +1428,14 @@ void k_metab_apply(int i) {
 	// gets what it asked (the CPU's amount); rounding down would starve its scarce elements
 	// (under 1 unit a step: none at all). Short (s < 1): down, never more than the soil holds.
 	rng_seed(i, 77);
-	for (int k = 0; k < NE; k++) {
+	float e = af(i, F_ENERGY);
+	{
+		float v = min(g * comp.x, max(e, 0.0) / P[P_SUGAR]);      // (its sugar)
+		el.x += v; added += v;
+		e -= v * P[P_SUGAR];
+		sugar(c, 1, -v);
+	}
+	for (int k = 1; k < NE; k++) {
 		float x = g * comp[k] * P[P_SS];
 		int u = int(floor(s >= 1.0 ? x + rnd() : x));
 		if (u > 0) {
@@ -1403,7 +1445,6 @@ void k_metab_apply(int i) {
 			added += v;
 		}
 	}
-	float e = af(i, F_ENERGY);
 	if (added > 0.0) {
 		set_elem(i, el);
 		float put = added * sr / (gb + sr);        // (its stock's part: same elements, paid when used)
@@ -1451,6 +1492,7 @@ void k_life(int i) {
 	if (was_seed) {                               // dormant: germinates (hatches)? (sys_lifecycle)
 		if (d > 1e-4) { kill_h(i, H_SEED_DUD); return; }   // its next body is heavier than itself: never
 		if (LIFE[b + G_DORM] <= 0.5 && LIFE[b + G_MOB] <= 0.05 && LIFE[b + G_FLY] <= 0.05) {
+			if (under_water(pos_of(i))) { kill_h(i, H_SEED_WET); return; }
 			vec4 bd = body_v(LIFE[b + G_MAXS], LIFE[b + G_WIDTH], size_of(m2), leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]));
 			if ((solid_on() && !(fits(i, pos_of(i), bd, 0.0) && room_to_grow(i, pos_of(i), adult_of(i), -1, false)))
 					|| (LIFE[b + G_PHOTO] > 0.05 && !light_ok(sprout_light(pos_of(i), bd.w), LIFE[b + G_LOPT], LIFE[b + G_SPEC]))) {
@@ -1831,6 +1873,14 @@ void k_spawn(int q) {
 	bool seed = QGEN[qg + G_DORM] > 0.5;
 	bool plant = !seed && QGEN[qg + G_MOB] <= 0.05 && QGEN[qg + G_FLY] <= 0.05;
 	bool sunny = !seed && QGEN[qg + G_PHOTO] > 0.05;
+	if (plant && under_water(p)) {                // no land plant sprouts under water
+		if (born) {
+			int c = soil_cell(p);
+			for (int e = 0; e < NE; e++) give_soil(c, e, body[e]);
+			atomicAdd(HDR[H_SEED_WET], 1);
+		} else atomicAdd(HDR[H_PLACE_ROOM], 1);
+		return;
+	}
 	if (plant || sunny) {
 		float s0 = size_of(body.x + body.y + body.z + body.w);
 		vec4 bd0 = body_q(qg, s0);
@@ -2001,9 +2051,8 @@ void k_draw(int i, int still) {
 				: (clamp(v, lo, hi) - lo) / max(hi - lo, 1e-6);
 		col = mix(vec3(1.0, 0.8, 0.25), vec3(0.35, 0.55, 1.0), f);
 	} else if (st == ALIVE) {
-		vec4 e = elem_of(i);                      // (all it holds, its stores too: its proportions)
-		e /= max(e.x + e.y + e.z + e.w, 1e-6);
-		col = EL_COL0 * e.x + EL_COL1 * e.y + EL_COL2 * e.z + EL_COL3 * e.w;
+		int b = i * LG + (max(ai(i, I_NST), 1) - 1) * G;      // (its tissues: EvoBody)
+		col = body_tint(body_tissues(LIFE[b + G_MAXS], LIFE[b + G_PHOTO], max(LIFE[b + G_MOB], LIFE[b + G_FLY])));
 	}
 	int o = k * 16;
 	if (still == 0) {
@@ -2257,5 +2306,6 @@ void main() {
 	else if (k == K_CLADE_COUNT) k_clade_count(i);
 	else if (k == K_JUMP_CHECK) k_jump_check(i);
 	else if (k == K_JUMP_UNDO) k_jump_undo(i);
+	else if (k == K_SUGAR) k_sugar(i);
 }
 """

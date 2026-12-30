@@ -16,7 +16,14 @@ uniform float side = 1.0;
 uniform vec3 shell_ink = vec3(0.72, 0.46, 0.16);
 varying vec3 spot;
 varying vec4 units;
-void vertex() { spot = VERTEX + NORMAL * 0.01; units = COLOR; }
+varying vec3 face;                             // the block's side, before it is made a slope
+//SLOPE
+void vertex() {
+	spot = VERTEX + NORMAL * 0.01;
+	units = COLOR;
+	face = NORMAL;
+	//RISE
+}
 void fragment() {
 	vec4 u = floor(units * 255.0 + 0.5);                     // store, sea, living matter (+ 64: shell, + 128: ore), the rest
 	bool ice = u.r > 245.0 && u.g > 245.0;
@@ -39,7 +46,7 @@ void fragment() {
 		c = mix(vec3(0.05, 0.14, 0.25), vec3(0.72, 0.83, 0.96), clamp(v, 0.0, 1.0));
 	}
 	vec3 f = abs(fract(spot / side) - 0.5);              // a thin darker line around each block
-	vec3 n = abs(NORMAL_WORLD());
+	vec3 n = abs(face);
 	float edge = max(max(f.x * (1.0 - n.x), f.y * (1.0 - n.y)), f.z * (1.0 - n.z));
 	ALBEDO = pow(c, vec3(2.2)) * (1.0 - 0.22 * smoothstep(0.46, 0.49, edge) * (1.0 - smoothstep(10.0, 40.0, -VERTEX.z)));
 }

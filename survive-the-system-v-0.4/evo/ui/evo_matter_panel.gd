@@ -1,15 +1,14 @@
 extends PanelContainer
-## The main scene's Elements tab: the elements of a preset, what they combine into, the
+## The main scene's Elements tab: the elements the planet is made of, what they combine into, the
 ## properties of each, the reactions, and Earth's cycles made of them. To look at only: the simulation doesn't use them.
 ## With `editing`: the terrain editor's chemistry window, over all of it, with everything side by side; for
 ## Earth's nine elements (EvoEarths). The cycles have a page of their own there (EvoCyclesPage).
 
 const Chem := preload("res://evo/core/evo_chemistry.gd")
-const Elements := preload("res://evo/core/evo_elements.gd")
 const Mat := preload("res://evo/core/evo_material.gd")
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const Earths := preload("res://evo/core/evo_earths.gd")
-const TEN := "Earth: its cycles"              # EvoPlanetChemistry.earth, else a preset of EvoElements
+const TEN := "Earth: its cycles"              # EvoPlanetChemistry.earth
 const FULL_NAMES := {"H": "hydrogen", "C": "carbon", "N": "nitrogen", "O": "oxygen", "Si": "silicon",
 		"Fe": "iron", "Ca": "calcium", "S": "sulfur", "P": "phosphorus"}
 const STATES := [Color(0.85, 0.68, 0.45), Color(0.45, 0.72, 1.0), Color(0.8, 0.9, 0.9)]   # solid, liquid, gas
@@ -118,8 +117,7 @@ func _ready() -> void:
 		_fill()
 	else:
 		_pick.add_item(TEN)
-		for n in Elements.BUILT_IN.keys() + Array(Elements.names()):
-			_pick.add_item(n)
+		_pick.visible = false                        # (the only one: what the planet is made of)
 	_pick.tooltip_text = "A set of elements. The first one is what the 3D planet and the Cycles tab use"
 	_pick.size_flags_horizontal = SIZE_EXPAND_FILL
 	_pick.clip_text = true
@@ -153,7 +151,7 @@ func _ready() -> void:
 
 	_set_up(_elements, [["Element", 116, "Its symbol and name"], ["Weight", 60, "Of one atom (hydrogen: 1)"],
 			["Bonds", 56, "How many it makes"], ["Pull", 50, "How strongly it pulls on electrons"],
-			["Strength", 70, "Of a bond with itself, kJ/mol"]] + ([] if editing else [["Share", 60, "Part of all atoms"]]))
+			["Strength", 70, "Of a bond with itself, kJ/mol"]])
 	_elements.item_selected.connect(func():
 		_picked = _elements.get_selected().get_metadata(0)
 		_show_values()
@@ -300,8 +298,8 @@ func load_preset() -> void:
 	var out := []
 	_found = out
 	_task = WorkerThreadPool.add_task(func():
-		var s: RefCounted = Earths.stuff(e) if not e.is_empty() else (Stuff.earth(Stuff.USUAL) if n == TEN else null)
-		var c: RefCounted = s.uni.chem if s != null else Elements.chemistry(n)
+		var s: RefCounted = Earths.stuff(e) if not e.is_empty() else Stuff.earth(Stuff.USUAL)
+		var c: RefCounted = s.uni.chem
 		var facts: Array[Dictionary] = []
 		if c != null:
 			for i in c.compounds.size():
@@ -366,15 +364,11 @@ func _show_elements() -> void:
 		var it := _elements.create_item(top)
 		it.set_metadata(0, k)
 		it.set_text(0, ("%s  %s" % [e.name, called(k) if stuff != null else FULL_NAMES.get(e.name, "")]).strip_edges())
-		_numbers(it, [_short(e.weight), str(e.bonds), "%.2f" % e.pull, "%.0f" % e.strength] + ([] if editing else [
-				"–" if stuff != null else ("%.1f %%" % (e.share * 100.0) if e.share >= 0.001 else "< 0.1 %")]))
+		_numbers(it, [_short(e.weight), str(e.bonds), "%.2f" % e.pull, "%.0f" % e.strength])
 		if stuff != null and Stuff.ASLEEP.has(k):
 			_grey(it)
 		if k == _picked:
 			it.select(0)
-	if editing:
-		return
-	_elements.set_column_title_tooltip_text(5, "" if editing else "Not set for this one: the planet's ground, air and sea say how much there is" if stuff != null else "Part of all atoms")
 
 
 func _show_compounds() -> void:

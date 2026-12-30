@@ -171,16 +171,8 @@ func from_bytes(b: PackedByteArray) -> void:
 		plain.append(int(a.count(a[0]) == a.size()))
 
 
-## The height of a terrain (m) that lies LAYER m over the planet's obsidian: with all the rock down to the terrain's
-## own (EvoLand.FLOOR). A high terrain gets less rock, so that its top fits.
-static func _base(land: RefCounted) -> float:
-	return minf(land.low(), maxf(land.FLOOR + land.LAYER, land.top() - (HIGH - 14.0)))
-
-
-## The terrain editor's: _base() is 5 m up (4 m of layer on the floor); too high a relief is flattened to fit.
+## The terrain editor's, on the block of obsidian: its 0 m is 1 m up.
 func _from_land(land: RefCounted) -> void:
-	var low := _base(land)
-	var squash := _squash(land)
 	var span := Vector2(n, n)
 	_deep.clear()
 	if not land.layer.is_empty():
@@ -188,14 +180,14 @@ func _from_land(land: RefCounted) -> void:
 		_deep.fill(int(SKIN / size))
 	for z in n:
 		for x in n:
-			_heights[x + n * z] = (5.0 + (land.height_at(x, z, span) - low) * squash) / size - 0.002      # (4.0000001 isn't 5 blocks)
+			_heights[x + n * z] = (1.0 + land.height_at(x, z, span)) / size - 0.002      # (4.0000001 isn't 5 blocks)
 			var k: int = land.point_at(x, z, span)
 			_tops[x + n * z] = land.kind_of(k)
 			if not _deep.is_empty() and land.layer[k] != land.LAYER:      # (what was added stands on the same rock)
 				var more: float = land.layer[k] - land.LAYER
 				var c := ceili(_layers(land.dry(land.at(k)), land.layer[k]) / size)
 				_deep[x + n * z] = c
-				_heights[x + n * z] = clampf(ceilf((5.0 + (land.height_at(x, z, span) - more - low) * squash) / size - 0.002) + c - int(SKIN / size), 2.0, high - 2.0)
+				_heights[x + n * z] = clampf(ceilf((1.0 + land.height_at(x, z, span) - more) / size - 0.002) + c - int(SKIN / size), 2.0, high - 2.0)
 				if land.bare(k):                          # (the floor itself)
 					_heights[x + n * z] = 1.0
 
@@ -257,6 +249,8 @@ static func laid(land: RefCounted) -> PackedByteArray:
 			if land.pond[c] > 0.0:
 				last[c] += roundi(land.pond[c] * FULL) << 8
 	out.append_array(last.to_byte_array())
+	if not land.nitrate.is_empty():
+		out.append_array(land.nitrate.to_byte_array())
 	return out
 
 
@@ -315,28 +309,24 @@ static func held(land: RefCounted, ground: Array) -> PackedInt64Array:
 	return out
 
 
-static func _squash(land: RefCounted) -> float:
-	return minf(1.0, (HIGH - 14.0) / maxf(land.top() - _base(land), 1.0))
-
-
 ## Sums of waves that fit a whole number of times: so the edges meet.
 func _hills(s: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash("blocks %d" % s)
 	var waves: Array = []
-	for k in 26:
-		var f := Vector2i(rng.randi_range(-9, 9), rng.randi_range(-9, 9))
+	for k in 16:                                   # (long waves only: gentle ground)
+		var f := Vector2i(rng.randi_range(-4, 4), rng.randi_range(-4, 4))
 		if f == Vector2i.ZERO:
 			f = Vector2i(1, 0)
-		waves.append([Vector2(f) * TAU / n, rng.randf() * TAU, 11.0 / pow(Vector2(f).length(), 1.3)])
+		waves.append([Vector2(f) * TAU / n, rng.randf() * TAU, 2.6 / pow(Vector2(f).length(), 1.2)])
 	var rows := func(z):
 		for x in n:
 			var h := 26.0
 			for w in waves:
 				h += w[2] * sin(w[0].x * x + w[0].y * z + w[1])
-			h = clampf(h, 4.0, HIGH - 8.0)
+			h = clampf(h if h > 25.0 else 25.0 - (25.0 - h) * 1.7, 4.0, HIGH - 8.0)      # (the basins deeper: water stays in them)
 			_heights[x + n * z] = h / size
-			_tops[x + n * z] = (RICH if h < 30.0 else (SOIL if h < 40.0 else ROCK))
+			_tops[x + n * z] = (RICH if h < 28.0 else (SOIL if h < 40.0 else ROCK))
 	for z in n:
 		rows.call(z)
 
@@ -540,13 +530,21 @@ static func faces(from: Array, side: float) -> Array:
 				if me == 1 and c[q + 324] == 0:
 					tall.y = (b >> 8 & 255) / float(FULL)
 				var s: Array = sets[2 - me]
+				# (a water's top goes on under the ground beside it: where that is drawn as a slope, no gap)
+				var more := [0.0, 0.0, 0.0, 0.0]
+				if tall.y < 1.0 or (me == 1 and c[q + 324] == 0):
+					more = [0.98 if c[q - 1] == 2 else 0.0, 0.98 if c[q + 1] == 2 else 0.0, 0.98 if c[q - 18] == 2 else 0.0, 0.98 if c[q + 18] == 2 else 0.0]
 				for f in 6:
 					if c[q + STEP[f]] == 2 if me == 2 else c[q + STEP[f]] != 0:
 						continue
 					var v: int = s[0].size()
 					var o := Vector3(x, y, z)
 					for p in 4:
-						s[0].append((o + CORNERS[f][p] * tall) * side)
+						var at_c: Vector3 = o + CORNERS[f][p] * tall
+						if f == 2:
+							at_c.x += more[1] if CORNERS[2][p].x > 0.5 else -more[0]
+							at_c.z += more[3] if CORNERS[2][p].z > 0.5 else -more[2]
+						s[0].append(at_c * side)
 						s[1].append(Vector3(SIDES[f]))
 						s[2].append(col)
 					s[3].append_array([v, v + 1, v + 2, v, v + 2, v + 3])
