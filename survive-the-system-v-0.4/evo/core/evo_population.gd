@@ -271,9 +271,9 @@ func body_of(i: int) -> PackedFloat32Array:
 	return PackedFloat32Array(elem.slice(i * N, (i + 1) * N))
 
 
-## Size grows with the cube root of the mass (a body twice as wide weighs 8 times more).
+## Size grows with the square root of the mass (mass is height x width: a body twice as big weighs 4 times more).
 static func size_of(mass: float) -> float:
-	return pow(maxf(mass, 0.0), 1.0 / 3.0)
+	return sqrt(maxf(mass, 0.0))
 
 
 func alive_count() -> int:

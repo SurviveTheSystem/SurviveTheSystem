@@ -12,6 +12,7 @@ extends RefCounted
 ## Nitrogen that what lives on the roots took from the air (only where leaves work) isn't free: who takes it out of its
 ## patch's store burns rule fixing_cost of its own sugar per unit. (What the reaction itself takes, FIXED_OF of it, the
 ## planet has put forward: LIGHT there and burning here cancel out.)
+## Asleep for now (EvoBody.uses): no body needs nitrogen, so none is asked for and none is fixed.
 ## Main thread only (the planet is on the card that draws).
 
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
@@ -122,7 +123,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 				fixed[i >> 2] = minf(f * clampf(have / _left[i], 0.0, 1.0) if not first and _left[i] > 0.0 else f, have)
 		var o := (i >> 2) * R
 		var want := 0 if ice else maxi(int(_aim[i] - have), 0)
-		if e == 0 or e == 3:                      # (they make their own sugar, and hold no rock for now)
+		if e == 0 or not Body.uses(e):            # (they make their own sugar, and hold no nitrogen and no rock for now)
 			want = 0
 		if e == 2 and want > 0:
 			want = maxi(want, 4)                    # (what lives on the roots makes four at a time)

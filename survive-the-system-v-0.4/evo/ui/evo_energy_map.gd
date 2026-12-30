@@ -78,7 +78,7 @@ func _ready() -> void:
 	root.add_child(left)
 	var bar := HBoxContainer.new()
 	left.add_child(bar)
-	for t in ["Net per kg of plant (growth power)", "Net total (energy / s)", "Net per m³ of plant"]:
+	for t in ["Net per kg of plant (growth power)", "Net total (energy / s)", "Net per m² of plant (height x width)"]:
 		_mode.add_item(t)
 	_mode.item_selected.connect(func(_i: int): _dirty = true)
 	bar.add_child(_mode)
@@ -379,7 +379,7 @@ func budget(over: Dictionary, base_rules := {}) -> Dictionary:
 	d["mass"] = m
 	d["light"] = light
 	d["top"] = top
-	d["leaf_m3"] = EvoLight.leaf_volume(bd, 0.0).x
+	d["leaf_m2"] = EvoLight.leaf_areas(bd, 0.0).x
 	return d
 
 
@@ -388,7 +388,7 @@ func value_of(d: Dictionary) -> float:
 		0:
 			return d.net / maxf(d.mass, 1e-9)
 		2:
-			return d.net / maxf(d.leaf_m3, 1e-9)
+			return d.net / maxf(d.leaf_m2, 1e-9)
 	return d.net
 
 
@@ -408,7 +408,7 @@ func show_info(i: int, j: int, prefix: String) -> void:
 	_info.text = ("%s%s %s, %s %s  ·  %s m wide x %s m high, light %s, mass %s kg\n" % [prefix,
 			spec_of(x_key)[1], fmt(over[x_key]), spec_of(y_key)[1], fmt(over[y_key]),
 			fmt(vals.width), fmt(vals.max_size), fmt(d.light), fmt(d.mass)]) \
-			+ "Net %s /s  (per kg %s, per m³ %s)\n" % [fmt(d.net), fmt(d.net / maxf(d.mass, 1e-9)), fmt(d.net / maxf(d.leaf_m3, 1e-9))] \
+			+ "Net %s /s  (per kg %s, per m² %s)\n" % [fmt(d.net), fmt(d.net / maxf(d.mass, 1e-9)), fmt(d.net / maxf(d.leaf_m2, 1e-9))] \
 			+ "In %s  |  out: leaves %s, light damage %s, growth upkeep %s, body %s, shape %s" % [
 			fmt(d.light_in), fmt(d.leaves), fmt(d.damage), fmt(d.growth_upkeep), fmt(d.body), fmt(d.side)]
 

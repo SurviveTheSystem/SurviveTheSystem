@@ -319,7 +319,7 @@ void set_vec(int i, int k, vec3 v) { int b = i * AFS + k; AF[b] = v.x; AF[b + 1]
 vec4 elem_of(int i) { int b = i * AFS + F_ELEM; return vec4(AF[b], AF[b + 1], AF[b + 2], AF[b + 3]); }
 void set_elem(int i, vec4 e) { int b = i * AFS + F_ELEM; AF[b] = e.x; AF[b + 1] = e.y; AF[b + 2] = e.z; AF[b + 3] = e.w; }
 float gene(int i, int g) { return GEN[i * G + g]; }
-float size_of(float m) { return pow(max(m, 0.0), 1.0 / 3.0); }
+float size_of(float m) { return sqrt(max(m, 0.0)); }
 int count() { return HDR[H_COUNT]; }
 
 float wrapd(float d, float s) { return d - s * round(d / s); }
@@ -539,25 +539,25 @@ int light_slot(vec3 p, float h) {
 // (0, 0, radius, height)
 // Lifespan at aging speed a (EvoRegistry.life_of)
 float life_of(float a) { return a < 0.05 ? 1e30 : max(mix(P[P_MAXAGE], P[P_MINAGE], (a - 0.1) / 0.9), 1.0); }   // (0: immortal)
-// Mass per unit of crown volume (EvoLight.leaf_density): thin shade leaves weigh less
+// Mass per unit of its area (height x width) (EvoLight.leaf_density): thin shade leaves weigh less
 float leaf_density(float lo, float photo) {
 	return P[P_LME] > 0.0 ? 1.0 - min(photo * 2.0, 1.0) * (1.0 - pow(clamp(lo, 1e-4, 1.0), P[P_LME])) : 1.0;
 }
 vec4 body_v(float H, float W, float s, float dens) {
-	float f = s / pow(max(H * W * W * dens, 1e-6), 1.0 / 3.0);
+	float f = s / sqrt(max(H * W * dens, 1e-6));
 	return vec4(0.0, 0.0, f * 0.5 * W, f * H);
 }
 vec4 body_of(int o, float s) { return body_v(GEN[o + G_MAXS], GEN[o + G_WIDTH], s, leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO])); }
 vec4 body_q(int qg, float s) { return body_v(QGEN[qg + G_MAXS], QGEN[qg + G_WIDTH], s, leaf_density(QGEN[qg + G_LOPT], QGEN[qg + G_PHOTO])); }
 float height_of(int o, float s) { return body_of(o, s).w; }
 float crown_of(int o, float s) { return 2.0 * body_of(o, s).z; }     // crown width
-float adult_mass(int o) { float W = GEN[o + G_WIDTH]; return max(GEN[o + G_MAXS] * W * W * leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO]), 1e-6); }
-// Mass that costs upkeep (EvoLight.upkeep_mass): a plant none (its leaves cost by their volume)
+float adult_mass(int o) { float W = GEN[o + G_WIDTH]; return max(GEN[o + G_MAXS] * W * leaf_density(GEN[o + G_LOPT], GEN[o + G_PHOTO]), 1e-6); }
+// Mass that costs upkeep (EvoLight.upkeep_mass): a plant none (its leaves cost by their area)
 // Life stages (EvoPopulation.stage_mass): the adult mass of agent i's stage s
 float stage_mass(int i, int s) {
 	int b = i * LG + clamp(s, 0, max(ai(i, I_NST), 1) - 1) * G;
 	float W = LIFE[b + G_WIDTH];
-	return max(LIFE[b + G_MAXS] * W * W * leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]), 1e-6);
+	return max(LIFE[b + G_MAXS] * W * leaf_density(LIFE[b + G_LOPT], LIFE[b + G_PHOTO]), 1e-6);
 }
 // its body is its life stage's (within the soil's whole units: a jump's stock may
 // stop a unit short per element, and healing can't take less than a unit)
@@ -1318,9 +1318,9 @@ void k_metab_request(int i) {
 	float mass = af(i, F_BIOMASS);
 	float s = af(i, F_SIZE);
 	vec4 bd = body_of(o, s);
-	// its leaves (EvoLight.leaf_volume): leaf = its volume (what they cost), work = its top area
+	// its leaves (EvoLight.leaf_areas): leaf = its height x width (what they cost), work = its top area
 	float hc = max(bd.w - bd.y, 0.0), A = 3.14159265 * bd.z * bd.z;
-	float leaf = A * hc;
+	float leaf = 2.0 * bd.z * hc;
 	float work = A + P[P_SIDE] * 6.2831853 * bd.z * hc;   // top + side x side area
 	float photo = GEN[o + G_PHOTO];
 	float adult = adult_mass(o);
@@ -1714,7 +1714,7 @@ void k_repro(int i) {
 		}
 		// She pays what this child's own first body weighs (sys_reproduction)
 		float W0 = QGEN[qg + G_WIDTH];
-		float own = max(QGEN[qg + G_MAXS] * W0 * W0 * leaf_density(QGEN[qg + G_LOPT], QGEN[qg + G_PHOTO]), 1e-6);
+		float own = max(QGEN[qg + G_MAXS] * W0 * leaf_density(QGEN[qg + G_LOPT], QGEN[qg + G_PHOTO]), 1e-6);
 		if (own > most) {                         // more than her stores can ever pay: never born
 			atomicAdd(HDR[H_SEED_HEAVY], 1);
 			brood++;
@@ -1730,7 +1730,7 @@ void k_repro(int i) {
 		e = max(e - own * per, 0.0);
 		have -= own;
 		float a = rnd() * 6.2831853;
-		float d = rnd() * (crown + P[P_REACH] / pow(own, 1.0 / 3.0));   // 0 .. her crown's radius + reach (rule seed_reach)
+		float d = rnd() * (crown + P[P_REACH] / size_of(own));   // 0 .. her crown's radius + reach (rule seed_reach)
 		vec3 at = p + vec3(cos(a) * d, 0.0, sin(a) * d);
 		at.y = 0.0;
 		at = wrap_pos(at);
@@ -2176,7 +2176,7 @@ void k_lin_light(int i) {
 	if (lk < 0) return;
 	int o = i * G;
 	vec4 bd = body_of(o, af(i, F_SIZE));
-	float leaf = 3.14159265 * bd.z * bd.z + P[P_SIDE] * 6.2831853 * bd.z * max(bd.w - bd.y, 0.0);   // its working leaves (EvoLight.leaf_volume)
+	float leaf = 3.14159265 * bd.z * bd.z + P[P_SIDE] * 6.2831853 * bd.z * max(bd.w - bd.y, 0.0);   // its working leaves (EvoLight.leaf_areas)
 	atomicAdd(LIN[lk * LINS + 3], int(af(i, F_LIGHT) * af(i, F_SHARE) * leaf * 100.0));
 }
 // a sample of the living plants (EvoWorld.sample_living): each taken with chance P_GATHER

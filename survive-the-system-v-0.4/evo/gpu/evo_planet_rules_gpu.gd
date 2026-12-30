@@ -11,7 +11,7 @@ class_name EvoPlanetRulesGpu
 ##   phosphate  a plant's living matter needs 1 for 6; it only comes from rock and from what died
 ##   rock       rain washes ground away, it sinks in the sea; volcanoes melt the sea floor and bring it back
 ##   dissolved  water holds carbon gas, calcium, nitrate and silica (`salt`): they go where it goes, and stay when it dries
-##   nitrogen   some plants fix it from the air as ammonia, at a price; rot makes ammonia too. It clings to the ground, where it
+##   nitrogen   (asleep for now: EvoPlanetChemistry.ASLEEP) some plants fix it from the air as ammonia, at a price; rot makes ammonia too. It clings to the ground, where it
 ##              becomes nitrate if air gets in; roots take both, and soaked ground gives the nitrogen of nitrate back
 ##   sulfur     volcano gas burns to acid, which comes down as rain; bad air dims the light plants use
 ## The edits have 12 amounts.
@@ -27,6 +27,7 @@ const SLIDE := 14
 const HAND := 15
 const TRADE := 16
 const MOIST := 17
+const TIDY := 18
 const GIVEN := 64                              # in `air`: units put in (less those taken out) by hand, per slot, from here
 enum { UP, DOWN, SMOOTH, FLATTEN, ADD, TAKE, GAS, MIX }      # what a hand does
 const PARTS := 6                               # of a tally: open water, ground, dead matter, plants, air; and what came by hand
@@ -263,6 +264,8 @@ func restore(d: Dictionary) -> void:
 	none.resize(128)
 	rd.buffer_update(_buf.air, GIVEN * 4, 128, none)
 	var cl := _begin()
+	if stuff.ten and Stuff.plain():
+		_go(cl, TIDY)
 	_go(cl, CLEAR)
 	_go(cl, SETTLE, 1)
 	rd.compute_list_end()
@@ -404,6 +407,7 @@ const int ENERGY = NR * NS, HARD = ENERGY + NR, SAYS = HARD + 4, KINDS_ = SAYS +
 const int COUNT = 100, RAIN = 32, ROOTS = 33, DEATH = 34, WASH = 35, RISE = 36, SOAK = 37, FIZZ = 38, SAND = 39, LEACH = 40;      // in air: how often each reaction, and these moves
 const int LIGHT = 0, USE = 1, BUILD = 2, ROT = 3, HARDEN = 4, CRUMBLE = 5, WEATHER = 6, MELT = 7, FUME = 8, SMOKE = 9, SINK = 10, RUST = 11, FEED = 12, FREE = 13, FLASH = 14, DISSOLVE = 15, CRUST = 16, NITRIFY = 17, EAT = 18;
 const int ACID = 9, AMMONIA = 10, H2S = 15, NITRATE = 22;
+const float MAKING = 0.2;                     // store used up per unit of living matter made of sugar (plain)
 const float FIXING = 0.85;                    // store used up per ammonia made from the air's nitrogen, besides what it is made with
 const float KEEPING = 0.001;
 const float SOIL_ROTS = 10.0;                  // how much faster things rot in the top block of the ground on an Earth (1: as in other worlds)
@@ -435,6 +439,7 @@ bool solid(U u) { return dry(u) >= 60 || (p.frozen > 0.5 && all(u) >= 60); }
 int cap(U u) { return FULL - dry(u); }                         // the most water it can hold
 int hold(U u) { return int(float(cap(u)) * (u.a.x > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it
 bool one_rock() { return book[SAYS + 6] == 1; }                    // (all rock is of one kind for now: EvoPlanetChemistry.ASLEEP)
+bool plain() { return book[SAYS + 7] == 1; }                      // living matter is sugar: no nitrogen for now (EvoPlanetChemistry.plain)
 bool glass(U u) { return book[SAYS + 5] == 1 && u.c.w > 100; }     // obsidian: nothing happens to it
 int cube(ivec3 c) { return (c.x >> 4) + p.cn * ((c.z >> 4) + p.cn * (c.y >> 4)); }
 int at(ivec3 c) { return cube(c) * 4096 + (c.x & 15) + 16 * ((c.z & 15) + 16 * (c.y & 15)); }
@@ -962,7 +967,7 @@ bool nitrate(ivec3 q) {
 	return false;
 }
 
-void to_dead(int col, int k, int v) { if (v != 0) atomicAdd(ground[col * G + k], v); }
+void to_dead(int col, int k, int v) { if (v != 0) atomicAdd(ground[col * G + (k == 2 && plain() ? 0 : k)], v); }
 
 void life() {
 	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
@@ -1061,6 +1066,11 @@ void life() {
 		atomicAdd(air[1], drunk);
 		float fed = thirst == 0 ? 1.0 : float(drunk) / float(thirst);
 		// What isn't there ready is made, and paid with the store
+		if (plain() && want.z > 0) {                                // (its own sugar becomes living matter)
+			int n = clamp(int((purse - work) / (1.0 + MAKING)), 0, min(want.z, V[0]));
+			V[0] -= n; V[2] += n; want.z -= n;
+			purse -= float(n); work += float(n) * MAKING;
+		}
 		if (want.z > 0 && energy(BUILD) != 0.0 && (!nitrates || pl[o + 19] == 1)) {      // (on an Earth only some can, and it is dear)
 			int per = book[BUILD * NS + (nitrates ? AMMONIA : 2)];      // (an Earth: ammonia, then living matter from it)
 			float dear = max(-energy(BUILD), 0.01) + (nitrates ? FIXING * float(per) : 0.0);
@@ -1206,11 +1216,12 @@ void sow() {
 	int V[12] = int[12](0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 	bool eats = energy(EAT) != 0.0;                                // (an Earth: ammonia, then living matter from it)
 	int makes = max(book[BUILD * NS + (eats ? AMMONIA : 2)], 1), n2 = (E.z - 1) / makes + 1;
-	int n0 = (E.x + 10 + (max(-book[BUILD * NS], 0) + (eats ? makes / 2 * -book[EAT * NS] : 0)) * n2) / max(book[LIGHT * NS], 1) + 1, n3 = shells() ? E.w : 0;
+	int n0 = (E.x + 10 + (max(-book[BUILD * NS], 0) + (eats ? makes / 2 * -book[EAT * NS] : 0)) * n2 + (plain() ? E.z : 0)) / max(book[LIGHT * NS], 1) + 1, n3 = shells() ? E.w : 0;
 	V[1] = from_air(1, E.y + max(-book[LIGHT * NS + 1], 0) * n0 + max(-book[BUILD * NS + 1], 0) * n2 + max(-book[HARDEN * NS + 1], 0) * n3);
 	react(LIGHT, n0, V);
 	react(BUILD, n2, V);
 	if (eats) react(EAT, V[AMMONIA] / 2, V);
+	if (plain()) { int t = min(E.z, V[0]); V[0] -= t; V[2] += t; }
 	if (n3 > 0) { V[book[SAYS + 1]] += from_ground(i, book[SAYS + 1], -book[HARDEN * NS + book[SAYS + 1]] * n3); react(HARDEN, n3, V); }
 	for (int k = 4; k < NB; k++) to_dead(s, k, V[k]);
 	pl[o + 18] = book[SAYS + 3] > 0 ? from_ground(i, book[SAYS + 3], (E.z + PER - 1) / PER) : 0;
@@ -1296,6 +1307,26 @@ void moisten() {
 		u.a.y = want;
 		put(q, i, was, u);
 	}
+}
+
+// A moment from when nitrogen took part: what had it goes. Living matter in the ground is sugar, ammonia there is rock (the
+// ground keeps its shape), nitrate and the gas are no more.
+void tidy() {
+	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	int col = c.x + p.n * c.y;
+	for (int y = 0; y < p.high; y++) {
+		ivec3 q = ivec3(c.x, y, c.y);
+		int i = at(q);
+		salt[i] &= 0xFF00FFFFu;
+		U u = get(i), was = u;
+		if (u.a.z == 0 && u.c.z == 0) continue;
+		int t = min(u.a.z, 255 - u.a.x);
+		u.a.x += t; u.b.x = min(u.b.x + u.c.z + u.a.z - t, 255); u.a.z = 0; u.c.z = 0;
+		put(q, i, was, u);
+	}
+	ground[col * G] += ground[col * G + 2];
+	ground[col * G + 2] = 0; ground[col * G + AMMONIA] = 0;
+	if (col == 0) air[14] = 0;
 }
 
 // The other way, for the upper blocks: as a terrain has them.
@@ -1774,6 +1805,7 @@ void main() {
 		case 15: hand(); break;
 		case 16: trade_roots(); break;
 		case 17: moisten(); break;
+		case 18: tidy(); break;
 	}
 }
 """

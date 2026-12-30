@@ -73,7 +73,7 @@ func _ready() -> void:
 		_way.append(b)
 		_only.append(b)
 		row.add_child(b)
-	as_.tooltip_text = "It is added as this compound. Nitrate needs water to dissolve in. A gas goes to all the air, wherever you brush"
+	as_.tooltip_text = "It is added as this compound. " + ("" if Stuff.asleep(Stuff.NITRATE) else "Nitrate needs water to dissolve in. ") + "A gas goes to all the air, wherever you brush"
 	as_.custom_minimum_size.x = 170
 	as_.clip_text = true
 	as_.fit_to_longest_item = false
@@ -153,7 +153,7 @@ func pick(k: int) -> void:
 			if s > Land.SLOTS + 2:
 				s = Stuff.NITRATE
 			var has: Array = Stuff.EARTH_HAS[s]
-			if element < has.size() and has[element] > 0 and not Stuff.asleep(s):
+			if element < has.size() and has[element] > 0 and not Stuff.asleep(s) and not (s == Stuff.BODY and Stuff.plain()):
 				as_.add_item("as %s, %s" % [formula(s), NAMES[s] if s < Land.SLOTS else FORMS_AIR.get(s, "nitrate, in water")], s)
 		for x in as_.item_count:                  # (oxygen: rock, rather than water)
 			if as_.get_item_id(x) == FIRST[element]:

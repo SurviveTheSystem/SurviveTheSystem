@@ -62,7 +62,7 @@ func _ready() -> void:
 		l.tooltip_text = ["Counted again every second, everywhere on the planet: nothing may be lost or made",
 				"Simple plants, sown at the start: without life most cycles stand still",
 				"Oxygen: plants make it. 100 % = a healthy planet",
-				"A cycle turns well when at least half of what goes one way comes back. Slow: less than that, common for nitrogen in a young soil: it takes about 10,000 steps. Red: next to nothing comes back. Silicon (rock) isn't counted: its two ways have no common unit",
+				"A cycle turns well when at least half of what goes one way comes back. Slow: less than that, common in a young world: it takes about 10,000 steps. Red: next to nothing comes back. Silicon (rock) isn't counted: its two ways have no common unit",
 				"The carbon gas in the air keeps the warmth in: twice as much, %.0f degrees more. Too cold: the sea freezes, until volcanoes bring enough gas. Too hot: it boils away" % Stuff.WARMTH][k]
 		works.add_child(l)
 		_checks.append(l)
@@ -272,7 +272,7 @@ func _say() -> void:
 	elif not _gpu.life:
 		_check(1, 0, "No plants sown: most cycles stand still")
 	else:
-		_check(1, 1 if plants > 0 else -1, "%s plants live, %.0f %% of them fix nitrogen" % [Loops.much(plants), 100.0 * _gpu.air[34] / plants] if plants > 0 else "All plants died")
+		_check(1, 1 if plants > 0 else -1, "%s plants live%s" % [Loops.much(plants), "" if Stuff.plain() else ", %.0f %% of them fix nitrogen" % (100.0 * _gpu.air[34] / plants)] if plants > 0 else "All plants died")
 	var o: float = _gpu.oxygen() * 100.0
 	_check(2, 1 if o >= 50.0 else (0 if steps[-1] < SETTLED else -1), "Air to breathe: %.0f %%" % o)
 	if s.life:

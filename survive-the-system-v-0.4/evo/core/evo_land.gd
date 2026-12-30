@@ -122,6 +122,8 @@ func _only_awake() -> void:
 	for s in air.size():
 		if Stuff.asleep(s):
 			air[s] = 0
+	if Stuff.asleep(Stuff.NITRATE):
+		nitrate = PackedInt32Array()
 
 
 ## The obsidian of older terrains was just under their lowest ground: all of it goes down to OLD_FLOOR. Where only
@@ -203,7 +205,7 @@ func air_units() -> PackedInt32Array:
 	var a := PackedInt32Array()
 	a.resize(Stuff.SLOTS)
 	for s in Stuff.USUAL_AIR:
-		a[s] = Stuff.USUAL_AIR[s]
+		a[s] = 0 if Stuff.asleep(s) else Stuff.USUAL_AIR[s]
 	return a
 
 

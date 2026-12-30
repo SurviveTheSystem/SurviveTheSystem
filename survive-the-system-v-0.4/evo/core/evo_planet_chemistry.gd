@@ -15,6 +15,7 @@ class_name EvoPlanetChemistry
 ##   ASLEEP    the elements of an Earth that don't take part for now: none of their compounds is in its world, and
 ##             the reactions that need one don't happen. The lists still show them, in grey. Silicon is all of the
 ##             rock meanwhile (SiO2). To wake one: take it out of ASLEEP
+##             Without nitrogen, living matter is sugar too (plain): plants need carbon gas and water only
 
 const Blocks := preload("res://evo/core/evo_blocks.gd")
 const Universe := preload("res://evo/core/evo_universe.gd")
@@ -45,11 +46,12 @@ const JOBS := ["store", "sea", "living matter", "shell", "rock", "ore"]
 const EARTH := [["H", 1.0, 1, 2.2, 436.0], ["C", 12.0, 4, 2.55, 346.0], ["N", 14.0, 3, 3.2, 295.0],
 		["O", 16.0, 2, 3.44, 239.0], ["Si", 28.1, 4, 1.9, 222.0], ["Fe", 55.8, 3, 1.83, 275.0],
 		["Ca", 40.1, 2, 1.0, 105.0], ["S", 32.1, 2, 2.58, 265.0], ["P", 31.0, 3, 2.19, 201.0]]
-## Per slot: its atoms (as in EARTH)
-const EARTH_HAS := [[2, 1, 0, 1], [2, 0, 0, 1], [5, 2, 1, 2], [0, 1, 0, 3, 0, 0, 1], [0, 0, 0, 2, 1], [0, 0, 0, 3, 0, 2],
+## Per slot: its atoms (as in EARTH), once all are awake; and for now
+const EARTH_OWN := [[2, 1, 0, 1], [2, 0, 0, 1], [5, 2, 1, 2], [0, 1, 0, 3, 0, 0, 1], [0, 0, 0, 2, 1], [0, 0, 0, 3, 0, 2],
 		[0, 0, 0, 3, 1, 0, 1], [0, 0, 0, 0, 0, 2, 0, 3], [0, 0, 0, 4, 0, 1, 0, 0, 1], [0, 0, 0, 2, 0, 0, 0, 1], [3, 0, 1], [],
 		[0, 0, 0, 2], [0, 1, 0, 2], [0, 0, 2], [2, 0, 0, 0, 0, 0, 0, 1], [], [], [], [],
 		[0, 1, 0, 2], [2, 2, 0, 6, 0, 0, 1], [1, 0, 1, 3], [0, 0, 0, 2, 1]]
+static var EARTH_HAS := _has()
 ## Per slot, as measured on Earth: melts (K), boils or falls apart (K), heat of making it from its elements
 ## (kJ/mol). EvoChemistry's own numbers are near, not equal (its water boils at 281 K): they only say how much a
 ## changed element changes these. Sugar is counted per carbon; living matter is an amino acid (glycine),
@@ -58,7 +60,7 @@ const EARTH_IS := {0: [419.0, 520.0, -212.0], 1: [273.15, 373.15, -285.8], 2: [5
 		4: [1986.0, 3223.0, -911.0], 5: [1838.0, 3300.0, -824.0], 6: [1813.0, 3200.0, -1634.0], 7: [1450.0, 2100.0, -280.0],
 		8: [1520.0, 2300.0, -1297.0], 9: [200.8, 263.1, -296.8], 10: [195.4, 239.8, -80.3], 12: [54.4, 90.2, 0.0], 13: [194.6, 194.7, -393.5],
 		14: [63.2, 77.4, 0.0], 15: [187.7, 212.9, -20.6], 21: [373.0, 1100.0, -1926.8], 22: [231.6, 356.0, -207.4]}
-const ASLEEP: PackedInt32Array = [5, 6, 7, 8]      # iron, calcium, sulfur, phosphorus (as in EARTH)
+const ASLEEP: PackedInt32Array = [2, 5, 6, 7, 8]   # nitrogen, iron, calcium, sulfur, phosphorus (as in EARTH)
 const LATER := "Not used for now: it comes back later"
 const SAME := {20: 13, 23: 4}                  # dissolved, they are still the compound of this slot
 ## Names, and the bonds of those EvoChemistry can't find by itself: atoms in the order of EARTH, [atom, atom, order]
@@ -169,12 +171,26 @@ static func earth(temp: float, elements := []) -> RefCounted:
 		s.why = "%s is frozen" % s.name_of(SEA) if s.frozen else ("nothing is liquid" if sea == Chem.GAS else "%s is a gas" % s.name_of(BODY))
 		s.recipes[LIGHT] = {}                        # (then nothing lives, rots or weathers either)
 	s._numbers(c)
+	if plain():                                     # (last: the grey lists show the reactions with the real one)
+		s.slots[BODY] = s.slots[STORE]
 	return s
+
+
+## Whether living matter is sugar, for now: nitrogen is asleep.
+static func plain() -> bool:
+	return ASLEEP.has(2)
+
+
+static func _has() -> Array:
+	var out := EARTH_OWN.duplicate()
+	if plain():
+		out[BODY] = out[STORE]
+	return out
 
 
 ## The compound of slot k of an Earth, by EvoChemistry's rules.
 static func _compound_of(c: RefCounted, k: int) -> Dictionary:
-	var n := PackedInt32Array(EARTH_HAS[k])
+	var n := PackedInt32Array(EARTH_OWN[k])
 	n.resize(EARTH.size())
 	var x: Dictionary = c._compound(n) if not LINKS.has(k) else {}
 	if x.is_empty():                                # (its bonds are given, or don't fit any more: elements were changed)
@@ -316,7 +332,7 @@ func _numbers(w: RefCounted) -> void:
 	if ten:
 		air[AIRY] = LITTLE
 		air[AIRY + 1] = MUCH
-		air[AIRY + 2] = MUCH
+		air[AIRY + 2] = 0 if asleep(AIRY + 2) else MUCH
 		breath = AIRY if life else -1
 		if not frozen:
 			air[SEA] = VAPOUR
@@ -417,6 +433,11 @@ static func asleep(s: int) -> bool:
 	return has_any(s, ASLEEP)
 
 
+## ...or compound i of its list.
+func waits(i: int) -> bool:
+	return ten and Array(ASLEEP).any(func(e): return uni.world.compounds[i].n[e] > 0)
+
+
 ## Whether reaction k of an Earth needs or makes such a compound: it doesn't happen.
 static func idle(k: int) -> bool:
 	return EARTH_DOES[k].keys().any(func(s): return asleep(s))
@@ -489,7 +510,7 @@ func book() -> PackedByteArray:
 	for s in range(AIRY, SLOTS):
 		if amount(LIGHT, s) < 0:
 			gas = s
-	for v in [int(not recipes[HARDEN].is_empty() and not (ten and idle(HARDEN))), DARK if ten else ORE, gas, PHOSPHATE if ten and not asleep(PHOSPHATE) else 0, int(ten and life), int(ten), int(ten and asleep(DARK)), 0]:
+	for v in [int(not recipes[HARDEN].is_empty() and not (ten and idle(HARDEN))), DARK if ten else ORE, gas, PHOSPHATE if ten and not asleep(PHOSPHATE) else 0, int(ten and life), int(ten), int(ten and asleep(DARK)), int(ten and plain())]:
 		out.put_32(v)
 	for u in ground():
 		for v in u:

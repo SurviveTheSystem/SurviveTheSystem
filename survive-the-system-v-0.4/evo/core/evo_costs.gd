@@ -92,7 +92,7 @@ static func stage_of(g: PackedFloat32Array, env := {}) -> PackedFloat32Array:
 
 ## Its body at mass m (EvoLight.body): core width, core height, crown radius, top (m).
 static func body_at(g: PackedFloat32Array, m: float, rules := {}) -> Vector4:
-	return EvoLight.body(g, 0, pow(maxf(m, 0.0), 1.0 / 3.0), leaf_exp(rules))
+	return EvoLight.body(g, 0, EvoPopulation.size_of(m), leaf_exp(rules))
 
 
 ## Height (its top) and crown width (m) of a body of mass m.
@@ -117,16 +117,16 @@ static func shape_cost(bd: Vector4, rules: Dictionary) -> float:
 	var cw := maxf(2.0 * bd.z, 1e-3)
 	var ch := maxf(bd.w - bd.y, 1e-3)
 	var off := log(ch / (maxf(float(rules.get("shape_height", 0.9)), 1e-3) * pow(cw, float(rules.get("shape_slope", 0.8)))))
-	return EvoLight.leaf_volume(bd, float(rules.get("side_light", 1.0))).y \
+	return EvoLight.leaf_areas(bd, float(rules.get("side_light", 1.0))).y \
 			* float(rules.get("shape_strictness", 1.2)) * off * off
 
 
 ## Energy per second of a body of mass m (energy in, out, by part).
 static func energy_at(g: PackedFloat32Array, m: float, rules: Dictionary, env := {}) -> Dictionary:
-	var s := pow(maxf(m, 0.0), 1.0 / 3.0)
+	var s := EvoPopulation.size_of(m)
 	var bd := EvoLight.body(g, 0, s, leaf_exp(rules))
-	var lv := EvoLight.leaf_volume(bd, float(rules.get("side_light", 1.0)))
-	var leaf := lv.x                              # its volume: what its leaves cost
+	var lv := EvoLight.leaf_areas(bd, float(rules.get("side_light", 1.0)))
+	var leaf := lv.x                              # its height x width: what its leaves cost
 	var work := lv.y                              # its top + side area: what works
 	var light: float = env.get("light", float(rules.light))
 	var moving: float = env.get("moving", 0.0 if is_plant(g) else 0.5)
@@ -221,7 +221,7 @@ static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	d["breed_energy"] = child * litter * float(rules.child_energy)
 	# a plant's litter: its cost (seed mass built + the energy each seed carries)
 	d["litter_cost"] = child * litter * (float(rules.grow_cost) + float(rules.child_energy))
-	d["reach"] = float(rules.get("seed_reach", 5.0)) / pow(maxf(child, 1e-6), 1.0 / 3.0)   # how far beyond its crown its offspring land, at most
+	d["reach"] = float(rules.get("seed_reach", 5.0)) / EvoPopulation.size_of(maxf(child, 1e-6))   # how far beyond its crown its offspring land, at most
 	d["spread"] = body_at(g, d["mass"], rules).z + d["reach"]   # from its centre: 0 .. this
 	# what its seeds draw per second once full size: its spare energy (its net, once its store
 	# is past seed_keep), at most what its stock takes in: growth x grow_rate x its mass per s,
@@ -229,7 +229,7 @@ static func energy(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	var per := float(rules.grow_cost) + float(rules.child_energy)
 	var rate := gene(g, "growth") * float(rules.grow_rate) * m
 	if gene(g, "bite") <= 0.05:
-		rate = minf(rate, gene(g, "uptake") * float(rules.uptake_rate) * pow(m, 2.0 / 3.0))
+		rate = minf(rate, gene(g, "uptake") * float(rules.uptake_rate) * m)
 	if gene(g, "seeds") < 0.5:
 		d["seed_draw"] = 0.0                      # (this stage makes no seeds)
 	else:
@@ -302,10 +302,9 @@ static func nutrients(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Di
 		adult.append(m * comp[e])
 		each.append(child * comp[e])
 		breed.append(child * litter * comp[e])
-	var s := pow(m, 1.0 / 3.0)
 	var sh := shape_at(g, m, rules)
 	return {"comp": comp, "adult": adult, "offspring": each, "breeding": breed,
-			"uptake_per_s": gene(g, "uptake") * float(rules.uptake_rate) * s * s,
+			"uptake_per_s": gene(g, "uptake") * float(rules.uptake_rate) * m,
 			"crown_m2": PI * 0.25 * sh.y * sh.y, "height": sh.x, "crown": sh.y,
 			"body": body_at(g, m, rules)}
 
@@ -421,10 +420,9 @@ static func life(g: PackedFloat32Array, rules: Dictionary, env := {}, dt := 0.25
 		b.up_shape += d["side"] * dt
 		b.up_other += (d["defence"] + d["motion"]) * dt
 		var plant := is_plant(gs)
-		var s3 := pow(m, 1.0 / 3.0)
 		var rate := gene(gs, "growth") * float(rules.grow_rate)
 		# what its roots and its food bring this step (the scarcest element limits it)
-		var by_soil := gene(gs, "uptake") * float(rules.uptake_rate) * s3 * s3 * dt
+		var by_soil := gene(gs, "uptake") * float(rules.uptake_rate) * m * dt
 		for k in EvoRegistry.ELEMENTS:
 			var c := comp[k]
 			if c > 1e-6 and k > 0:                 # (its sugar is its own)
@@ -665,13 +663,13 @@ static func warnings(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Pac
 	if gene(g, "uptake") <= 0.0 and not eats:
 		out.append("No root uptake and no bite: it can't take the elements to grow.")
 	# Its seeds: where they land (from its centre, at random 0 .. its crown's radius + seed_reach /
-	# mass^(1/3)): under its own crown (one crown above) the light may be off their best (rule
+	# sqrt(mass)): under its own crown (one crown above) the light may be off their best (rule
 	# germ_window). A seed (dormant first stage) waits: the stage it grows into decides.
 	var sprouter := EvoGenome.stage(whole, 0)
 	if gene(sprouter, "dormant") > 0.5 and n > 1:
 		sprouter = EvoGenome.stage(whole, 1)
 	if plant and gene(g, "photo") > 0.05 and gene(sprouter, "photo") > 0.05:
-		var reach := float(rules.get("seed_reach", 5.0)) / pow(maxf(child, 1e-6), 1.0 / 3.0)
+		var reach := float(rules.get("seed_reach", 5.0)) / EvoPopulation.size_of(maxf(child, 1e-6))
 		var abd := body_at(g, en["mass"], rules)
 		var crown := abd.z                         # (its adult crown's radius)
 		var under := exp(-float(rules.get("crown_darkness", 1.5)))

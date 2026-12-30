@@ -62,8 +62,10 @@ const LAYERS := [
 ]
 ## Whether layer k is of an element that isn't used for now.
 static func asleep(k: int) -> bool:
-	if LAYERS[k][1] in ["soil", "scent"] and LAYERS[k][2] == 3:
-		return true                               # (no rock in bodies for now)
+	if LAYERS[k][1] in ["soil", "scent"] and LAYERS[k][2] in [2, 3] and not EvoGenome.Body.uses(LAYERS[k][2]):
+		return true                               # (no nitrogen and no rock in bodies for now)
+	if LAYERS[k][1] == "carried" and LAYERS[k][2] >= 0:
+		return EvoPlanetChemistry.asleep(EvoPlanetChemistry.LOST + LAYERS[k][2])
 	if LAYERS[k][1] == "soil" and LAYERS[k][2] == 0:
 		return true                               # (carbon comes from the air, not through the roots)
 	return LAYERS[k][1] == "earth" and EvoPlanetChemistry.ASLEEP.has(LAYERS[k][2])
@@ -226,7 +228,7 @@ func value_at(p: Vector3) -> String:
 		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / 256.0, p.z - 0.5 * world.size.y / 256.0, world.size)
 		var parts := PackedStringArray()
 		for s in 4:
-			if (arg < 0 or arg == s) and s != 1:
+			if (arg < 0 or arg == s) and not EvoPlanetChemistry.asleep(EvoPlanetChemistry.LOST + s):
 				parts.append("%s %d" % [["carbon gas", "calcium", "nitrate", "silica"][s], world.land.carried[k * 4 + s]])
 		return ", ".join(parts)
 	var x := clampi(int(p.x / cell), 0, W - 1)
@@ -240,7 +242,8 @@ func value_at(p: Vector3) -> String:
 		"soil_mix":
 			var parts := PackedStringArray()
 			for e in N:
-				parts.append("%s %.2f" % [EvoRegistry.ELEMENT_NAMES[e], values[c * N + e]])
+				if EvoGenome.Body.uses(e):
+					parts.append("%s %.2f" % [EvoRegistry.ELEMENT_NAMES[e], values[c * N + e]])
 			return "cell (%d, %d): %s" % [x, z, "  ".join(parts)]
 		"soil":
 			var v := 0.0

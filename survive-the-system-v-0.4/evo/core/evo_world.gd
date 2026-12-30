@@ -326,8 +326,8 @@ var rules := {
 	"size_step": 0.25,        # widths and heights in steps of this many m, at least one step (0: off)
 	"side_light": 1.0,        # its sides make energy too: working area = top area + this x side area (π width x height), in the light at its top (0: top only)
 	"light_layer": 2.0,       # height layers this thick (m): tops in the same layer share its light, lower ones get the shade of those above
-	"leaf_mass_exp": 0.5,     # thin shade leaves weigh less: a plant crown's mass = H x W² x min(best light, 1)^this (0: all alike; EvoLight.leaf_density)
-	"seed_reach": 5.0,        # offspring land up to this / their size (mass^1/3) beyond the parent's crown (from its centre: random 0 .. crown radius + that): heavy seeds fall close
+	"leaf_mass_exp": 0.5,     # thin shade leaves weigh less: a plant crown's mass = H x W x min(best light, 1)^this (0: all alike; EvoLight.leaf_density)
+	"seed_reach": 5.0,        # offspring land up to this / their size (sqrt of mass) beyond the parent's crown (from its centre: random 0 .. crown radius + that): heavy seeds fall close
 	"growth_upkeep": 0.3,     # a plant's growth capacity costs this x its growth gene per m² of leaf per second, always, x its best light (fast growth: costly in shade)
 	"max_age": 2000.0,        # the lifespan (s) at aging speed 0.1 (gene age_speed; 0: immortal) ...
 	"min_age": 200.0,         # ... and at aging speed 1 (between: a straight line)
@@ -623,7 +623,7 @@ func lineage_stats() -> Dictionary:
 		var line := p.lineage[i]
 		if line - lin_base < 0 or line - lin_base >= LIN_MAX:
 			continue
-		var leaf := EvoLight.leaf_volume(body_of(i), float(rules.get("side_light", 1.0))).y
+		var leaf := EvoLight.leaf_areas(body_of(i), float(rules.get("side_light", 1.0))).y
 		var o: PackedFloat64Array = out.get(line, PackedFloat64Array([0.0, 0.0, 0.0, 0.0]))
 		o[3] += p.light[i] * p.share[i] * leaf
 		out[line] = o

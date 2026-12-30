@@ -2,7 +2,7 @@ class_name EvoLight
 extends RefCounted
 ## Light under the canopy: a fine grid (x, z) where plants shade each other. A plant's
 ## shape: a core and a crown on top (body()); its height (layer) is its crown's top.
-## Its leaves are its top (leaf_volume: they cost by its volume, work by its top area). The grid
+## Its leaves are its top (leaf_areas: they cost by height x width, work by its top and side area). The grid
 ## counts crowns: a crown puts one crown's worth on each cell it covers (a crown smaller than a
 ## cell: its fraction of the cell), in the height layer of its top (lai: layers rule light_layer
 ## thick), and its darkness there (dark): crown_darkness, every crown alike (1.5 lets 22% through).
@@ -150,17 +150,17 @@ func layer(h: float) -> int:
 
 ## A plant's body: one upright cylinder, genes max_size = its height H (from the ground: no
 ## stem) and width = its width W. Its leaves are its top (what makes energy: its top area);
-## its mass and its leaves' costs are its volume, H W² x leaf density. Leaf density
+## its mass (x leaf density) and its leaves' costs are its area seen from the side, H x W. Leaf density
 ## (leaf_density): thin shade leaves weigh less, min(best light, 1)^lme (rule leaf_mass_exp;
 ## 0: all 1), blended by photo (photo 0.5 or more: all of it; an animal's body: 1). Growing,
-## it keeps its proportions: at mass m every length is f = (m / adult mass)^(1/3) of the adult's.
+## it keeps its proportions: at mass m every length is f = sqrt(m / adult mass) of the adult's.
 static var GI_H := EvoRegistry.index_of("max_size")
 static var GI_W := EvoRegistry.index_of("width")
 static var GI_LO := EvoRegistry.index_of("light_opt")
 static var GI_PH := EvoRegistry.index_of("photo")
 
 
-## Mass per unit of volume (x H W²): min(best light, 1)^lme for a plant (photo 0.5 or
+## Mass per unit of area (x H W): min(best light, 1)^lme for a plant (photo 0.5 or
 ## more), 1 for an animal's body, blended between.
 static func leaf_density(g: PackedFloat32Array, o: int, lme: float) -> float:
 	if lme <= 0.0:
@@ -212,15 +212,15 @@ static func solid_hit(a: Vector4, b: Vector4, d2: float, whole: bool, crowns: bo
 
 static func adult_mass(g: PackedFloat32Array, o: int, lme: float) -> float:
 	var W := g[o + GI_W]
-	return maxf(g[o + GI_H] * W * W * leaf_density(g, o, lme), 1e-6)
+	return maxf(g[o + GI_H] * W * leaf_density(g, o, lme), 1e-6)
 
 
-## The body at size s (cube root of its mass): (0, 0, its radius, its height). (x, y: what
+## The body at size s (square root of its mass): (0, 0, its radius, its height). (x, y: what
 ## was a stem's width and height: none)
 static func body(g: PackedFloat32Array, o: int, s: float, lme: float) -> Vector4:
 	var W := g[o + GI_W]
 	var H := g[o + GI_H]
-	var f := s / pow(maxf(H * W * W * leaf_density(g, o, lme), 1e-6), 1.0 / 3.0)
+	var f := s / sqrt(maxf(H * W * leaf_density(g, o, lme), 1e-6))
 	return Vector4(0.0, 0.0, f * 0.5 * W, f * H)
 
 
@@ -237,13 +237,13 @@ static func disc_overlap(r1: float, r2: float, d: float) -> float:
 	return a1 + a2 - a3
 
 
-## Its leaves (bd: body()): x = its volume (top area x height: what they cost), y = the area
+## Its leaves (bd: body()): x = its height x width (what they cost), y = the area
 ## that works: its top area + side x its side area (π width x height; rule side_light), in the
 ## light that reaches its top.
-static func leaf_volume(bd: Vector4, side: float) -> Vector2:
+static func leaf_areas(bd: Vector4, side: float) -> Vector2:
 	var A := PI * bd.z * bd.z
 	var h := maxf(bd.w - bd.y, 0.0)
-	return Vector2(A * h, A + side * 2.0 * PI * bd.z * h)
+	return Vector2(2.0 * bd.z * h, A + side * 2.0 * PI * bd.z * h)
 
 
 ## Its crown's top area (π r², its footprint: what it shades, where it gets light).
@@ -252,7 +252,7 @@ static func leaf_area(r: float) -> float:
 
 
 ## Mass that costs upkeep: all of it for an animal. A plant pays none: its leaves cost by
-## their volume (rule photo_cost and the other leaf costs) and its shape (EvoCosts.shape_cost). Blended by photo (half or more: all plant).
+## their area (rule photo_cost and the other leaf costs) and its shape (EvoCosts.shape_cost). Blended by photo (half or more: all plant).
 static func upkeep_mass(m: float, photo: float) -> float:
 	return m - minf(photo * 2.0, 1.0) * m
 

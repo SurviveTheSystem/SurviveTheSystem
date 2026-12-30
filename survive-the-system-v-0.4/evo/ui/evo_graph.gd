@@ -85,7 +85,8 @@ func _draw() -> void:
 							EvoBrainDefs.ACTIONS[a]["id"]])
 			"soil":
 				for e in [1, 2]:                  # (what roots bring)
-					lines.append([st.soil[e], EvoRegistry.ELEMENT_COLORS[e], "soil " + EvoRegistry.ELEMENT_NAMES[e]])
+					if EvoGenome.Body.uses(e):
+						lines.append([st.soil[e], EvoRegistry.ELEMENT_COLORS[e], "soil " + EvoRegistry.ELEMENT_NAMES[e]])
 	# Scale: every series together
 	var lo_v := INF
 	var hi_v := -INF

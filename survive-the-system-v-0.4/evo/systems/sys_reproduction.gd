@@ -98,7 +98,7 @@ func tick(w: EvoWorld, _dt: float) -> void:
 			# how far, from its centre: 0 .. its crown's radius + seed_reach / seed size (heavy
 			# seeds fall close; at most `reach` beyond its crown's edge)
 			var a := w.rng.randf() * TAU
-			var d := w.rng.randf() * (crown + reach / pow(own, 1.0 / 3.0))
+			var d := w.rng.randf() * (crown + reach / EvoPopulation.size_of(own))
 			var at := pos[i] + Vector3(cos(a) * d, 0.0, sin(a) * d)
 			at.y = 0.0
 			w.queue_birth(kid, w.wrap_pos(at), body, own * float(r.child_energy), lineage[i], i)

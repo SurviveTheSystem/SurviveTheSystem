@@ -70,7 +70,7 @@ static func values(g: PackedFloat32Array, rules: Dictionary, env := {}) -> Dicti
 	out.r = growth(out.B, out.T, out.L)
 	out.K = 1.0 / (1.0 / out.K_space + 1.0 / maxf(out.K_soil, 1e-9))
 	out.N = settles(out.r, out.K, D)
-	out.reach = bd.z + float(rules.get("seed_reach", 5.0)) / pow(maxf(EvoCosts.child_mass(g, rules), 1e-6), 1.0 / 3.0)
+	out.reach = bd.z + float(rules.get("seed_reach", 5.0)) / EvoPopulation.size_of(maxf(EvoCosts.child_mass(g, rules), 1e-6))
 	return out
 
 

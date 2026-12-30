@@ -27,7 +27,7 @@ const RULE_INFO := {
 	"defence_cost": "Extra upkeep per unit of mass at defence 1",
 	"photo_cost": "What leaves cost per second per unit of leaf, x their best light (light_opt) ^ leaf_cost_exp: sun leaves hold more machinery and cost more; shade leaves are cheap. Higher: a plant needs more light to break even",
 	"grow_rate": "Growth per second, x growth gene x mass",
-	"uptake_rate": "Most elements its roots take from the soil per second: this x its roots gene x its size² (size: mass^(1/3))",
+	"uptake_rate": "Most elements its roots take from the soil per second: this x its roots gene x its mass",
 	"grow_cost": "Energy burnt per unit of mass built, besides the sugar the body is made of",
 	"child_energy": "Energy the parent gives each offspring per unit of its mass (the parent pays it all). What the young can't hold (energy_cap) is kept as its seed reserve, used only when it runs short: a bigger value lets seedlings survive longer in shade or darkness. 0 (default): off, children start with no energy and cost only their body (grow_cost): plants live on light from the start, but ANIMALS STARVE AT BIRTH: set 6 for a world with animals. 6: none kept (under the cap)",
 	"decay_rate": "Part of a corpse returned to the soil per second",
@@ -59,10 +59,10 @@ const RULE_INFO := {
 	"light_spread": "How wide plants' light curve is around its peak (best light): its width = this / specialisation, in light ratios. At specialisation 0.5, in half (or double) its best light a leaf makes 38% of its peak with 0.25, 80% with 0.52. Lower: every plant is tied to its own light, and starves sooner in shade or in too much sun; higher: light matters less",
 	"leaf_cost_exp": "Leaf costs (photo_cost, growth_upkeep) x best light^this, while what leaves make is x best light. 1: shade plants in shade work like sun plants in sun (same shapes). Below 1 (0.5 default): shade leaves are cheaper, but less than they make less, so shade plants reach their size limit sooner: they stay small",
 	"size_step": "Widths and heights (genes width and max_size) come in steps of this many m, and are at least one step: set at birth and when placed. A mutation of a width or height moves it by whole steps, at least one (big plants: about 6 % of their size). 0.25: 0.25, 0.5, 0.75 ... m. 0: off",
-	"side_light": "A plant's sides make energy too: its working area = its top area + this x its side area (π width x height), in the light that reaches its top. 1: every m² of side as a m² of top; 0: its top only. Per kg the side adds about 4 x this / width: narrow plants gain the most",
+	"side_light": "A plant's sides make energy too: its working area = its top area + this x its side area (π width x height), in the light that reaches its top. 1: every m² of side as a m² of top; 0: its top only. Per kg the side adds the same at every size (about 3 x this); the top adds more to flat, wide plants",
 	"light_layer": "Height layers this thick (m). Plants whose tops are in the same layer share the light where their crowns overlap; plants in a lower layer get the shade of every crown above (crown_darkness each). 2: tops 0 to 2 m share, 2 to 4 m share, ... Layers up to 40 m (the tallest plant): thicker layers, fewer of them, a lighter light grid (big worlds, GPU: less memory and time).",
-	"leaf_mass_exp": "Thin shade leaves weigh less: a plant crown's mass = height x width² x min(best light, 1)^this. Less mass: cheaper to build (grow_cost per unit of mass) and fewer elements from the soil, so a shade plant grows and seeds faster. 0.5: best light 0.22 weighs 0.47, 0.05 weighs 0.22. Best light 1 or more: unchanged. Stems and animals: unchanged. 0: every crown alike; 1: shade plants are scaled copies of sun plants",
-	"seed_reach": "How far offspring land: from the parent's centre, at random between 0 and its crown's radius + this / their size (size: mass^(1/3)): at most this / size beyond its crown's edge, so a wide crown spreads them further and some land beyond it. Light seeds travel, heavy ones fall close (no dispersal gene: seed mass sets it). 5: a 0.02 seed up to 18 m, 0.15 up to 9.4 m, 3 up to 3.5 m",
+	"leaf_mass_exp": "Thin shade leaves weigh less: a plant crown's mass = height x width x min(best light, 1)^this. Less mass: cheaper to build (grow_cost per unit of mass) and fewer elements from the soil, so a shade plant grows and seeds faster. 0.5: best light 0.22 weighs 0.47, 0.05 weighs 0.22. Best light 1 or more: unchanged. Stems and animals: unchanged. 0: every crown alike; 1: shade plants are scaled copies of sun plants",
+	"seed_reach": "How far offspring land: from the parent's centre, at random between 0 and its crown's radius + this / their size (size: square root of its mass): at most this / size beyond its crown's edge, so a wide crown spreads them further and some land beyond it. Light seeds travel, heavy ones fall close (no dispersal gene: seed mass sets it). 5: a 0.02 seed up to 35 m, 0.15 up to 13 m, 3 up to 2.9 m",
 	"growth_upkeep": "A plant's growth capacity costs this x its growth gene, per m² of its leaves, per second, always (x its best light: shade leaves are thin and cheap) (growing or not): fast growers need more machinery. In full sun they pay it and grow sooner; in shade they can't, and slow growers survive (the growth / shade-survival trade-off). 0.3: growth 0.5 costs 0.15 per m², about a quarter of what a leaf nets in full sun. 0: off",
 	"max_age": "The longest life (s) of what ages: that of a plant or animal with aging speed 0.1. Aging speed 0 is immortal: it never dies of old age (hunger, shade, perturbations and being eaten still kill it). From 0.1 to 1, lifespans go in a straight line from this to min_age",
 	"min_age": "The shortest life (s): that of a plant or animal with aging speed 1. With 2000 and 200, each 0.1 of aging speed is 200 s less",
@@ -376,7 +376,11 @@ func _rebuild() -> void:
 		_section(grp[0], grp[1])
 		for key in grp[2]:
 			if world.rules.has(key):
-				_float_row(String(key).capitalize(), float(world.rules[key]), RULE_INFO.get(key, ""), _set_rule.bind(key))
+				var s := _float_row(String(key).capitalize(), float(world.rules[key]), RULE_INFO.get(key, ""), _set_rule.bind(key))
+				if key in ["nitrogen_fixing", "fixing_cost"] and not EvoGenome.Body.uses(2):     # (asleep)
+					s.editable = false
+					s.tooltip_text = EvoPlanetChemistry.LATER
+					s.get_parent().modulate = Color(1, 1, 1, 0.35)
 				shown.append(key)
 	var rest := []
 	for key in world.rules:
@@ -529,7 +533,7 @@ const LIGHT_SOIL_RULES := ["light", "day_length", "night_light"]
 const RULE_GROUPS := [
 	["Leaves and light", "The rules (by theme): the physics of the world. Compare worlds with different rules: untick 'every world' and change one. Here: what leaves make and cost, and how crowns shade.",
 			["photo_rate", "photo_cost", "light_spread", "leaf_cost_exp", "side_light", "crown_darkness", "light_layer"]],
-	["Plant shape and its costs", "What a plant pays for its leaves (its volume: height x width²) and its height, and the room it takes.",
+	["Plant shape and its costs", "What a plant pays for its leaves (its area: height x width) and its height, and the room it takes.",
 			["leaf_mass_exp", "growth_upkeep", "max_age", "min_age", "aging_max_saving", "size_step", "shape_height", "shape_slope", "shape_strictness", "core_share", "top_thickness", "adult_room", "exclusion"]],
 	["Body upkeep", "What a body costs to keep, every second.",
 			["upkeep_base", "sugar_energy"]],
@@ -547,7 +551,7 @@ var _soil_info: Label
 
 ## The sun, and what the planet gives now.
 func _light_soil_section() -> void:
-	_section("Light and planet", "Sunlight changes at once. Everything else comes from the planet: carbon from its air, water and nitrogen from its ground.")
+	_section("Light and planet", "Sunlight changes at once. Everything else comes from the planet: carbon from its air, water from its ground.")
 	_float_row("Sunlight at noon", float(world.rules.light),
 			"0..1 is normal (1 = full sun); above 1 = brighter than full sun",
 			func(v: float): _set_rule(v, "light"))
@@ -582,8 +586,9 @@ func _update_soil_info() -> void:
 		_soil_info.text = "Its planet is being made…"
 		return
 	var parts := PackedStringArray()
-	for e in [1, 2]:                              # (water, nitrogen: all that roots bring for now)
-		parts.append("%s %d %%" % [EvoRegistry.ELEMENT_NAMES[e], roundi(100.0 * (1.0 - clampf(world.link.short[e], 0.0, 1.0)))])
+	for e in [1, 2]:                              # (water, nitrogen: what roots bring)
+		if EvoGenome.Body.uses(e):
+			parts.append("%s %d %%" % [EvoRegistry.ELEMENT_NAMES[e], roundi(100.0 * (1.0 - clampf(world.link.short[e], 0.0, 1.0)))])
 	_soil_info.text = ("Air: %.1f °C, carbon gas %.2f M, oxygen %.2f M\nThe roots find, of what they ask:  " % [
 			v.stuff.warm(v.gpu.air[13]) - 273.15, v.gpu.air[13] / 1e6, v.gpu.air[12] / 1e6]) + "   ".join(parts)
 

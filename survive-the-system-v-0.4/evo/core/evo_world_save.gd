@@ -33,6 +33,19 @@ static func remove(save_name: String) -> void:
 	DirAccess.remove_absolute(path_of(save_name))
 
 
+## A save from when a body weighed height x width² (now height x width): each keeps its look and all its matter.
+## What is too much for its body goes to its stock; what is missing comes from there, and the rest it heals.
+static func _by_area(p: EvoPopulation) -> void:
+	for i in p.count:
+		var wide := maxf(p.gene(i, "width"), 1e-3)
+		p.size[i] = sqrt(pow(p.size[i], 3.0) / wide)
+		if p.state[i] != EvoPopulation.ALIVE:
+			continue
+		var more := minf(p.biomass[i] / wide - p.biomass[i], p.stock[i])
+		p.biomass[i] += more
+		p.stock[i] -= more
+
+
 ## Saves world w. Returns the file's full path ("" if it failed).
 static func save(w: EvoWorld, save_name: String) -> String:
 	if w.engine != null:
@@ -48,7 +61,7 @@ static func save(w: EvoWorld, save_name: String) -> String:
 			st[prop.name] = w.stats.get(prop.name)
 	var d := {"version": VERSION, "saved": Time.get_datetime_string_from_system(), "name": w.name,
 			"config": w.get_config(), "gpu": w.engine != null, "world_seed": w.world_seed,
-			"tick": w.tick, "time": w.time, "rng_seed": w.rng.seed, "rng_state": w.rng.state,
+			"by_area": true, "tick": w.tick, "time": w.time, "rng_seed": w.rng.seed, "rng_state": w.rng.state,
 			"locked": w.locked, "strategies": w.strategies, "death_log": w.death_log, "death_n": w.death_n,
 			"sow_time": w.sow_time, "lin_base": w.lin_base, "lin_stats": w.lin_stats,
 			"deaths": w.deaths, "births": w.births, "pop": pd,
@@ -202,11 +215,21 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		p.life_from_genome()                      # (saved before life stages: one stage each)
 	for i in p.count:
 		p.find_mix(i)
+	if not EvoPopulation.Body.uses(2):            # (from when bodies had nitrogen: as much of them is sugar now)
+		for o in range(0, p.count * EvoRegistry.ELEMENTS, EvoRegistry.ELEMENTS):
+			p.elem[o] += p.elem[o + 2]
+			p.elem[o + 2] = 0.0
+	if not d.get("by_area", false):
+		_by_area(p)
 	w.pop = p
 	if d.has("litter"):                           # (else from before the planet: it had a soil of its own)
 		w.soil.amount = d["soil"]
 		w.soil.litter = d["litter"]
 		w.soil.wet = d["wet"]
+		if not EvoPopulation.Body.uses(2):
+			for o in range(2, w.soil.amount.size(), EvoRegistry.ELEMENTS):
+				w.soil.amount[o] = 0.0
+				w.soil.litter[o] = 0.0
 		if d.has("sugar"):
 			w.soil.made = d["sugar"].made
 			w.soil.moved = d["sugar"].moved
@@ -227,6 +250,8 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 	if w.link != null:
 		w.link.behind = float(d.get("behind", 0.0))
 		w.link.kept = d.get("sugar", {})
+		if not EvoPopulation.Body.uses(2):
+			w.link.kept.erase("fixed")
 	w.name = d["name"]
 	w.world_seed = int(d["world_seed"])
 	w.tick = int(d["tick"])

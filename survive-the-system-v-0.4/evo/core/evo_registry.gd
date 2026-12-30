@@ -40,7 +40,7 @@ const GROUPS := ["body", "metabolism", "senses", "lifecycle", "reproduction",
 const BASE_GENES := [
 	# BODY
 	# The adult's body (an upright cylinder: an animal's body, a plant's crown), height and
-	# width (m), from the ground (no stem). Adult mass = height x width² (x leaf density:
+	# width (m), from the ground (no stem). Adult mass = height x width (x leaf density:
 	# EvoLight.adult_mass).
 	# "log": mutation by a factor (small and big alike).
 	{"id": "max_size", "group": "body", "min": 0.1, "max": 40.0, "default": 1.0, "mut": 0.06, "log": true, "steps": true, "label": "Adult height (m)"},
@@ -55,7 +55,7 @@ const BASE_GENES := [
 	{"id": "light_opt", "group": "metabolism", "min": 0.05, "max": 3.0, "default": 1.0, "mut": 0.06, "log": true, "label": "Best light for its leaves (1 = full sun)"},
 	# ... and its peak's height (at most 1); its width follows: twice as high, half as wide
 	{"id": "specialisation", "group": "metabolism", "min": 0.05, "max": 1.0, "default": 0.5, "mut": 0.06, "log": true, "label": "Specialisation to its best light (peak height; higher = narrower)"},
-	{"id": "uptake", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Roots (water and nitrogen)"},
+	{"id": "uptake", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Roots (water)"},
 	{"id": "bite", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Eats the living (bite)"},
 	{"id": "digest", "group": "metabolism", "min": 0.05, "max": 1.0, "default": 0.6, "mut": 0.04, "label": "Digestion (part of the sugar it gets out of food)"},
 	{"id": "scavenge", "group": "metabolism", "min": 0.0, "max": 1.0, "default": 0.0, "mut": 0.04, "label": "Eats the dead (how well)"},

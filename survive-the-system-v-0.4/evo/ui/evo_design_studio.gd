@@ -33,7 +33,7 @@ const GROUP_INFO := {
 	"metabolism": "Energy is sugar. Leaves make it from the air's carbon gas, water and light; eaters take it from other bodies. Living burns it, and growing builds the body of it.",
 	"senses": "How far it sees, and how well it smells food from afar. A bigger range costs more computing (more neighbours to look at).",
 	"lifecycle": "This life stage: how fast its stores fill (the next stage's matter, from roots or food, and its seeds), whether it makes seeds, and when it moves on (at least its min time here; then once it can pay the next body and keep that share of its store). Its children are born with the first stage's body. How many per litter, how much they vary, and when it dies of old age.",
-	"reproduction": "What it puts in each offspring, how many, and how much its children vary. They land up to its crown's radius + seed_reach / mass^(1/3) m from its centre (rule).",
+	"reproduction": "What it puts in each offspring, how many, and how much its children vary. They land up to its crown's radius + seed_reach / sqrt(mass) m from its centre (rule).",
 	"aging": "How fast it ages, one value for all its life stages. 0: immortal, it never dies of old age. From 0.1 to 1 its lifespan goes from the rule max_age to min_age. A plant that ages faster pays less upkeep: 100 % at 0, down to 1 - aging_max_saving at 1 (half, by default).",
 	"behaviour": "The brain of an animal: each action scores from what it senses; the best one wins. Plants don't use it.",
 }
@@ -654,7 +654,7 @@ func _energy_page() -> void:
 		_editor.add_child(h)
 		for id in part[1]:
 			_gene_row(_editor, EvoRegistry.index_of(id))
-	_editor.add_child(_text("Its roots bring water and nitrogen. Carbon comes from the air, through its leaves, or from what it eats. " +
+	_editor.add_child(_text("Its roots bring water. Carbon comes from the air, through its leaves, or from what it eats. " +
 			"What its body is made of: tab Make-up, on the right.", EvoTheme.DIM, 12, true))
 
 
@@ -707,8 +707,8 @@ func _update_makeup(d: Dictionary) -> void:
 			EvoTheme.GOOD if net >= 0.0 else EvoTheme.DIM, 13, true))
 	if makes > 1e-4:
 		_makeup_box.add_child(_text("Water its leaves let out: up to %.2f units per second (dry air)." % (makes * float(rules.get("transpiration", 4.0))), EvoTheme.DIM, 13, true))
-	_makeup_box.add_child(_text("To build 1 kg of itself: %.2f sugar, %.2f water, %.3f nitrogen." % [comp[0], comp[1], comp[2]], EvoTheme.DIM, 13, true))
-	if comp[0] > 0.0:
+	_makeup_box.add_child(_text("To build 1 kg of itself: %.2f sugar, %.2f water%s." % [comp[0], comp[1], ", %.3f nitrogen" % comp[2] if Body.uses(2) else ""], EvoTheme.DIM, 13, true))
+	if comp[0] > 0.0 and Body.uses(2):
 		_makeup_box.add_child(_text("Nitrogen from the air costs it more sugar: %+d %% if all of it comes from there. From the ground it is free." % roundi(100.0 * comp[2] * maxf(float(rules.get("fixing_cost", 1.6)), 0.75) / comp[0]), EvoTheme.DIM, 13, true))
 	_makeup_box.add_child(_text("With little carbon gas its leaves make less; with little oxygen, living costs more.", EvoTheme.DIM, 13, true))
 
@@ -1448,8 +1448,8 @@ func _update_costs() -> void:
 		leaf_all += r[1]
 	if leaf_all > 1e-5:
 		var row := HBoxContainer.new()
-		row.tooltip_text = ("Everything its leaves cost: by its volume (top area x height). Their upkeep (rule photo_cost), " +
-				"its growth capacity (rule growth_upkeep x growth gene), per m³ of plant, always. All x its aging speed's saving (rule aging_max_saving). " +
+		row.tooltip_text = ("Everything its leaves cost: by its area (height x width). Their upkeep (rule photo_cost), " +
+				"its growth capacity (rule growth_upkeep x growth gene), per m² of plant, always. All x its aging speed's saving (rule aging_max_saving). " +
 				"All x its best light: shade leaves are thin and cheap. And light damage on the leaves that work " +
 				"(none apart: its light curve falls by itself above its best light). " +
 				"And its shape: its working leaves x rule shape_strictness x ln(height / best height)², the best height = shape_height x width^shape_slope")
@@ -1556,7 +1556,7 @@ func _update_costs() -> void:
 		var shape := _text("Adult: %.1f m high (light layer %d, %.1f to %.1f m) · %.1f m wide, %.1f m² of leaves" % [
 				adult_h, EvoLight.layer_of(adult_h, lh) + 1, EvoLight.layer_of(adult_h, lh) * lh, (EvoLight.layer_of(adult_h, lh) + 1) * lh,
 				2.0 * bd.z, EvoLight.leaf_area(bd.z)], EvoTheme.DIM, 12, true)
-		shape.tooltip_text = ("Its leaves are its top: its top area (π width² / 4) makes energy; its volume (top area x height) " +
+		shape.tooltip_text = ("Its leaves are its top: its top area (π width² / 4) makes energy; its height x width " +
 				"costs. Height layers rule light_layer thick: plants whose tops are in the same layer share the light where they " +
 				"overlap; those in lower layers get the shade of every crown above (crown_darkness each).")
 		shape.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -1575,13 +1575,15 @@ func _update_costs() -> void:
 		hl.mouse_filter = Control.MOUSE_FILTER_PASS
 		grid.add_child(hl)
 	for e in EvoRegistry.ELEMENTS:
+		if not EvoGenome.Body.uses(e):
+			continue
 		var name_l := _text("● " + EvoRegistry.ELEMENT_NAMES[e], EvoRegistry.ELEMENT_COLORS[e])
 		grid.add_child(name_l)
 		grid.add_child(_text("%.2f" % nu["adult"][e]))
 		grid.add_child(_text("%.3f" % nu["offspring"][e]))
 		grid.add_child(_text("%.3f" % nu["breeding"][e]))
 	_nutr_box.add_child(grid)
-	var src := "its roots (water and nitrogen, up to %.2f / s) and its own sugar (carbon)" % nu["uptake_per_s"]
+	var src := "its roots (water, up to %.2f / s) and its own sugar (carbon)" % nu["uptake_per_s"]
 	if eats and EvoCosts.gene(genome, "uptake") <= 0.0:
 		src = "its food (what it bites builds its body)"
 	elif eats:

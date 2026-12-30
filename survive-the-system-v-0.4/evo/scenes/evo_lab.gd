@@ -46,6 +46,8 @@ var designs := {}                              # name -> genome (saved + placed)
 var _info := Label.new()
 var _world_title := Label.new()
 var _status := Label.new()
+var _fps := Label.new()                        # in the top bar
+var _fps_timer := 0.0
 var _status_timer := 0.0
 var _world_pick := OptionButton.new()
 enum { TOOL_NONE = -1, TOOL_PLACE, TOOL_ERASE, TOOL_INSPECT, TOOL_TERRAIN }
@@ -199,8 +201,20 @@ func _show_world(k: int) -> void:
 	_world_pick.select(shown)
 
 
+## Frames per second, in the top bar: orange under 30, red under 15.
+func _show_fps(delta: float) -> void:
+	_fps_timer -= delta
+	if _fps_timer > 0.0:
+		return
+	_fps_timer = 0.25
+	var n := int(Engine.get_frames_per_second())
+	_fps.text = "%d FPS" % n
+	_fps.modulate = Color(1, 1, 1, 0.75) if n >= 30 else (Color(1, 0.75, 0.35) if n >= 15 else Color(1, 0.45, 0.4))
+
+
 func _process(delta: float) -> void:
 	_move_camera(delta)
+	_show_fps(delta)
 	runner.sync()
 	var w := view.world
 	if w == null:
@@ -827,19 +841,25 @@ func _build_ui() -> void:
 	_status.add_theme_font_size_override("font_size", 12)
 	_status.tooltip_text = "Shown world: frames per second, time per step, speed vs real time"
 	_status.mouse_filter = Control.MOUSE_FILTER_PASS
+	_fps.custom_minimum_size.x = 58               # (the bar doesn't move as it changes)
+	_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_fps.mouse_filter = Control.MOUSE_FILTER_PASS
+	_fps.tooltip_text = "Images per second. Orange: under 30, red: under 15. More in Panels > Performance (F3)"
+	row.add_child(_fps)
 	_build_layer_menu(row)
 	var graph_btn := _button("Graph", "Show / hide the graph", func(): _graph_card.visible = not _graph_card.visible)
 	row.add_child(graph_btn)
 	row.add_child(_button("Designer", "Design agents: genes, their costs, a test bench", _open_studio))
+	row.add_child(_button("Settings", "Show / hide the settings: the world's rules, light, size, engine", func(): _toggle_tab(settings)))
 	var panels := MenuButton.new()
 	panels.text = "Panels  ▾"
 	panels.flat = false
-	panels.tooltip_text = "Settings, strategies, the planet's elements and cycles..."
+	panels.tooltip_text = "Strategies, the planet's elements and cycles..."
 	row.add_child(panels)
 	var pop := panels.get_popup()
 	var list := [["Elements", matter_panel], ["Cycles", loops_panel], [],
 			["Strategies", strategies], ["Runs", runs], ["Analysis (big window)", analysis], ["Perturb", perturb], [],
-			["Inspect", inspector], ["Settings", settings], ["Performance (F3)", perf]]
+			["Inspect", inspector], ["Performance (F3)", perf]]
 	for x in list:
 		if x.is_empty():
 			pop.add_separator()
@@ -1224,7 +1244,7 @@ func _update_layer_info() -> void:
 	_legend_max.text = "%d" % roundi(m) if m >= 100.0 else ("%.2f" % m if m >= 1.0 else "%.3f" % m)
 	var notes := PackedStringArray()
 	if mix:
-		notes.append("Colour = the mix of water and nitrogen the roots have ready; brighter = more")
+		notes.append("Colour = the mix of what the roots have ready (only water for now); brighter = more")
 	elif overlay.unit != "":
 		notes.append("Scale: 0 to the largest value now (%s)" % overlay.unit)
 	if overlay.note != "":

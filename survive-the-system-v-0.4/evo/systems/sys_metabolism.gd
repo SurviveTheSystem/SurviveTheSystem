@@ -155,20 +155,20 @@ func tick(w: EvoWorld, dt: float) -> void:
 		var s := size[i]
 		var photo := gen[o + _photo]
 		# Its body (EvoLight.body, written out: no function call per plant): its crown's
-		# width now -> its leaf area (a disc, what its crown costs)
+		# width now -> its leaf area (a disc)
 		var W := gen[o + _wid]
 		var dens := 1.0                               # EvoLight.leaf_density: thin shade leaves weigh less
 		if _lme > 0.0:
 			dens = 1.0 - clampf(photo * 2.0, 0.0, 1.0) * (1.0 - pow(clampf(gen[o + _lo], 1e-4, 1.0), _lme))
-		var adult := maxf(gen[o + _maxs] * W * W * dens, 1e-6)
-		var f := s / pow(adult, 1.0 / 3.0)
+		var adult := maxf(gen[o + _maxs] * W * dens, 1e-6)
+		var f := s / sqrt(adult)
 		var d := W * f                                # its crown's width now
 		var hc := gen[o + _maxs] * f                  # its height now
-		# its leaves (EvoLight.leaf_volume): leaf = its volume (what they cost), work = its
+		# its leaves (EvoLight.leaf_areas): leaf = its height x width (what they cost), work = its
 		# top area + side_light x its side area (what works)
 		var top_a := 0.7853982 * d * d
 		var work := top_a + _side * PI * d * hc        # (top + side x side area)
-		var leaf := top_a * hc
+		var leaf := d * hc
 		var lc := pow(maxf(gen[o + _lo], 1e-3), _lcexp)   # its leaves cost x best light^leaf_cost_exp
 		var side := _gup * gen[o + _growth] * leaf * lc
 				# its growth capacity (rule growth_upkeep);
@@ -228,7 +228,7 @@ func _mover(i: int, o: int, step: float) -> void:
 	var mass := _biomass[i]
 	var s := _size[i]
 	var bd := EvoLight.body(_gen, o, s, _lme)
-	var lv := EvoLight.leaf_volume(bd, _side)
+	var lv := EvoLight.leaf_areas(bd, _side)
 	var leaf := lv.x
 	var work := lv.y
 	var photo := _gen[o + _photo]
@@ -270,7 +270,7 @@ func _mover(i: int, o: int, step: float) -> void:
 
 
 ## Its element stock: once its body is whole, water and nitrogen come in from the ground under it through
-## its roots (uptake x uptake_rate x size² per s), and sugar from its own store, at most its growth gene x
+## its roots (uptake x uptake_rate x size², its mass, per s), and sugar from its own store, at most its growth gene x
 ## grow_rate x its mass per s, in its body's proportions, until it holds element_cap x its mass. Half of the
 ## sugar it has over goes there; all of it once its energy store is nearly full. (What a mover eats fills
 ## it too: sys_act.) Returns the energy left.

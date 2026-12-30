@@ -3,18 +3,19 @@ extends RefCounted
 ## the planet's cycles (EvoPlanetChemistry, EvoLoopsPanel):
 ##   its leaves     CO2 + H2O + light -> CH2O (sugar) + O2
 ##   what it spends CH2O + O2 -> CO2 + H2O
-##   its body       sugar, with water and ammonia from its roots (or all of it from what it eats)
+##   its body       sugar, with water from its roots (or all of it from what it eats); and ammonia, once nitrogen is awake
 ## An agent's energy is sugar: rule sugar_energy per unit. EvoPlanetLink settles it with the planet.
 ##
 ## A body is a mix of four tissues, by its size (its last life stage's height), how it gets its energy and how
 ## it moves. No rock and no defence for now.
 
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const N := 4                                   # carbon (as CH2O), water, nitrogen (as NH3), rock: EvoSoil
 ## name, part of water, carbon atoms per nitrogen atom in the rest, what it is for
 const TISSUES := [
-	["Leaves", 0.70, 20.0, "Catch light. Rich in nitrogen: what catches the light is protein"],
+	["Leaves", 0.70, 20.0, "Catch light"],
 	["Wood", 0.45, 150.0, "Holds a tall body up. Dry, nearly all carbon"],
-	["Muscle", 0.70, 5.0, "Moves the body. The most nitrogen"],
+	["Muscle", 0.70, 5.0, "Moves the body"],
 	["Soft body", 0.80, 10.0, "A body that neither moves nor catches light"],
 ]
 const TINTS := [Color(0.33, 0.80, 0.27), Color(0.52, 0.34, 0.18), Color(0.86, 0.40, 0.38), Color(0.90, 0.78, 0.58)]   # how they are drawn
@@ -33,14 +34,20 @@ static func tissues(high: float, photo: float, moves: float) -> PackedFloat32Arr
 	return PackedFloat32Array([rest * green, w, m, rest * (1.0 - green)])
 
 
-## The elements of a mix of tissues (sum 1).
+## Whether bodies are made of this one for now: carbon and water; nitrogen when it is awake; no rock.
+static func uses(e: int) -> bool:
+	return e < 2 or (e == 2 and not Stuff.plain())
+
+
+## The elements of a mix of tissues (sum 1). Without nitrogen all that isn't water is sugar.
 static func mix_of(t: PackedFloat32Array) -> PackedFloat32Array:
 	var out := PackedFloat32Array([0, 0, 0, 0])
 	for k in TISSUES.size():
 		var dry: float = 1.0 - TISSUES[k][1]
-		out[0] += t[k] * dry * TISSUES[k][2] / (TISSUES[k][2] + 1.0)
+		var n: float = dry / (TISSUES[k][2] + 1.0) if uses(2) else 0.0
+		out[0] += t[k] * (dry - n)
 		out[1] += t[k] * TISSUES[k][1]
-		out[2] += t[k] * dry / (TISSUES[k][2] + 1.0)
+		out[2] += t[k] * n
 	return out
 
 

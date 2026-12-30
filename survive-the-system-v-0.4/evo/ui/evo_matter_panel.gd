@@ -395,7 +395,7 @@ func _show_compounds() -> void:
 		it.set_text(1, Chem.STATE_NAMES[s])
 		it.set_custom_color(1, STATES[s])
 		_numbers(it, [_degrees(c.melts), _degrees(c.boils), "%.1f" % _facts[i].hard, _short(c.weight)], 2)
-		if stuff != null and Stuff.asleep(stuff.slots.find(i)):
+		if stuff != null and stuff.waits(i):
 			_grey(it)
 		if i == compound:
 			it.select(0)
@@ -440,7 +440,7 @@ func _tell() -> void:
 				Stuff.LOST + 1: "limestone, dissolved: only in water", Stuff.NITRATE: "nitrate, in water: a food of plants",
 				Stuff.AMMONIA: "ammonia, held by the ground: a food of plants"}
 		_title.text += "  ·  " + job.get(k, "")
-	var t := (Stuff.LATER + ".\n" if stuff != null and Stuff.asleep(stuff.slots.find(compound)) else "") + "%s: %s\n" % ["Metal" if f.metal else ("Crystal" if c.crystal else "Molecule"), ", ".join(parts)]
+	var t := (Stuff.LATER + ".\n" if stuff != null and stuff.waits(compound) else "") + "%s: %s\n" % ["Metal" if f.metal else ("Crystal" if c.crystal else "Molecule"), ", ".join(parts)]
 	t += "Density %.1f g/cm³  ·  tough %.1f  ·  conducts electricity %.1f, heat %.1f (of 10)\n" % [f.density, f.tough, f.electric, f.warmth]
 	var turns := _reactions()
 	t += "\nReactions with it:" if not turns.is_empty() else "\nNo reaction with it here."
