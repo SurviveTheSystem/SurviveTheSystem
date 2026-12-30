@@ -315,7 +315,7 @@ func _capture_extra() -> Dictionary:
 		d["run"] = {"budget_ms": runner.budget_ms}
 	if view != null:
 		d["rendering"] = {"billboard_y": view.billboard_y, "round_shape": view.round_shape,
-				"plant_shape": view.plant_shape, "top_scale": view.top_scale, "body_scale": view.body_scale,
+				"shape": _shape_of(), "top_scale": view.top_scale, "body_scale": view.body_scale,
 				"lit": view.lit, "size_scale": view.size_scale, "outline": view.outline,
 				"show_still": view.show_still, "show_movers": view.show_movers, "still_every": view.still_every, "slope": Land.slope,
 				"scale_3d": get_viewport().scaling_3d_scale, "max_fps": Engine.max_fps,
@@ -346,7 +346,10 @@ func _apply_extra(d: Dictionary) -> String:
 				view.set(k, float(r[k]))
 		if r.has("slope"):
 			Land.slope = clampf(float(r.slope), 0.0, 1.0)
-		if r.has("plant_shape"):
+		if r.has("shape"):
+			_set_shape(int(r.shape))
+		elif r.has("plant_shape"):
+			view.blob = false
 			view.plant_shape = 1 if int(r.plant_shape) == 2 else 0   # (older: 1 stem + crown, 2 panels)
 		if r.has("scale_3d"):
 			get_viewport().scaling_3d_scale = clampf(float(r.scale_3d), 0.25, 1.0)
@@ -446,25 +449,36 @@ func _on_timing() -> void:
 
 # --- rendering ----------------------------------------------------------------------------
 
+const SHAPES := ["Blob (low poly)", "Sphere", "Square", "Top + body (plants)"]
+
+
+## How agents are drawn (EvoView), as one of SHAPES.
+func _shape_of() -> int:
+	return 3 if view.plant_shape == 1 else (0 if view.blob else (1 if view.round_shape else 2))
+
+
+func _set_shape(k: int) -> void:
+	view.blob = k == 0
+	view.round_shape = k != 2
+	view.plant_shape = 1 if k == 3 else 0
+
+
 func _rendering_section() -> void:
 	if view == null:
 		return
 	_section("Rendering", "How the agents are drawn (for every world: the screen only, the " +
-			"simulation doesn't change). Each agent is one quad turned to the camera.")
+			"simulation doesn't change).")
 	_pick_row("Billboard", ["Faces the camera", "Upright (turns around Y only)"],
 			1 if view.billboard_y else 0,
 			"Upright: they stand on the ground and only turn around the vertical axis (they " +
-			"look thin from straight above)",
+			"look thin from straight above). Blobs are solid: they don't turn",
 			func(k: int): view.billboard_y = k == 1)
-	_pick_row("Shape", ["Sphere", "Square", "Top + body (plants)"],
-			2 if view.plant_shape == 1 else (0 if view.round_shape else 1),
-			"Sphere: a disc shaded like a ball. Square: a flat square (a little cheaper). Each is as " +
+	_pick_row("Shape", SHAPES, _shape_of(),
+			"Blob (default): a small solid shape, 15 flat triangles, as wide and as high as the body. Sphere: a disc shaded like a ball. Square: a flat square (a little cheaper). Each is as " +
 			"wide and as high as the body. Top + body: each plant drawn twice, its body (an upright " +
 			"square from the ground, as wide and tall as the plant, turning to face the camera) and " +
 			"its top (a flat disc lying on it, as wide as its crown); animals stay spheres",
-			func(k: int):
-				view.round_shape = k != 1
-				view.plant_shape = 1 if k == 2 else 0)
+			_set_shape)
 	_float_row("Ground slopes (0..1)", Land.slope, "How the ground's blocks are drawn: 0 as steps, 1 as smooth slopes. Only a look: the blocks, and what happens in them, stay the same",
 			func(v: float): Land.slope = clampf(v, 0.0, 1.0))
 	_float_row("Top size x", view.top_scale, "Top + body: the top disc drawn this many times " +

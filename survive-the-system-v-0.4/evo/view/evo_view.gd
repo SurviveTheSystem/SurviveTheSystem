@@ -6,7 +6,8 @@ extends Node3D
 ## thousands stay cheap. Options (Settings > Rendering): billboard upright (turns around Y
 ## only), round or square, lit or flat colours, size, which layers show.
 ##
-## Shapes (Settings > Rendering): a sphere (a disc shaded like a ball), a square, or for plants
+## Shapes (Settings > Rendering): a blob (the default: a real 3D shape of 15 flat triangles, as wide
+## and high as the body, each turned its own way: SHADER_BLOB), a sphere (a disc shaded like a ball), a square, or for plants
 ## "top + body" (plant_shape 1): shapes from the same instances, drawn as the world's rules
 ## make plants solid (EvoLight.solid_hit): its body, its core (an upright square from the
 ## ground to its top, turning around Y to face the camera, core_share x its crown's width, at
@@ -48,6 +49,10 @@ var outline := 1.5:                            # dark border, in pixels (0: none
 	set(v):
 		outline = v
 		_param("outline", v)
+var blob := true:                              # every agent a low poly blob (unless plant_shape is 1), else the quads below
+	set(v):
+		blob = v
+		_apply_plant_shape()
 var plant_shape := 0:                          # plants: 0 one shape (sphere or square, as animals), 1 top + body
 	set(v):
 		plant_shape = clampi(v, 0, 1)
@@ -186,7 +191,83 @@ void fragment() {
 }
 """
 
+## The blob: its mesh (_blob_mesh) sized by the body; flat faces (no normals in the mesh), darker near the ground.
+const SHADER_BLOB := """
+shader_type spatial;
+render_mode cull_back;
+
+uniform bool lit = true;
+uniform float size_scale = 1.0;
+uniform bool land_on = false;
+uniform sampler2D land_tex : filter_linear, repeat_enable;
+uniform vec2 land_span = vec2(200.0);
+uniform bool land_blocks = false;
+varying float up_part;
+//SLOPE
+
+void vertex() {
+	vec3 sc = vec3(MODEL_MATRIX[0].x, MODEL_MATRIX[1].y, MODEL_MATRIX[2].z) * size_scale;
+	vec4 origin = MODEL_MATRIX[3];
+	float a = fract(sin(dot(floor(origin.xz * 8.0), vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;   // its own way round
+	if (land_on) {
+		vec2 at = origin.xz / land_span;
+		origin.y += land_blocks ? ground_at(land_tex, at * 256.0) : textureLod(land_tex, at + 0.5 / 256.0, 0.0).r;
+	}
+	float c = cos(a), s = sin(a);
+	up_part = VERTEX.y + 0.5;
+	vec3 v = vec3(c * VERTEX.x + s * VERTEX.z, VERTEX.y, c * VERTEX.z - s * VERTEX.x) * sc;
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0, 1.0, 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), origin);
+	MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);
+	VERTEX = v;
+}
+
+void fragment() {
+	vec3 n = normalize(cross(dFdx(VERTEX), dFdy(VERTEX)));   // the face's own
+	n = dot(n, VERTEX) > 0.0 ? -n : n;
+	NORMAL = n;
+	vec3 col = COLOR.rgb * mix(0.6, 1.0, smoothstep(0.0, 0.5, up_part));
+	ROUGHNESS = 0.9;
+	SPECULAR = 0.2;
+	if (lit) {
+		ALBEDO = col;
+	} else {
+		ALBEDO = vec3(0.0);
+		SPECULAR = 0.0;
+		EMISSION = col * (0.7 + 0.3 * n.z);
+	}
+}
+"""
+
+## A low poly blob in a 1 m box: two uneven rings of 5 points and one on top, open below.
+static func _blob_mesh() -> ArrayMesh:
+	var pts := PackedVector3Array()
+	var uneven := [1.0, 0.88, 0.97, 0.85, 0.94]
+	for ring in [[-0.5, 0.36, 0.0], [0.04, 0.5, 0.5]]:   # height, radius, turned by (of a side)
+		for k in 5:
+			var a: float = TAU * (k + ring[2]) / 5.0
+			pts.append(Vector3(cos(a) * ring[1] * uneven[k], ring[0], sin(a) * ring[1] * uneven[k]))
+	pts.append(Vector3(0.05, 0.5, -0.03))
+	var idx := PackedInt32Array()
+	for k in 5:
+		var n := (k + 1) % 5
+		for t in [[k, n, 5 + k], [n, 5 + n, 5 + k], [5 + k, 5 + n, 10]]:
+			var a := pts[t[0]]
+			if (pts[t[1]] - a).cross(pts[t[2]] - a).dot(a + pts[t[1]] + pts[t[2]]) > 0.0:
+				t.reverse()                       # (a face's front: clockwise)
+			idx.append_array(PackedInt32Array(t))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = pts
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return m
+
+
 var _mat := ShaderMaterial.new()
+var _blob_mat := ShaderMaterial.new()
+var _quad := QuadMesh.new()
+var _blob := _blob_mesh()
 var _body_mat := ShaderMaterial.new()          # top + body: the plants' bodies
 var _movers := MultiMeshInstance3D.new()
 var _still: Array[MultiMeshInstance3D] = []
@@ -212,6 +293,9 @@ func _init() -> void:
 	var sh := Shader.new()
 	sh.code = SHADER.replace("//SLOPE", Land.SLOPE)
 	_mat.shader = sh
+	var bs := Shader.new()
+	bs.code = SHADER_BLOB.replace("//SLOPE", Land.SLOPE)
+	_blob_mat.shader = bs
 	_body_mat.shader = sh
 	_body_mat.set_shader_parameter("shape_mode", 2)
 	_lid_mat.shader = sh
@@ -222,7 +306,7 @@ func _init() -> void:
 
 ## A shader setting for every shape.
 func _param(name: String, v: Variant) -> void:
-	for m in [_mat, _body_mat, _lid_mat, _slab_mat]:
+	for m in [_mat, _blob_mat, _body_mat, _lid_mat, _slab_mat]:
 		m.set_shader_parameter(name, v)
 
 
@@ -230,6 +314,9 @@ func _param(name: String, v: Variant) -> void:
 ## (the same instances) as tops. (Corpses in that layer too: drawn the same way.)
 func _apply_plant_shape() -> void:
 	var two := plant_shape == 1
+	for mmi: MultiMeshInstance3D in [_movers] + _still:
+		if mmi.multimesh != null:
+			mmi.multimesh.mesh = _blob if blob and not two else _quad
 	for k in _still.size():
 		_still[k].material_override = _body_mat if two else null
 		_lids[k].visible = two and show_still
@@ -275,9 +362,9 @@ func ground(p: Vector3) -> float:
 
 
 func _ready() -> void:
-	var mesh := QuadMesh.new()
-	mesh.size = Vector2.ONE
-	mesh.material = _mat
+	_quad.size = Vector2.ONE
+	_quad.material = _mat
+	_blob.surface_set_material(0, _blob_mat)
 	var all: Array[MultiMeshInstance3D] = [_movers]
 	for k in CHUNKS:
 		var mmi := MultiMeshInstance3D.new()
@@ -287,7 +374,7 @@ func _ready() -> void:
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_colors = true
-		mm.mesh = mesh
+		mm.mesh = _quad
 		mmi.multimesh = mm
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mmi)
@@ -520,7 +607,7 @@ const PICK_MISS := 12.0
 
 ## The mouse ray at this screen point and how agents are drawn, as both engines' pick reads it:
 ## 0 origin, 3 direction, 6 camera's right, 9 its up, 12 size_scale, 13 body_scale,
-## 14 top_scale, 15 plant_shape, 16 round, 17 y billboard, 18 core_share, 19 least core,
+## 14 top_scale, 15 plant_shape, 16 round, 17 y billboard (2: a blob), 18 core_share, 19 least core,
 ## 20 movers shown, 21 plants shown, 22 the largest miss (m per m away), 23 top_thickness.
 func pick_params(cam: Camera3D, screen: Vector2) -> PackedFloat32Array:
 	_sync_solid()
@@ -530,7 +617,7 @@ func pick_params(cam: Camera3D, screen: Vector2) -> PackedFloat32Array:
 	var Y := cam.global_basis.y.normalized()
 	var miss := d.angle_to(cam.project_ray_normal(screen + Vector2(PICK_MISS, 0.0)))
 	return PackedFloat32Array([o.x, o.y, o.z, d.x, d.y, d.z, X.x, X.y, X.z, Y.x, Y.y, Y.z,
-			size_scale, body_scale, top_scale, plant_shape, float(round_shape), float(billboard_y),
+			size_scale, body_scale, top_scale, plant_shape, float(round_shape or blob), 2.0 if blob else float(billboard_y),
 			_solid.x, _solid.y, float(show_movers), float(show_still), miss, _solid.z])
 
 
@@ -618,6 +705,9 @@ func _agent_key(pp: PackedFloat32Array, i: int) -> float:
 	var X := Vector3(pp[6], pp[7], pp[8])
 	var U := Vector3.UP
 	var sc := pp[12]
+	if pp[15] < 0.5 and pp[17] > 1.5:             # a blob: an egg, seen from any side
+		var up := Vector3(pp[9], pp[10], pp[11])
+		return _quad_key(pp, q + U * sh * 0.5, X, up, 0.5 * sw * sc, 0.5 * sc * sqrt(lerpf(sw * sw, sh * sh, up.y * up.y)), true)
 	if mover or pp[15] < 0.5:                     # one shape
 		return _quad_key(pp, q + U * sh * 0.5, X, U if pp[17] > 0.5 else Vector3(pp[9], pp[10], pp[11]),
 				0.5 * sw * sc, 0.5 * sh * sc, pp[16] > 0.5)

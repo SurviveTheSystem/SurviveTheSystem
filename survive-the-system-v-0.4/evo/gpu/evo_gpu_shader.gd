@@ -2103,6 +2103,10 @@ float pick_key(int i) {
 	}
 	vec3 q = pos_of(i), X = pick_v(6), U = vec3(0.0, 1.0, 0.0);
 	float sc = P[P_PICK + 12];
+	if (P[P_PICK + 15] < 0.5 && P[P_PICK + 17] > 1.5) {   // a blob: an egg, seen from any side
+		vec3 up = pick_v(9);
+		return quad_key(q + U * sh * 0.5, X, up, 0.5 * sw * sc, 0.5 * sc * sqrt(mix(sw * sw, sh * sh, up.y * up.y)), true);
+	}
 	if (mover || P[P_PICK + 15] < 0.5)            // one shape
 		return quad_key(q + U * sh * 0.5, X, P[P_PICK + 17] > 0.5 ? U : pick_v(9), 0.5 * sw * sc, 0.5 * sh * sc, P[P_PICK + 16] > 0.5);
 	float r = 0.5 * sw * sc, bh = sh * sc, top = r * P[P_PICK + 14];
