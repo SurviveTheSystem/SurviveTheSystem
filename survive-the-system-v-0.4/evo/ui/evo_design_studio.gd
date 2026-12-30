@@ -311,7 +311,7 @@ func _ask_delete() -> void:
 	if n == "" or not EvoDesigns.is_saved(n):
 		dlg.free()
 		dlg = AcceptDialog.new()
-		dlg.dialog_text = "No saved design named \"%s\"." % n
+		dlg.dialog_text = ("\"%s\" comes with the project: it can't be deleted here." if EvoDesigns.is_ours(n) else "No saved design named \"%s\".") % n
 	else:
 		dlg.dialog_text = "Delete the saved design \"%s\"? Its file is removed; this can't be undone." % n
 		dlg.confirmed.connect(func():
