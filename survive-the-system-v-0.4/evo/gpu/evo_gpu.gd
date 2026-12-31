@@ -714,7 +714,7 @@ func push_all(w: EvoWorld) -> void:
 	_make_empty("sgi", cap * 4)
 	_make_empty("drawm", cap * 64)
 	_make_empty("draws", cap * 64)
-	_make_empty("part", (cap / 64 + 1) * 64)
+	_make_empty("part", (cap / 64 + 1) * 80)
 	_make_empty("samp", SAMPLE_MAX * (G + 1) * 4)   # genes, then biomass
 	_make_empty("p", (P_PICK + EvoView.PICK_N) * 4)
 	_make_empty("pi", 64 * 4)
@@ -851,12 +851,13 @@ func _soil_bytes(w: EvoWorld) -> PackedByteArray:
 	out.append_array(s.wet)
 	var c := s.wet.size()
 	var more := PackedInt32Array()
-	more.resize(5 * c)
+	more.resize(6 * c)
 	for k in c:
 		more[k] = roundi(s.made[k] * SF)
 		more[c + k] = roundi(s.moved[k] * SF)
 		more[2 * c + k] = roundi(s.power[k] * 1000.0)
 		more[4 * c + k] = roundi(s.price[k] * 1000.0)
+		more[5 * c + k] = roundi(s.deep[k] * SF)
 	out.append_array(more)
 	return out.to_byte_array()
 
@@ -887,11 +888,14 @@ func pull_soil(w: EvoWorld) -> void:
 	var c := w.soil.wet.size()
 	var made := w.soil.made
 	var moved := w.soil.moved
+	var deep := w.soil.deep
 	for k in c:
 		made[k] = soil[2 * n + c + k] / SF
 		moved[k] = soil[2 * n + 2 * c + k] / SF
+		deep[k] = soil[2 * n + 6 * c + k] / SF
 	w.soil.made = made
 	w.soil.moved = moved
+	w.soil.deep = deep
 
 
 ## What all living hold as energy, per patch.
@@ -1274,17 +1278,17 @@ func draw_buffer(still: bool) -> Array:
 	return [data, n]
 
 
-## Sums over every agent: [alive, corpses, movers, eaters, biomass, elements x4, modes...]
+## Sums over every agent: [alive, corpses, movers, eaters, biomass, elements x4, modes x7, elements of the corpses x4]
 func _sums(ran := false) -> PackedFloat32Array:
 	var groups := maxi(ceili(count / 64.0), 1)
 	if not ran:
 		_run([[K_STATS, groups * 64]])
-	var part := _read("part", 0, groups * 64).to_float32_array()
+	var part := _read("part", 0, groups * 80).to_float32_array()
 	var out := PackedFloat32Array()
-	out.resize(16)
+	out.resize(20)
 	for g in groups:
-		for k in 16:
-			out[k] += part[g * 16 + k]
+		for k in 20:
+			out[k] += part[g * 20 + k]
 	return out
 
 
@@ -1299,6 +1303,21 @@ func matter_totals() -> PackedFloat32Array:
 	for e in EvoRegistry.ELEMENTS:
 		t[e] += s[5 + e]
 	return t
+
+
+## The same, apart: EvoWorld.matter_parts.
+func matter_parts(w: EvoWorld) -> Array:
+	var out := [PackedFloat32Array(), PackedFloat32Array(), PackedFloat32Array()]
+	for a in out:
+		a.resize(EvoRegistry.ELEMENTS)
+	if lost:
+		return out
+	var s := _sums()
+	pull_soil(w)
+	for e in EvoRegistry.ELEMENTS:
+		out[1][e] = s[16 + e]
+		out[2][e] = s[5 + e] - s[16 + e]
+	return out
 
 
 func _soil_totals() -> PackedFloat32Array:
@@ -1495,7 +1514,7 @@ func _grow(new_cap: int) -> void:
 	_make_empty("sgi", cap * 4)
 	_make_empty("drawm", cap * 64)
 	_make_empty("draws", cap * 64)
-	_make_empty("part", (cap / 64 + 1) * 64)
+	_make_empty("part", (cap / 64 + 1) * 80)
 	_make_set()
 	_redo_still = true
 

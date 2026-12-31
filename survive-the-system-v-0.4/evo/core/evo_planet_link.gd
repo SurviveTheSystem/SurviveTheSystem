@@ -4,7 +4,8 @@ extends RefCounted
 ## (EvoSoil), in whole units of the planet (UNIT of them per unit of mass):
 ##   - the roots' stores are filled up again from the air and the blocks under them (EvoPlanetRulesGpu.trade_roots);
 ##     a patch asks for what its plants used, more if they ran out
-##   - what died goes back: carbon and nitrogen lie on the ground and rot, water and rock go into it
+##   - what died goes back: carbon and nitrogen lie on the ground and rot, water and rock go into it. Part of a plant's
+##     carbon (rule dead_roots) was its roots: it goes into the blocks below, the deeper the taller it was
 ##   - it learns which places are under water
 ## And the reactions of the living (EvoBody), per patch: what all living there hold as energy is sugar. More of it than at
 ## the last trade: leaves made it, of the air's carbon gas and the ground's water. Less: it was burnt, with the air's oxygen.
@@ -22,7 +23,7 @@ const LEAST := [0.0, 8.0, 4.0, 0.0]            # what a patch always tries to ha
 const MOST := 400.0
 const FIXED_OF := 0.75                         # sugar in 2 N2 + 3 CH2O + 3 H2O -> 4 NH3 + 3 CO2, per NH3: the least it can cost
 const Body := preload("res://evo/core/evo_body.gd")
-const R := 12                                  # numbers per patch, both ways
+const R := 16                                  # numbers per patch, both ways
 
 var view: Node3D                               # EvoPlanetView
 var behind := 0.0                              # planet's steps still to do
@@ -74,7 +75,8 @@ func tend(w: EvoWorld, most := 1000) -> void:
 		kept = {}
 	if _since >= EVERY and _left.is_empty():
 		_trade(w, 0.0)
-	_gpu.rot = maxf(float(w.rules.get("rot_speed", 3.0)), 0.0)
+	_gpu.humus = clampf(float(w.rules.get("humus", 0.1)), 0.0, 0.9)
+	_gpu.rot = maxf(float(w.rules.get("rot_speed", 5.0)), 0.0)
 	var n := mini(int(behind), most)
 	behind -= n
 	while n > 0:
@@ -110,6 +112,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 		fixed.resize(patches)
 		fixed.fill(0.0)
 	var wanted := [0, 0, 0, 0]
+	var under := clampf(float(w.rules.get("dead_roots", 0.25)), 0.0, 1.0)
 	for i in n:
 		var have := a[i] * UNIT
 		var e := i & 3
@@ -135,6 +138,12 @@ func _trade(w: EvoWorld, secs: float) -> void:
 			l[i] += more / UNIT
 		var give := int(l[i] * UNIT)
 		ask[o + 4 + e] = give
+		if e == 0 and give > 0:
+			var roots := clampi(int(give * under + randf()), 0, give)
+			ask[o + 4] = give - roots
+			ask[o + 12] = roots
+			ask[o + 13] = roundi(clampf(s.deep[i >> 2] / maxf(l[i], 1e-6) / _gpu.world.size, 0.0, Body.ROOTS_MOST) * 10.0)
+			s.deep[i >> 2] = 0.0
 		l[i] -= give / UNIT
 		back[e] += give
 	# The living's reactions

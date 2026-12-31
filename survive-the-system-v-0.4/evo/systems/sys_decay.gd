@@ -34,6 +34,8 @@ func tick(w: EvoWorld, dt: float) -> void:
 			var v := elem[i * N + k]
 			var out := v if gone else v * f
 			soil.give(c, k, out)
+			if k == 0 and p.tier[i] == 0:
+				soil.deep[c] += out * EvoPopulation.Body.roots(w.body_of(i).w)
 			elem[i * N + k] = v - out
 			left += v - out
 		biomass[i] = left

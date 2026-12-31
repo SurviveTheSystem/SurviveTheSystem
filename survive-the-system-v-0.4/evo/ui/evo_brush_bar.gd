@@ -18,7 +18,7 @@ const TOOLS := [
 ## The compound each element is first added as (EvoPlanetChemistry's slots): H, C, N, O, Si, Fe, Ca, S, P
 const FIRST := [1, 0, 2, 4, 4, 5, 3, 7, 8]
 ## What each compound of the ground is (EvoPlanetChemistry's slots)
-const NAMES := ["sugar, wood, dead plants", "water", "remains of life", "limestone", "rock, sand", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "ammonia, held by the ground", "no element in it"]
+const NAMES := ["sugar, wood, dead plants", "water", "humus, old remains of life", "limestone", "rock, sand", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "ammonia, held by the ground", "no element in it"]
 const FORMS_AIR := {12: "oxygen, in the air", 13: "carbon gas, in the air", 14: "nitrogen gas, in the air"}
 const GAS_AT := 20000.0                        # units of a gas per second, x Strength
 

@@ -299,7 +299,9 @@ var rules := {
 	"max_speed": 8.0,
 	"fly_height": 12.0,
 	"planet_rate": 2.0,       # steps of the planet (rain, rot, rivers...) per second of the world
-	"rot_speed": 3.0,         # how fast dead matter rots on and in the ground, and goes into it, x this (1: as on a planet without the lab's life)
+	"rot_speed": 5.0,         # how fast dead matter rots on and in the ground, and goes into it, x this (1: as on a planet without the lab's life)
+	"humus": 0.1,             # part of what rots in the ground that becomes humus: it rots 10 x slower and helps the ground hold water
+	"dead_roots": 0.25,       # part of a dead plant's carbon that was its roots: it goes into the ground below, the deeper the taller it was
 	"nitrogen_fixing": 0.02,  # what lives on the roots takes up to this much nitrogen from the air per m² per second, where leaves work and the ground has too little (0: off)
 	"fixing_cost": 1.6,       # sugar a plant burns per unit of nitrogen fixed from the air (at least 0.75: the reaction itself)
 	"root_weathering": 0.02,  # roots dissolve up to this much rock per m² per second, when the water holds too little of it (0: off)
@@ -433,6 +435,10 @@ func put_on(l: RefCounted) -> int:
 	var cut := 0
 	if l.N / 4 != soil.W:
 		cut = reshape(Vector2(l.N, l.N), scent.cell, grid_movers.cell, grid_still.cell, -1.0, l.N / 4)
+	for a in [soil.amount, soil.litter, soil.made, soil.moved, soil.deep]:      # (what lay ready was the other planet's)
+		a.fill(0.0)
+	if engine != null:
+		engine.push_soil(self)
 	land = l
 	return cut
 
@@ -1475,6 +1481,35 @@ func delta(a: Vector3, b: Vector3) -> Vector3:
 ## The world wraps on x and z.
 func wrap_pos(p: Vector3) -> Vector3:
 	return Vector3(fposmod(p.x, size.x), p.y, fposmod(p.z, size.y))
+
+
+## matter_totals, apart: [what roots have ready (it is the ground's), what died and isn't on the planet yet, the living,
+## sugar burnt that isn't in the air yet (< 0: made, and not taken from it yet)].
+func matter_parts() -> Array:
+	var out: Array
+	var N := EvoRegistry.ELEMENTS
+	if engine != null:
+		out = engine.matter_parts(self)
+	else:
+		out = [PackedFloat32Array(), PackedFloat32Array(), PackedFloat32Array()]
+		for a in out:
+			a.resize(N)
+		for i in pop.count:
+			if pop.state[i] != EvoPopulation.FREE:
+				var to: PackedFloat32Array = out[1 if pop.state[i] == EvoPopulation.CORPSE else 2]
+				for e in N:
+					to[e] += pop.elem[i * N + e]
+	for c in soil.W * soil.H:
+		for e in N:
+			out[0][e] += soil.amount[c * N + e]
+			out[1][e] += soil.litter[c * N + e]
+		out[2][0] += soil.moved[c]
+	out.append(PackedFloat32Array([0.0, 0.0, 0.0, 0.0]))
+	if link != null:
+		for c in link.held.size():
+			out[2][0] += link.held[c]             # (their energy)
+			out[3][0] -= link.due[c]
+	return out
 
 
 ## Elements in bodies and between them and the planet (EvoSoil).

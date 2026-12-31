@@ -47,7 +47,7 @@ void fragment() {
 		vec3 stone = mix(vec3(0.72, 0.62, 0.46), vec3(0.42, 0.42, 0.44), smoothstep(160.0, 185.0, u.a));   // loose: sand, dense: rock
 		if (ore) stone = vec3(0.55, 0.22, 0.14);
 		if (shell) stone = mix(stone, shell_ink, 0.6);
-		c = (u.a * stone + u.r * vec3(0.07, 0.05, 0.04) + u.b * vec3(0.30, 0.50, 0.12)) / dry;
+		c = (u.a * stone + u.r * vec3(0.07, 0.05, 0.04) + u.b * vec3(0.09, 0.06, 0.035)) / dry;
 		c *= 1.0 - 0.45 * u.g / max(200.0 - dry, 20.0);          // wet: darker
 		if (u.a > 254.0 && u.r < 1.0) c = vec3(0.07, 0.06, 0.09);      // obsidian
 		if (ice) c = vec3(0.80, 0.90, 0.96);
@@ -104,8 +104,8 @@ const STEPS := 40
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")
 const CYCLES := [
 	["Water", ["rain", [32], [1]], []],
-	["Carbon", ["out of the air", [0, 4], [1, 1]], ["back", [1, 3, 7, 10, 13, 2], [1, 4, 1, 9, 5, 3]]],
-	["Oxygen", ["made", [0, 12], [1, 3]], ["used", [1, 3, 9, 11, 14, 17, 18], [1, 3, 3, 9, 5, 2, 1]]],
+	["Carbon", ["out of the air", [0, 4], [1, 1]], ["back", [1, 3, 7, 10, 13, 2, 42, 43], [1, 4, 1, 9, 5, 3, 1, 1]]],
+	["Oxygen", ["made", [0, 12], [1, 3]], ["used", [1, 3, 9, 11, 14, 17, 18, 42, 43], [1, 3, 3, 9, 5, 2, 1, 1, 1]]],
 	["Nitrogen", ["from the air", [2, 14], [4, 4]], ["back to the air", [13], [4]]],
 	["Iron", ["rusts to ore", [8, 11], [2, 4]], ["buried as sulfide", [10], [4]]],
 	["Calcium", ["out of dark rock", [4, 6], [1, 1]], ["back to dark rock", [7], [1]]],

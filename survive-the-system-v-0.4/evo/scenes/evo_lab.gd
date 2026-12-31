@@ -55,7 +55,7 @@ var _tool := TOOL_NONE
 var _tool_btns: Array[Button] = []
 var tile := TileCard.new()                    # ...and what the block under the mouse holds
 var _count_wait := 0.0                         # seconds to the next count of the planet, for the Cycles panel
-var _living := PackedInt64Array()              # units living things held, per slot, at the last one
+var _living: Array = []                        # units per slot of what isn't in the planet's own count, at the last one: EvoWorld.matter_parts
 var _living_wait := 0
 var brush := BrushBar.new()                    # the Terrain tool: it works on the shown world's planet as it runs
 var _stroke := false                           # ...its button is held
@@ -303,11 +303,12 @@ func _count_planet(v: Node3D, w: EvoWorld, d: float) -> void:
 	if _living_wait < 0 or _living.is_empty() or not seen:    # (every agent is counted: less often)
 		_living_wait = 2
 		runner.sync()
-		var m := w.matter_totals()
-		_living.resize(24)
-		_living.fill(0)
-		for e in 4:                                 # (as EvoPlanetRulesGpu.trade_roots gives them: sugar, water, ammonia, rock)
-			_living[[0, 1, 10, 4][e]] = roundi(m[e] * w.link.UNIT)
+		_living = w.matter_parts().map(func(m: PackedFloat32Array):
+			var u := PackedInt64Array()
+			u.resize(24)
+			for e in 4:                              # (as EvoPlanetRulesGpu.trade_roots gives them: sugar, water, ammonia, rock)
+				u[[0, 1, 10, 4][e]] = roundi(m[e] * w.link.UNIT)
+			return u)
 	var at: int = v.gpu.steps
 	var time := w.time
 	var g: RefCounted = v.gpu

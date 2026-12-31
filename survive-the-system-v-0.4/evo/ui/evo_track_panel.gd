@@ -208,6 +208,7 @@ func _take(at: int, parts: Array) -> void:
 		steps.remove_at(steps.size() - 1)
 		past.pop_back()
 	loops.amounts = all
+	loops.held = parts
 	steps.append(at)
 	past.append(row)
 	if steps.size() > KEEP:

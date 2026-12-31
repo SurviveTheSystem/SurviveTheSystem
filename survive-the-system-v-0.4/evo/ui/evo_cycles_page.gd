@@ -163,11 +163,12 @@ func _card(number: String, what: String, way: String, does: Array) -> PanelConta
 		else:
 			v.add_child(HSeparator.new())
 			_label("● " + kind[0], v, kind[1])
-		if k >= 0 and k < Stuff.DOES.size():
-			var e := _label(stuff.equation(k), v)
+		var as_ := Stuff.USE if k in [Loops.ROTS, Loops.OLD] else k      # (the same reaction)
+		if as_ >= 0 and as_ < Stuff.DOES.size():
+			var e := _label(stuff.equation(as_), v)
 			e.add_theme_font_size_override("font_size", 14)
 			_wrap(e)
-			_wrap(_label(words(k, stuff), v, EvoTheme.DIM))
+			_wrap(_label(words(as_, stuff), v, EvoTheme.DIM))
 		var g := GridContainer.new()
 		g.columns = 2
 		g.add_theme_constant_override("h_separation", 8)
@@ -310,9 +311,17 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"Wide crown, no shade, more carbon gas (half speed at 0.3 M units in the air, full at 0.8 M, 1.3 x at 3 M; a planet of 128 x 128 m: a quarter of these), and %.0f to %.0f °C.%s" % [s.melts - 261.15, minf(s.melts + 50.0, s.boils) - 283.15, "" if few else " Acid and volcano gas in the air slow it."],
 					"No carbon gas, too little water in the ground (they need it for the sugar and to breathe out), the plant is under water, or its store is full. " + ice_too)
 		Stuff.USE:
-			return _why(LIFE, "Living bodies burn sugar for energy, all the time: it is the same sugar their leaves made or they ate. Dead plants rot this way too.",
-					"Bigger and more active plants. Dead plants: about 7 × faster on wet ground than on dry.",
-					"No oxygen: living costs up to 4 x more sugar below 0.1 M units, and the dead no longer rot. " + ice_too)
+			return _why(LIFE, "Living bodies burn sugar for energy, all the time: it is the same sugar their leaves made or they ate.",
+					"Bigger and more active plants.",
+					"No oxygen: living costs up to 4 x more sugar below 0.1 M units. " + ice_too)
+		Loops.ROTS:
+			return _why(DECAY, "What died lies on the ground or in it, and rots: the same reaction as in living bodies.",
+					"More dead matter, and warm, damp ground. Twice as fast for each 10 °C more, about 7 × slower where it is dry, 4 × slower where it is soaked or under water (no air gets in: peat), and slower the deeper they lie.",
+					"No oxygen, or nothing dead. " + ice_too)
+		Loops.DIES:
+			return _why(LIFE, "A plant dies: its body goes to the ground little by little, a part of it (its roots) into the ground.",
+					"Old age, too little light or water, many plants close together.",
+					"Nothing dies.")
 		Stuff.BUILD:
 			return _why(LIFE, "A plant that can fix nitrogen grows, and finds too little ammonia, nitrate or living matter in the ground. Of the planet's own simple plants only some kinds can: it passes to their seeds. The lab's plants all can, and burn sugar for it (rule fixing_cost). It uses the ammonia at once.",
 					"More of these plants. It is dear: much sugar is used up, so where the ground has ammonia or nitrate the others win.",
@@ -377,6 +386,14 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 			return _why(WATER, "Water holds more dissolved limestone than it can keep: it dries up, or its carbon gas leaves.",
 					"The more there is too much.",
 					"The water can still keep it. " + ice_too)
+		Loops.HUMUS:
+			return _why(DECAY, "Dead matter rots in the ground: a part of it (rule humus, 10 %) becomes humus instead of carbon gas.",
+					"More dead matter in the ground, and what makes it rot faster: warm and damp.",
+					"No oxygen, or nothing in the ground that rots. " + ice_too)
+		Loops.OLD:
+			return _why(DECAY, "Humus rots too, 10 × slower than fresh dead matter. Until then it helps the ground hold water.",
+					"Warm, damp ground, near the top.",
+					"No oxygen, or no humus. " + ice_too)
 		Loops.SOAK:
 			return _why(AIR, "Water at the surface holds less carbon gas than it could.",
 					"More carbon gas in the air, colder water. Wet ground takes 8 × more than the sea: things rot in it.",

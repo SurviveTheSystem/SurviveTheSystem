@@ -305,7 +305,7 @@ layout(push_constant, std430) uniform PC {
 #define K_PICK 37
 #define K_SUGAR 38
 
-shared float red[64 * 16];
+shared float red[64 * 20];
 
 // ---- helpers
 float af(int i, int k) { return AF[i * AFS + k]; }
@@ -1769,6 +1769,7 @@ void k_decay(int i) {
 		float out_v = gone ? el[k] : el[k] * f;
 		float g = give_soil(c, k, out_v);
 		el[k] -= g; given += g; left += el[k];
+		if (k == 0 && ai(i, I_TIER) == 0) sugar(c, 5, g * min(0.3 * height_of(i * G, af(i, F_SIZE)), 7.0));   // (how deep its roots went: EvoBody.roots)
 	}
 	// nothing could be given (soil counts whole units): it would never shrink, so it ends now
 	if (!gone && given <= 0.0) {
@@ -2126,15 +2127,16 @@ void k_pick(int i, int pass) {
 }
 
 // ---- stats: per workgroup, the sums (EvoGpu adds the groups up)
-//   0 alive, 1 corpses, 2 movers, 3 eaters, 4 biomass alive, 5..8 elements in bodies, 9.. modes
+//   0 alive, 1 corpses, 2 movers, 3 eaters, 4 biomass alive, 5..8 elements in bodies, 9..15 modes, 16..19 elements in corpses
 void k_stats(int i, uint lid, uint gid) {
-	float v[16];
-	for (int k = 0; k < 16; k++) v[k] = 0.0;
+	float v[20];
+	for (int k = 0; k < 20; k++) v[k] = 0.0;
 	if (i < count()) {
 		int st = ai(i, I_STATE);
 		if (st != FREE) {
 			vec4 e = elem_of(i);
 			v[5] = e.x; v[6] = e.y; v[7] = e.z; v[8] = e.w;
+			if (st == CORPSE) { v[16] = e.x; v[17] = e.y; v[18] = e.z; v[19] = e.w; }
 		}
 		if (st == CORPSE) v[1] = 1.0;
 		if (st == ALIVE) {
@@ -2148,13 +2150,13 @@ void k_stats(int i, uint lid, uint gid) {
 			if (GEN[i * G + G_BITE] > 0.05) v[3] = 1.0;
 		}
 	}
-	for (int k = 0; k < 16; k++) red[lid * 16 + k] = v[k];
+	for (int k = 0; k < 20; k++) red[lid * 20 + k] = v[k];
 	barrier();
 	for (uint s = 32u; s > 0u; s >>= 1u) {
-		if (lid < s) for (int k = 0; k < 16; k++) red[lid * 16 + k] += red[(lid + s) * 16 + k];
+		if (lid < s) for (int k = 0; k < 20; k++) red[lid * 20 + k] += red[(lid + s) * 20 + k];
 		barrier();
 	}
-	if (lid == 0u && int(gid * 64u) < pc.n) for (int k = 0; k < 16; k++) PART[gid * 16 + k] = red[k];
+	if (lid == 0u && int(gid * 64u) < pc.n) for (int k = 0; k < 20; k++) PART[gid * 20 + k] = red[k];
 }
 void k_sample(int i) {
 	if (i >= count() || ai(i, I_STATE) != ALIVE) return;

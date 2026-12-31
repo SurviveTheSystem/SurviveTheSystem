@@ -22,6 +22,8 @@ const TINTS := [Color(0.33, 0.80, 0.27), Color(0.52, 0.34, 0.18), Color(0.86, 0.
 const WOOD_H := 4.0                            # m: a body this high is half wood
 const USUAL_AIR := 800000.0                    # units of carbon gas with which leaves make what rule photo_rate says
 const HALF_AIR := 400000.0                     # ...more of it helps less and less
+const ROOTS_DEEP := 0.3                       # roots reach this x the plant's height down...
+const ROOTS_MOST := 7.0                        # ...at most so many m
 const AIR_NEEDS := 100000.0                    # units of oxygen under which breathing gets hard
 
 
@@ -55,6 +57,11 @@ static func mix_of(t: PackedFloat32Array) -> PackedFloat32Array:
 static func tissues_at(g: PackedFloat32Array, o := 0) -> PackedFloat32Array:
 	return tissues(g[o + EvoRegistry.index_of("max_size")], g[o + EvoRegistry.index_of("photo")],
 			maxf(g[o + EvoRegistry.index_of("mobility")], g[o + EvoRegistry.index_of("flight")]))
+
+
+## How deep (m) the roots of a plant this high (m) go. (The GPU: K_DECAY.)
+static func roots(height: float) -> float:
+	return minf(ROOTS_DEEP * height, ROOTS_MOST)
 
 
 ## How much of rule photo_rate leaves make in this air.

@@ -99,7 +99,7 @@ void fragment() {
 """
 
 ## Per compound of EvoLand: dead plants, water, living matter, limestone, sand, rust, dark rock, sulfide, phosphate, acid
-const COLOURS := [Color(0.10, 0.08, 0.06), Color(0.10, 0.33, 0.55), Color(0.30, 0.45, 0.14), Color(0.90, 0.87, 0.76), Color(0.80, 0.69, 0.47),
+const COLOURS := [Color(0.10, 0.08, 0.06), Color(0.10, 0.33, 0.55), Color(0.13, 0.09, 0.05), Color(0.90, 0.87, 0.76), Color(0.80, 0.69, 0.47),
 		Color(0.58, 0.24, 0.13), Color(0.33, 0.32, 0.33), Color(0.55, 0.50, 0.24), Color(0.80, 0.55, 0.42), Color(0.75, 0.75, 0.30), Color.WHITE, Color(0.05, 0.04, 0.07)]
 
 var element := -1                              # shown by colour: how much of it, -1: true colours

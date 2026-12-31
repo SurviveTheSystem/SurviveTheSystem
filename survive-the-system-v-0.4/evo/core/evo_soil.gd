@@ -26,6 +26,7 @@ var made := PackedFloat32Array()               # per patch: sugar its leaves mad
 var moved := PackedFloat32Array()              # ...sugar that came out of food, less what was built into bodies
 var power := PackedFloat32Array()              # ...what leaves make here, x this (EvoPlanetLink)
 var price := PackedFloat32Array()              # ...sugar a unit of the nitrogen ready here costs (what lives on the roots fixed part of it)
+var deep := PackedFloat32Array()               # ...carbon that died since the last trade x how deep its roots went (m)
 var breath := 1.0                              # what bodies spend, x this (EvoBody.breath)
 var light := 1.0                               # 0..1 (day / night)
 var plenty := false                            # no planet, all there ever is to take (the designer's bench)
@@ -44,6 +45,7 @@ func setup(world_size: Vector2) -> void:
 	moved = made.duplicate()
 	power = made.duplicate()
 	price = made.duplicate()
+	deep = made.duplicate()
 	power.fill(1.0)
 	breath = 1.0
 	if plenty:

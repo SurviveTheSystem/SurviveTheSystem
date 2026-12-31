@@ -7,24 +7,28 @@ const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
 const UP := -1                                 # as a count: water that goes up (rain + what the air gained)
 ## Counts of EvoPlanetRulesGpu that are no reactions
-enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND, LEACH }
+enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND, LEACH, HUMUS, OLD, ROTS, DIES }
 const OVER := 400                              # steps the numbers are an average of
 ## name, colour, what is counted, places, moves.
 ##   place   text, slot of EvoPlanetChemistry (-1: none), where (0-1), number of `air` that says how much (-1: not known)
+##           then, where the whole planet's amount would mix two: [part of EvoPlanetRulesGpu.tally, slots]
 ##   move    from, to, text, [place in EvoPlanetRulesGpu's counts, units each]..., way: 1 out, -1 back, 0 aside
 const EVERY := [
 	["Water", Color(0.36, 0.66, 1.0), "water molecules",
 		[["Sea and ground", 1, 0.2, 0.75, -1], ["Air", 1, 0.5, 0.2, 1], ["Plants, dead matter", 0, 0.8, 0.75, -1]],
 		[[0, 1, "goes up: sun, leaves" + (", volcanoes" if Stuff.VOLCANOES else ""), [[UP, 1]], 1], [1, 0, "rain", [[RAIN, 1]], -1],
-		[0, 2, "plants split it", [[0, 1], [2, 3]], 0], [2, 0, "life and rot make it again", [[1, 1], [3, 2], [18, 2]], 0]]],
+		[0, 2, "plants split it", [[0, 1], [2, 3]], 0], [2, 0, "life and rot make it again", [[1, 1], [ROTS, 1], [OLD, 1], [3, 2], [18, 2]], 0]]],
 	["Carbon", Color(0.8, 0.84, 0.86), "carbon atoms",
-		[["Air", 13, 0.5, 0.2, 13], ["Plants, dead matter", 0, 0.2, 0.58, -1], ["Limestone, shells", 3, 0.8, 0.58, -1], ["In water", 20, 0.5, 0.88, -1]],
-		[[0, 1, "plants catch light", [[0, 1]], 1], [1, 0, "life and rot use it", [[1, 1], [3, 4], [2, 3]], -1], [1, 0, "wet mud uses it", [[10, 9], [13, 5]], -1],
+		[["Air", 13, 0.5, 0.2, 13], ["Living things", 0, 0.17, 0.5, -1, [3, [0, 2]]], ["Limestone, shells", 3, 0.5, 0.54, -1], ["In water", 20, 0.83, 0.5, -1],
+		["Humus", 2, 0.72, 0.88, -1, [2, [2]]], ["Dead matter", 0, 0.28, 0.88, -1, [2, [0]]]],
+		[[0, 1, "plants catch light", [[0, 1]], 1], [1, 0, "life burns it", [[1, 1], [2, 3]], -1], [1, 5, "dies", [[DIES, 1]], 0],
+		[5, 0, "the dead rot", [[ROTS, 1], [3, 4]], -1], [5, 0, "wet mud uses it", [[10, 9], [13, 5]], -1],
+		[5, 4, "a part becomes humus", [[HUMUS, 1]], 0], [4, 0, "humus rots, slowly", [[OLD, 1]], -1],
 		[0, 3, "water takes it from the air", [[SOAK, 1]], 1], [3, 0, "water gives it back", [[FIZZ, 1]], -1], [3, 2, "limestone settles", [[16, 1]], 0],
 		[2, 3, "water takes limestone", [[15, 1]], 0], [0, 2, "plants make shells", [[4, 1]], 1], [2, 0, "volcanoes melt limestone", [[7, 1]], -1]]],
 	["Oxygen", Color(0.98, 0.45, 0.62), "oxygen molecules",
 		[["Air", 12, 0.5, 0.2, 12], ["Water", 1, 0.2, 0.75, -1], ["Nitrate", 22, 0.8, 0.75, -1], ["Acid and rust", 9, 0.5, 0.88, -1]],
-		[[1, 0, "plants split water", [[0, 1]], 1], [0, 1, "life and rot breathe", [[1, 1], [3, 3], [18, 1]], -1], [0, 2, "ammonia becomes nitrate", [[17, 2], [14, 5]], -1],
+		[[1, 0, "plants split water", [[0, 1]], 1], [0, 1, "life and rot breathe", [[1, 1], [ROTS, 1], [OLD, 1], [3, 3], [18, 1]], -1], [0, 2, "ammonia becomes nitrate", [[17, 2], [14, 5]], -1],
 		[2, 0, "roots take nitrate", [[12, 3]], 1], [0, 3, "sulfur burns, sulfide rusts", [[9, 3], [11, 9]], -1]]],
 	["Nitrogen", Color(0.68, 0.6, 1.0), "nitrogen atoms",
 		[["Air", 14, 0.2, 0.2, 14], ["Living matter", 2, 0.8, 0.85, -1], ["Nitrate, in water", 22, 0.2, 0.85, -1], ["Ammonia, in soil", 10, 0.8, 0.2, -1]],
@@ -64,14 +68,15 @@ signal map(e: int)                              # full: colour the ground by thi
 
 const PLACES := ["Air", "Open water", "Ground", "Dead matter", "Living things"]
 const FROM := [4, 0, 1, 2, 3]                  # per place: its part of EvoPlanetRulesGpu.tally
-const PLACE_TIPS := ["The gases, and what floats in the air", "Seas, puddles and rain on the ground, with all that is in it", "The blocks, with the water in them",
-		"What lies on the ground and rots", "Plants, animals, their seeds and corpses, and what their roots have ready",
+const PLACE_TIPS := ["The gases, and what floats in the air", "Seas, puddles and rain on the ground, with all that is in it", "The blocks: rock, loose sand, and the water in them with what it has dissolved. Also the water roots have ready",
+		"What lived: corpses, dead plants on the ground, in it and in water, and humus. Sugar added by hand too", "Plants and animals that live, their seeds, and the sugar they hold",
 		"Part of the open water and the ground above: it travels with the water"]
 
 var full := false                              # also: where the element is, and its map (the terrain editor's panel has its own)
 var per_second := 0.0                          # planet's steps in a second of the world, if known
 
 var amounts := PackedInt64Array()              # units of each slot on the whole planet, if known
+var held: Array = []                           # the same per part of EvoPlanetRulesGpu.tally, if known
 var loop := 1                                  # the one drawn
 var stuff: RefCounted = null
 var gpu: RefCounted = null
@@ -110,6 +115,8 @@ static func _awake() -> Array:
 		var to := {}                                 # place in EVERY -> place here
 		var places: Array = []
 		for i in l[3].size():
+			if k == 1 and l[3][i][1] == Stuff.BODY and not Stuff.plain():   # (then this slot is living matter)
+				continue
 			if l[3][i][1] < 0 or not Stuff.asleep(l[3][i][1]):
 				to[i] = places.size()
 				places.append(l[3][i])
@@ -229,17 +236,20 @@ func _build_where(v: Control) -> void:
 				_where.get_child(-1 - i).modulate = EvoTheme.DIM
 
 
-## What there is at step `at`: a tally of the planet (EvoPlanetRulesGpu), and the units living things hold, per slot.
+## What there is at step `at`: a tally of the planet (EvoPlanetRulesGpu), and per slot the units that
+## roots have ready, that died and that live (EvoWorld.matter_parts).
 ## time: the world's (s), for the graph.
-func take(at: int, parts: Array, living: PackedInt64Array, time := -1.0) -> void:
+func take(at: int, parts: Array, living: Array, time := -1.0) -> void:
 	var row: Array = []
+	held = parts
 	amounts = PackedInt64Array()
 	amounts.resize(Stuff.ALL)
 	for p in FROM:
 		var u: PackedInt64Array = parts[p].duplicate()
-		if p == 3:
-			for s in living.size():
-				u[s] += living[s]
+		if p > 0 and living.size() == 4:
+			for s in u.size():
+				u[s] += living[p - 1][s]
+		parts[p] = u
 		row.append(u)
 		for s in Stuff.ALL:
 			amounts[s] += u[s]
@@ -549,6 +559,8 @@ func _draw_wheel() -> void:
 		var under: String = stuff.name_of(p[1]) if stuff != null and p[1] >= 0 else ""
 		if p[4] >= 0 and gpu != null:
 			under += "  " + much(gpu.air[p[4]])
+		elif p.size() > 5 and held.size() > p[5][0]:
+			under += "  " + much(p[5][1].reduce(func(a, s): return a + held[p[5][0]][s], 0))
 		elif p[1] >= 0 and amounts.size() > p[1]:
 			under += "  " + much(amounts[p[1]])
 		_wheel.draw_string(font, r.position + Vector2(0, 17 if under != "" else 26), p[0], HORIZONTAL_ALIGNMENT_CENTER, box.x, 13)

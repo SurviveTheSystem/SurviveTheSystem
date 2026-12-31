@@ -11,6 +11,9 @@ class_name EvoPlanetRulesGpu
 ##   phosphate  a plant's living matter needs 1 for 6; it only comes from rock and from what died
 ##   rock       rain washes ground away, it sinks in the sea; volcanoes melt the sea floor and bring it back
 ##   dissolved  water holds carbon gas, calcium, nitrate and silica (`salt`): they go where it goes, and stay when it dries (silica asleep for now: EvoPlanetChemistry.ROCK_CYCLE)
+##   soil       things rot fastest where it is damp and warm, slowly where it is dry, soaked (no air gets in: peat) or cold, and
+##              slower with depth. A part of it becomes humus, which rots much slower and helps the ground hold water. Humus is
+##              slot 2 while nitrogen is asleep (living matter is sugar then, and nothing else uses it)
 ##   nitrogen   (asleep for now: EvoPlanetChemistry.ASLEEP) some plants fix it from the air as ammonia, at a price; rot makes ammonia too. It clings to the ground, where it
 ##              becomes nitrate if air gets in; roots take both, and soaked ground gives the nitrogen of nitrate back
 ##   sulfur     volcano gas burns to acid, which comes down as rain; bad air dims the light plants use
@@ -34,6 +37,7 @@ const PARTS := 6                               # of a tally: open water, ground,
 const KEPT := ["blocks", "salt", "seen", "air", "ground", "plants"]      # what a moment is made of
 const COUNTS := 100                            # in `air`: how often each reaction was done, from here, and each move (RAIN ... SAND in the shader)
 const COUNTED := 48
+const ROT_K := 10.0                            # K more: things rot twice as fast (as on Earth)
 const OXY_EARTH := 1400000                     # 100 % there: its water holds a good part of the carbon, so life makes less oxygen
 
 var stuff: RefCounted                          # EvoPlanetChemistry
@@ -41,6 +45,7 @@ var volcanoes: Array[Vector2i] = []            # their columns
 var warmth := 0.0                              # K, now
 var boils := false                             # the sea boils: no rain
 var rot := 1.0                                 # how fast dead matter rots on and in the ground, x this (a world of the lab: its rule rot_speed)
+var humus := 0.1                               # part of what rots in the ground that becomes humus instead of gas (rule humus)
 var ice := false                               # the sea is frozen, for now
 var heat := 0.25                               # blocks brought up per step
 
@@ -91,7 +96,7 @@ func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
 	_make("sums", PARTS * Stuff.ALL * 4)
 	_make("salt", bytes.size())
 	_make("owed", cols * 4)
-	_make("roots", cols / 16 * 48)
+	_make("roots", cols / 16 * 64)
 	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen", "top", "sums", "owed", "salt", "roots"]
 
 
@@ -124,9 +129,17 @@ func _climate() -> void:
 		rd.compute_list_end()
 
 
-## (The columns' step is told how fast things rot.)
+## (The columns' step is told how fast things rot, and how much of it becomes humus.)
 func _go(cl: int, op: int, a := 0, b := 0, part := 0.0) -> void:
-	super(cl, op, a, b, rot if op == COLUMNS else part)
+	if op == COLUMNS:
+		super(cl, op, a, roundi(humus * 1000.0), rot * rot_warm())
+	else:
+		super(cl, op, a, b, part)
+
+
+## How fast things rot at the warmth there is now, 1 at USUAL: twice as fast for each ROT_K more.
+func rot_warm() -> float:
+	return clampf(pow(2.0, (warmth - Stuff.USUAL) / ROT_K), 0.1, 4.0) if stuff.ten else 1.0
 
 
 func run(count: int, kill := false) -> void:
@@ -189,6 +202,10 @@ func tally(then: Callable) -> void:
 			for s in Stuff.ALL:
 				u[s] = a[k * Stuff.ALL + s]
 			out.append(u)
+		for s in [Stuff.STORE, Stuff.BODY]:           # (what lived is dead matter wherever it lies: in the ground and in water too)
+			for k in 2:
+				out[2][s] += out[k][s]
+				out[k][s] = 0
 		then.call(out))
 
 
@@ -222,9 +239,9 @@ func hand(what: int, at_: Vector3, radius: float, much: float, slot := 0, mask :
 	rd.compute_list_end()
 
 
-## Life that isn't the planet's own (EvoPlanetLink) takes and gives back, per patch of 4 x 4 columns, 12 numbers:
+## Life that isn't the planet's own (EvoPlanetLink) takes and gives back, per patch of 4 x 4 columns, 16 numbers:
 ## asks for carbon, water, nitrogen, rock; gives of the same; sugar, water let out, sugar made, do leaves work here (0/1:
-## only there nitrogen is fixed). Returns for each what it got, 4 not
+## only there nitrogen is fixed); carbon of dead roots, how deep they went (tenths of a block). Returns for each what it got, 4 not
 ## used, which columns are under water (bits), sugar made, water let out, nitrogen fixed. fix: units of nitrogen per column that may come from the air,
 ## melt: units of rock roots may dissolve themselves.
 ## (Waits for the card. Reads the air too.)
@@ -243,7 +260,7 @@ func trade_roots(ask_: PackedInt32Array, fix: float, melt: float) -> PackedInt32
 
 ## All of the planet as it is now, to go on from later. (Waits for the card: about 0.1 s.)
 func keep() -> Dictionary:
-	var d := {"steps": steps, "tick": tick, "life": life, "ice": ice, "volcanoes": volcanoes.duplicate()}
+	var d := {"humus": true, "steps": steps, "tick": tick, "life": life, "ice": ice, "volcanoes": volcanoes.duplicate()}
 	for k in KEPT:
 		d[k] = read(k)
 	return d
@@ -265,7 +282,7 @@ func restore(d: Dictionary) -> void:
 	none.resize(128)
 	rd.buffer_update(_buf.air, GIVEN * 4, 128, none)
 	var cl := _begin()
-	if stuff.ten and Stuff.plain():
+	if stuff.ten and Stuff.plain() and not d.has("humus"):   # (from before there was humus, or with nitrogen)
 		_go(cl, TIDY)
 	_go(cl, CLEAR)
 	_go(cl, SETTLE, 1)
@@ -406,13 +423,16 @@ const int S = 24;                             // a plant: 0 state (0 none, 1 liv
 const int G = 14, NB = 12, NS = 24;             // numbers per column, slots of blocks, all slots (12-19 gases, 20-23 dissolved)
 const int NR = 19;                            // reactions. Then in the book: their energies, 4 hardnesses, SAYS (shells?, what they are made from, light's gas, phosphate's slot, ten cycles?, obsidian?, one rock?)...
 const int ENERGY = NR * NS, HARD = ENERGY + NR, SAYS = HARD + 4, KINDS_ = SAYS + 8, LOOKS = KINDS_ + 72, WEARS = LOOKS + 6;
-const int COUNT = 100, RAIN = 32, ROOTS = 33, DEATH = 34, WASH = 35, RISE = 36, SOAK = 37, FIZZ = 38, SAND = 39, LEACH = 40;      // in air: how often each reaction, and these moves
+const int COUNT = 100, RAIN = 32, ROOTS = 33, DEATH = 34, WASH = 35, RISE = 36, SOAK = 37, FIZZ = 38, SAND = 39, LEACH = 40, HUMUS = 41, OLD = 42, ROTS = 43, DIES = 44;      // in air: how often each reaction, and these moves
 const int LIGHT = 0, USE = 1, BUILD = 2, ROT = 3, HARDEN = 4, CRUMBLE = 5, WEATHER = 6, MELT = 7, FUME = 8, SMOKE = 9, SINK = 10, RUST = 11, FEED = 12, FREE = 13, FLASH = 14, DISSOLVE = 15, CRUST = 16, NITRIFY = 17, EAT = 18;
 const int ACID = 9, AMMONIA = 10, H2S = 15, NITRATE = 22;
 const float MAKING = 0.2;                     // store used up per unit of living matter made of sugar (plain)
 const float FIXING = 0.85;                    // store used up per ammonia made from the air's nitrogen, besides what it is made with
 const float KEEPING = 0.001;
 const float SOIL_ROTS = 10.0;                  // how much faster things rot in the top block of the ground on an Earth (1: as in other worlds)
+const float HUMUS_ROTS = 0.1;                  // humus rots this much as fast as fresh dead matter
+const float SOAKED = 0.25;                     // where no air gets in, things rot this much as fast
+const float DEEP_ROTS = 0.02;                  // the slowest: deep in the ground, x that of its top
 const int PER = 6;                            // living matter per phosphate in a plant
 const ivec3 AROUND[6] = ivec3[](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
 
@@ -439,14 +459,20 @@ int all(U u) { return sum(u.a) + sum(u.b) + sum(u.c); }
 int dry(U u) { return all(u) - u.a.y; }
 bool solid(U u) { return dry(u) >= 60 || (p.frozen > 0.5 && all(u) >= 60); }
 int cap(U u) { return FULL - dry(u); }                         // the most water it can hold
-int hold(U u) { return int(float(cap(u)) * (u.a.x > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it
+int hold(U u) { return int(float(cap(u)) * (u.a.x + (book[SAYS + 7] == 1 ? 3 * u.a.z : 0) > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it, humus best
 bool one_rock() { return book[SAYS + 6] > 0; }                    // (all rock is of one kind for now: EvoPlanetChemistry.ASLEEP)
 bool rock_stays() { return book[SAYS + 6] == 2; }                  // water leaves the rock where it is (EvoPlanetChemistry.ROCK_CYCLE)
 bool plain() { return book[SAYS + 7] == 1; }                      // living matter is sugar: no nitrogen for now (EvoPlanetChemistry.plain)
+// How well things rot in this ground, 0-1: best where it is damp (two fifths to two thirds full of water), little where it is dry or soaked
+float damp(U u) {
+	float f = float(u.a.y) / float(max(cap(u), 10));
+	return (0.15 + 0.85 * min(f / 0.4, 1.0)) * mix(1.0, SOAKED, smoothstep(0.65, 0.95, f));
+}
 bool glass(U u) { return book[SAYS + 5] == 1 && u.c.w > 100; }     // obsidian: nothing happens to it
 int cube(ivec3 c) { return (c.x >> 4) + p.cn * ((c.z >> 4) + p.cn * (c.y >> 4)); }
 int at(ivec3 c) { return cube(c) * 4096 + (c.x & 15) + 16 * ((c.z & 15) + 16 * (c.y & 15)); }
-int look(U u) { return solid(u) ? 100 + u.a.y / 24 + 10 * (u.a.x / 32) + 100 * (u.a.w / 32) : (u.a.y < 12 ? 0 : 1 + u.a.y / 20); }
+// What of it can be seen: a cube is drawn again when this changes. (The rock: its colour goes from sand to stone between 160 and 185 units)
+int look(U u) { return solid(u) ? 1000 * clamp((u.a.w + sum(u.b) + sum(u.c) - 157) / 6, 0, 5) + 100 + u.a.y / 24 + 10 * ((u.a.x + (book[SAYS + 7] == 1 ? u.a.z : 0)) / 32) + 100 * (u.a.w / 32) : (u.a.y < 12 ? 0 : 1 + u.a.y / 20); }
 // As EvoBlocks has it: store, sea, living matter (+ 64: much shell, + 128: ore), all the rest. Ice: 250 x 4
 uint see(U u) {
 	if (glass(u)) return pk(ivec4(0, u.a.y, 0, 255));
@@ -477,7 +503,7 @@ void carry(inout U A, inout U B, int t) {
 
 int part(U u, int s) { return s < 4 ? u.a[s] : (s < 8 ? u.b[s - 4] : u.c[s - 8]); }
 void more(inout U u, int s, int v) { if (s < 4) u.a[s] += v; else if (s < 8) u.b[s - 4] += v; else u.c[s - 8] += v; }
-bool melts_away(int s) { return s == 1 || s == 2 || (book[SAYS + 5] == 1 && s == 11) || (book[SAYS + 4] == 1 && s == ACID); }     // (carried by water, never settles; or obsidian: never leaves)
+bool melts_away(int s) { return s == 1 || (s == 2 && !plain()) || (book[SAYS + 5] == 1 && s == 11) || (book[SAYS + 4] == 1 && s == ACID); }     // (carried by water, never settles; or obsidian: never leaves)
 // Two waters as strong: nothing to spread. (Looked at in a quarter of the places at each step: much faster)
 bool even(uint a, uint b) { return a == b || ((gl_WorkGroupID.x + gl_WorkGroupID.y + uint(p.tick)) & 3u) != 0u || all(lessThan(abs(un(a) - un(b)), ivec4(2))); }
 // The dissolved part of `t` of the w units of water in A goes along to B.
@@ -545,7 +571,7 @@ void upright() {
 			int w = A.a.y;
 			carry(A, B, min(A.a.y, sb ? min(room, 3) : room));
 			wash(WA, WB, w - A.a.y, w);
-			if (!again && sb && A.a.y > 20 && B.a.z > 0 && rnd() < 0.0002 * float(B.a.z) && all(A) < FULL) { B.a.z--; A.a.z++; }
+			if (!again && sb && !plain() && A.a.y > 20 && B.a.z > 0 && rnd() < 0.0002 * float(B.a.z) && all(A) < FULL) { B.a.z--; A.a.z++; }
 			if (!again && book[SAYS + 4] == 1 && sb && A.c.y > 0 && all(B) < FULL && rnd() < 0.03) { A.c.y--; B.c.y++; }     // acid goes into the mud
 			if (!again && book[SAYS + 4] == 1) {               // mud: thin running water takes some, still water lets it sink
 				bool thin = A.a.y < 120 && dry(A) * 3 < A.a.y;
@@ -665,6 +691,26 @@ int grows(int k) { int v = 0; for (int s = 0; s < NB; s++) v += book[k * NS + s]
 void open_(U u, out int V[12]) { for (int s = 0; s < 4; s++) { V[s] = u.a[s]; V[s + 4] = u.b[s]; V[s + 8] = u.c[s]; } }
 U close_(int V[12]) { return U(ivec4(V[0], V[1], V[2], V[3]), ivec4(V[4], V[5], V[6], V[7]), ivec4(V[8], V[9], V[10], V[11])); }
 
+// Dead matter rots: the same reaction as the living's, counted apart.
+int rots_(int n, inout int V[12]) {
+	int did = react(USE, n, V);
+	if (did > 0) { atomicAdd(air[COUNT + USE], -did); atomicAdd(air[COUNT + ROTS], did); }
+	return did;
+}
+// What rots in a block of the ground. A part of it becomes humus, and humus rots too, much slower.
+void rot_in(inout int V[12], float fast) {
+	float keep = float(p.b) * 0.001;
+	int did = rots_(min(some(0.0006 * SOIL_ROTS * float(V[0]) * fast), V[0]), V);
+	int h = min(some(float(did) * keep / max(1.0 - keep, 0.05)), V[0]);
+	if (h > 0) { V[0] -= h; V[2] += h; atomicAdd(air[COUNT + HUMUS], h); }
+	int n = min(some(0.0006 * SOIL_ROTS * HUMUS_ROTS * float(V[2]) * fast), V[2]);
+	if (n <= 0) return;
+	V[2] -= n; V[0] += n;                                  // (the same atoms as sugar)
+	did = react(USE, n, V);
+	V[2] += n - did; V[0] -= n - did;
+	atomicAdd(air[COUNT + USE], -did); atomicAdd(air[COUNT + OLD], did);
+}
+
 // The block here is no more: what was dissolved in it goes to those below, or above.
 void shed(ivec3 c) {
 	ivec4 W = un(salt[at(c)]);
@@ -740,10 +786,11 @@ void columns() {
 		open_(T, V);
 		float wet = clamp(float(T.a.y) / 40.0, 0.0, 1.0);
 		int full = all(T);
-		// In the ground of an Earth all of it rots, slowly where it is dry: else it piles up there and the air runs out of carbon
+		// In the ground of an Earth all of it rots, slowly where it is dry or soaked: else the air runs out of carbon
 		bool soil = ten && solid(T);
-		float rots = soil ? SOIL_ROTS * p.part * (0.15 + 0.85 * clamp(float(T.a.y) / float(max(cap(T), 10)), 0.0, 1.0)) : wet;
-		if (rnd() < 0.0006 * float(soil ? T.a.x : T.a.x - 4) * rots && full + grows(USE) <= FULL) full += grows(USE) * react(USE, 1, V);
+		float rots = soil ? SOIL_ROTS * p.part * damp(T) : wet;
+		if (soil && plain()) rot_in(V, p.part * damp(T));
+		else if (rnd() < 0.0006 * float(soil ? T.a.x : T.a.x - 4) * rots && full + grows(USE) <= FULL) full += grows(USE) * rots_(1, V);
 		if (rnd() < (solid(T) ? 0.0004 : 0.005) * float(T.a.z) * rots && full + grows(ROT) <= FULL) full += grows(ROT) * react(ROT, 1, V, WT);
 		if (rnd() < 0.0003 * float(T.a.w) && full + grows(CRUMBLE) <= FULL) react(CRUMBLE, 1, V);
 		if (ten) {
@@ -788,6 +835,20 @@ void columns() {
 		M = close_(V);
 		if (!same(M, M0)) put(mc, im, M0, M);
 		salt[im] = pk(WM);
+	}
+	// The ground below rots too, the deeper the slower, and so does the mud under water: the upper 8 blocks, and one of those under them
+	if (ten && plain() && rnd() < 0.1) for (int k = y > g ? 0 : 1; k < 9; k++) {
+		int d = k < 8 ? k : 8 + int(rnd() * float(g - 8));
+		if (g - d < 1) break;
+		ivec3 rc = ivec3(c.x, g - d, c.y);
+		int ir = at(rc);
+		U R = get(ir), R0 = R;
+		if (R.a.x + R.a.z == 0 || !solid(R) || glass(R)) continue;
+		int V[12];
+		open_(R, V);
+		rot_in(V, 10.0 * (k < 8 ? 1.0 : float(g - 8)) * p.part * damp(R) * max(exp2(-float(d)), DEEP_ROTS));
+		R = close_(V);
+		if (!same(R, R0)) put(rc, ir, R0, R);
 	}
 	// Where air gets in, ammonia becomes nitrate, faster when moist: the upper 8 blocks. The top of the mud under water
 	// gets a little of it too
@@ -874,7 +935,7 @@ void columns() {
 			}
 		}
 	}
-	// Dead matter: a part goes into the ground as it is, the rest rots, faster when wet
+	// Dead matter: a part goes into the ground as it is, the rest rots, fastest on damp ground
 	int L[12];
 	int left = 0;
 	for (int k = 0; k < NB; k++) { L[k] = ground[o + k]; left += L[k]; }
@@ -887,7 +948,8 @@ void columns() {
 	open_(D, V);
 	float wet = clamp(float(D.a.y) / float(max(cap(D), 10)), 0.0, 1.0);
 	float rate = min(0.025 * p.part * (0.15 + wet), 1.0);
-	react(USE, some(float(L[0]) * rate * 0.85 / float(max(-book[USE * NS], 1))), L);
+	float airy = ten ? min(0.025 * p.part * (ground[o + NB + 1] >= 40 ? SOAKED : damp(D)), 1.0) : rate;     // (under water: hardly)
+	rots_(some(float(L[0]) * airy * 0.85 / float(max(-book[USE * NS], 1))), L);
 	react(ROT, some(float(L[2]) * rate * 0.5 / float(max(-book[ROT * NS + 2], 1))), L, WD);
 	if (ten) salt[ig] = pk(WD);
 	for (int k = 0; k < NB; k++) {
@@ -972,7 +1034,7 @@ bool nitrate(ivec3 q) {
 	return false;
 }
 
-void to_dead(int col, int k, int v) { if (v != 0) atomicAdd(ground[col * G + (k == 2 && plain() ? 0 : k)], v); }
+void to_dead(int col, int k, int v) { if (v != 0 && (k == 0 || k == 2)) atomicAdd(air[COUNT + DIES], v); if (v != 0) atomicAdd(ground[col * G + (k == 2 && plain() ? 0 : k)], v); }
 
 void life() {
 	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
@@ -1042,7 +1104,7 @@ void life() {
 			float dist = float(g - q.y) * p.size, each = 0.1 + 0.1 * dist;
 			if (drunk < thirst) drunk += from_ground(i, 1, min(thirst - drunk, 6));
 			if (want.y > 0) { int t = from_ground(i, 1, min(want.y, 12)); V[1] += t; want.y -= t; work += float(t) * 0.02; }
-			for (int e = 2; e < 4; e++) if (want[e] > 0 && purse - work > 3.0 * each) {
+			for (int e = plain() ? 3 : 2; e < 4; e++) if (want[e] > 0 && purse - work > 3.0 * each) {
 				int t = from_ground(i, e, min(want[e], 3));
 				V[e] += t; want[e] -= t; work += float(t) * each;
 			}
@@ -1283,7 +1345,7 @@ void tally() {
 		int i = at(ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y));
 		if ((blk[i * 3] | blk[i * 3 + 1] | blk[i * 3 + 2] | salt[i]) == 0u) continue;
 		U u = get(i);
-		int o = solid(u) ? NS : 0;
+		int o = solid(u) || dry(u) > u.a.y ? NS : 0;            // (loose stuff with little water in it is ground too, not sea)
 		ivec4 W = un(salt[i]);
 		for (int s = 0; s < 4; s++) v[o + 20 + s] += W[s];
 		for (int s = 0; s < 4; s++) { v[o + s] += u.a[s]; v[o + 4 + s] += u.b[s]; v[o + 8 + s] += u.c[s]; }
@@ -1707,7 +1769,8 @@ void trade_roots() {
 	int side = p.n / 4;
 	ivec2 k = ivec2(gl_GlobalInvocationID.xy);
 	if (k.x >= side || k.y >= side) return;
-	int o = (k.x + side * k.y) * 12, wet = 0;
+	int o = (k.x + side * k.y) * 16, wet = 0, deep = roots_[(k.x + side * k.y) * 16 + 12];
+	float reach = 1.0 + 0.1 * float(roots_[o + 13]);
 	start(uint(k.x + side * k.y), 11u);
 	int got[4] = int[](0, 0, 0, 0), ask[4], give[4];
 	for (int e = 0; e < 4; e++) { ask[e] = roots_[o + e]; give[e] = roots_[o + 4 + e]; roots_[o + e] = 0; roots_[o + 4 + e] = 0; }
@@ -1719,6 +1782,20 @@ void trade_roots() {
 		int col = c.x + p.n * c.y;
 		if (ground[col * G + NB + 1] >= 40) wet |= 1 << h; else land++;
 		int v = (give[0] + left - 1) / left; to_dead(col, 0, v); give[0] -= v;
+		v = (deep + left - 1) / left; deep -= v;             // (dead roots: in the ground, down to where they reached)
+		ivec3 rc = ivec3(c.x, ground[col * G + NB] - int(rnd() * reach), c.y);
+		if (v > 0 && rc.y >= 1) {
+			int i = at(rc);
+			U u = get(i), u0 = u;
+			if (solid(u) && !glass(u) && dry(u) + v <= 190) {
+				int over = max(all(u) + v - FULL, 0);         // (it takes the place of water)
+				u.a.y -= over; u.a.x += v; atomicAdd(air[1], over);
+				put(rc, i, u0, u);
+				atomicAdd(air[COUNT + DIES], v);
+				v = 0;
+			}
+		}
+		to_dead(col, 0, v);
 		v = (give[1] + left - 1) / left; to_dead(col, 1, v); give[1] -= v;
 		v = (give[2] + left - 1) / left; to_dead(col, AMMONIA, v); give[2] -= v;
 		v = (give[3] + left - 1) / left; give[3] -= v;
