@@ -10,6 +10,9 @@ extends RefCounted
 ## it moves. No rock and no defence for now.
 
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
+const CARBON := false                          # false, for now: what lives needs only water. Bodies are water, energy is only a number (no sugar), and the
+                                               # planet's carbon and oxygen take no part in life. true: as the rest of this file says
+const SUGAR_PART := 0.33                       # without carbon: building a unit of body still costs the energy of this much sugar
 const N := 4                                   # carbon (as CH2O), water, nitrogen (as NH3), rock: EvoSoil
 ## name, part of water, carbon atoms per nitrogen atom in the rest, what it is for
 const TISSUES := [
@@ -38,12 +41,16 @@ static func tissues(high: float, photo: float, moves: float) -> PackedFloat32Arr
 
 ## Whether bodies are made of this one for now: carbon and water; nitrogen when it is awake; no rock.
 static func uses(e: int) -> bool:
-	return e < 2 or (e == 2 and not Stuff.plain())
+	return e == 1 or (CARBON and (e == 0 or (e == 2 and not Stuff.plain())))
 
 
 ## The elements of a mix of tissues (sum 1). Without nitrogen all that isn't water is sugar.
 static func mix_of(t: PackedFloat32Array) -> PackedFloat32Array:
 	var out := PackedFloat32Array([0, 0, 0, 0])
+	if not CARBON:
+		for v in t:
+			out[1] += v
+		return out
 	for k in TISSUES.size():
 		var dry: float = 1.0 - TISSUES[k][1]
 		var n: float = dry / (TISSUES[k][2] + 1.0) if uses(2) else 0.0
@@ -66,17 +73,22 @@ static func roots(height: float) -> float:
 
 ## How much of rule photo_rate leaves make in this air.
 static func air_gives(co2: float) -> float:
-	return maxf(co2, 0.0) / (maxf(co2, 0.0) + HALF_AIR) * (USUAL_AIR + HALF_AIR) / USUAL_AIR
+	return 1.0 if not CARBON else maxf(co2, 0.0) / (maxf(co2, 0.0) + HALF_AIR) * (USUAL_AIR + HALF_AIR) / USUAL_AIR
 
 
 ## What a body spends, x this: with little oxygen in the air it gets less out of its sugar.
 static func breath(o2: float) -> float:
-	return 1.0 + 3.0 * (1.0 - clampf(o2 / AIR_NEEDS, 0.0, 1.0))
+	return 1.0 if not CARBON else 1.0 + 3.0 * (1.0 - clampf(o2 / AIR_NEEDS, 0.0, 1.0))
+
+
+## Sugar whose energy goes into a unit of a body with this much carbon.
+static func sugar_part(carbon: float) -> float:
+	return carbon if CARBON else SUGAR_PART
 
 
 ## Energy in the sugar built into a unit of this body.
 static func sugar_in(comp: PackedFloat32Array, rules: Dictionary) -> float:
-	return comp[0] * float(rules.get("sugar_energy", 4.0))
+	return sugar_part(comp[0]) * float(rules.get("sugar_energy", 4.0))
 
 
 ## The colour of a mix of tissues.
@@ -108,4 +120,5 @@ vec4 body_mix(float high, float photo, float moves) {
 	return t.x * %s + t.y * %s + t.z * %s + t.w * %s;
 }
 vec3 body_tint(vec4 t) { return t.x * %s + t.y * %s + t.z * %s + t.w * %s; }
-""" % ([WOOD_H] + Array(rows) + Array(hues))
+float sugar_part(vec4 comp) { return %s; }
+""" % ([WOOD_H] + Array(rows) + Array(hues) + ["comp.x" if CARBON else "%.4f" % SUGAR_PART])

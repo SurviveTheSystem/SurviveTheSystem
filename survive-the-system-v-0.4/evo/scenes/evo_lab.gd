@@ -91,6 +91,7 @@ var _brush_mat := StandardMaterial3D.new()
 var _dragging := false                         # left button held with a painting tool
 var _last_dab := Vector3.INF                   # where the brush last acted (while dragging)
 var _layer_box := VBoxContainer.new()          # legend, value under the mouse (layer on)
+var _depth_row := HBoxContainer.new()          # a planet's layer: of the top block, or of the whole column
 var _layer_card := PanelContainer.new()         # shown while a layer is on
 var _layer_name := Label.new()
 var _layer_btn := MenuButton.new()
@@ -278,6 +279,7 @@ func _process(delta: float) -> void:
 			v.visible = other == w and v.land == w.land and land_editor == null
 			v.scale = Vector3(w.size.x / v.world.n, 1.0, w.size.y / v.world.n) if v.world != null else Vector3.ONE
 	var mine := runner.planet(w)
+	loops_panel.use_rules(w.rules)
 	if mine != null and mine.gpu != null:
 		if loops_panel.gpu != mine.gpu:
 			loops_panel.follow(mine.gpu, mine.stuff)
@@ -1208,6 +1210,20 @@ func _build_layer_card(parent: Control) -> void:
 	lines.text = "cell borders"
 	lines.toggled.connect(func(on: bool): overlay.lines = on)
 	orow.add_child(lines)
+	_layer_box.add_child(_depth_row)
+	var depth := ButtonGroup.new()
+	for whole in [false, true]:
+		var b := Button.new()
+		b.text = "Whole depth" if whole else "Top block"
+		b.tooltip_text = ("Adds up all the blocks under each point, from the obsidian to the water's surface: groundwater, deep lakes, what is buried" if whole
+				else "The ground's top block, and what is on it")
+		b.toggle_mode = true
+		b.button_group = depth
+		b.button_pressed = whole == overlay.whole
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func(): overlay.whole = whole)
+		_depth_row.add_child(b)
 	# Legend: 0 [colour scale] max
 	var lrow := HBoxContainer.new()
 	_layer_box.add_child(lrow)
@@ -1241,8 +1257,10 @@ func _set_layer(k: int) -> void:
 	_layer_box.visible = k != 0
 	_layer_card.visible = k != 0
 	_layer_name.text = EvoOverlay.LAYERS[k][0]
+	_depth_row.visible = EvoOverlay.has_whole(k)
 	# The menu: the layer's name on it, and ticked in its list
-	_layer_btn.text = ("Layers" if k == 0 else EvoOverlay.LAYERS[k][0]) + "  ▾"
+	var short: String = "Layers" if k == 0 else String(EvoOverlay.LAYERS[k][0]).trim_prefix("Element: ")
+	_layer_btn.text = (short if short.length() <= 16 else short.left(15).strip_edges() + "…") + "  ▾"      # (the bar has little room; the card says it whole)
 	_layer_btn.get_popup().set_item_checked(0, k == 0)
 	for g in _layer_menus:
 		var pop: PopupMenu = _layer_menus[g]

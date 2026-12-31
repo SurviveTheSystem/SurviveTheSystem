@@ -482,6 +482,8 @@ static func faces(from: Array, side: float) -> Array:
 	var a: PackedInt32Array = from[0]
 	var c := PackedByteArray()                     # classes, with one block of border: 18 x 18 x 18
 	c.resize(5832)
+	var h := PackedByteArray()                     # ...the water in those that are water
+	h.resize(5832)
 	var k := -1
 	var last := 0
 	var last_c := 0
@@ -496,6 +498,8 @@ static func faces(from: Array, side: float) -> Array:
 					last_c = _class(b)
 				if last_c:
 					c[q + x] = last_c
+					if last_c == 1:
+						h[q + x] = mini(b >> 8 & 255, FULL)
 	for f in 6:
 		var o: PackedInt32Array = from[f + 1]
 		for v in 16:
@@ -510,6 +514,8 @@ static func faces(from: Array, side: float) -> Array:
 					4: to = u + 1 + 18 * (17 + 18 * (v + 1)); at_ = u + 256 * v
 					_: to = u + 1 + 18 * 18 * (v + 1); at_ = u + 16 * (15 + 16 * v)
 				c[to] = _class(o[at_]) if not o.is_empty() else (2 if f == 3 else 0)
+				if c[to] == 1:
+					h[to] = mini(o[at_] >> 8 & 255, FULL)
 	const STEP := [1, -1, 324, -324, 18, -18]
 	var sets: Array = []
 	for w in 2:
@@ -526,8 +532,12 @@ static func faces(from: Array, side: float) -> Array:
 					continue
 				if c[q + 1] == 2 and c[q - 1] == 2 and c[q + 324] == 2 and c[q - 324] == 2 and c[q + 18] == 2 and c[q - 18] == 2:
 					continue
+				# (how high the water stands here; full where there is more above)
+				var up := 0 if me == 2 else (FULL if c[q + 324] else h[q])
 				if me == 1 and c[q + 1] and c[q - 1] and c[q + 324] and c[q - 324] and c[q + 18] and c[q - 18]:
-					continue
+					# (all around is full, but the water beside may stand lower)
+					if not ((c[q + 1] == 1 and c[q + 325] == 0) or (c[q - 1] == 1 and c[q + 323] == 0) or (c[q + 18] == 1 and c[q + 342] == 0) or (c[q - 18] == 1 and c[q + 306] == 0)):
+						continue
 				var b := a[k]
 				var col := Color((b & 255) / 255.0, (b >> 8 & 255) / 255.0, (b >> 16 & 255) / 255.0, (b >> 24 & 255) / 255.0)
 				var tall := Vector3.ONE
@@ -539,12 +549,21 @@ static func faces(from: Array, side: float) -> Array:
 				if tall.y < 1.0 or (me == 1 and c[q + 324] == 0):
 					more = [0.98 if c[q - 1] == 2 else 0.0, 0.98 if c[q + 1] == 2 else 0.0, 0.98 if c[q - 18] == 2 else 0.0, 0.98 if c[q + 18] == 2 else 0.0]
 				for f in 6:
-					if c[q + STEP[f]] == 2 if me == 2 else c[q + STEP[f]] != 0:
-						continue
+					var to: int = q + STEP[f]
+					var low := 0.0                             # a side starts here: over the lower water beside it
+					if me == 2:
+						if c[to] == 2:
+							continue
+					elif c[to] != 0:
+						if f == 2 or f == 3 or c[to] == 2 or c[to + 324] != 0 or h[to] >= up:
+							continue
+						low = h[to] / float(FULL)
 					var v: int = s[0].size()
 					var o := Vector3(x, y, z)
 					for p in 4:
 						var at_c: Vector3 = o + CORNERS[f][p] * tall
+						if low > 0.0 and CORNERS[f][p].y < 0.5:
+							at_c.y = y + low
 						if f == 2:
 							at_c.x += more[1] if CORNERS[2][p].x > 0.5 else -more[0]
 							at_c.z += more[3] if CORNERS[2][p].z > 0.5 else -more[2]

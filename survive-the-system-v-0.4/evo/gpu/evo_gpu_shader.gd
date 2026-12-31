@@ -1361,7 +1361,7 @@ void k_metab_request(int i) {
 	rng_seed(i, 78);
 	sugar(here, 0, gain / P[P_SUGAR]);
 	vec4 comp = comp_of(o);
-	float dear = max(comp.x * P[P_SUGAR] + fixing(here, comp.z), 1e-6);   // (energy: the sugar that becomes body)
+	float dear = max(sugar_part(comp) * P[P_SUGAR] + fixing(here, comp.z), 1e-6);   // (energy: the sugar that becomes body)
 	float sreq = 0.0, g = 0.0;
 	// healing wanted (bitten: back to its life stage's body; it takes the soil's answer in
 	// K_METAB_APPLY)
@@ -1432,10 +1432,9 @@ void k_metab_apply(int i) {
 	rng_seed(i, 77);
 	float e = af(i, F_ENERGY);
 	{
-		float v = min(g * comp.x, max(e, 0.0) / P[P_SUGAR]);      // (its sugar)
-		el.x += v; added += v;
+		float v = min(g * sugar_part(comp), max(e, 0.0) / P[P_SUGAR]);      // (its sugar)
 		e -= v * P[P_SUGAR];
-		sugar(c, 1, -v);
+		if (comp.x > 0.0) { el.x += v; added += v; sugar(c, 1, -v); }
 		e -= min(fixing(c, g * comp.z), max(e, 0.0));   // (burnt)
 	}
 	for (int k = 1; k < NE; k++) {
@@ -2041,7 +2040,7 @@ void k_draw(int i, int still) {
 		ch = bd.y;
 	}
 	vec3 q = pos_of(i);
-	vec3 col = vec3(0.45);
+	vec3 col = vec3(0.34, 0.19, 0.09);              // dead: brown
 	if (st == ALIVE && pc.f0 < -3.5) {              // by clade (-4): its code
 		int c = ai(i, I_CLADE);
 		col = clade_colour(c >= 0 && c < CLADE_MAX ? CL[CLD + c] : -1.0);

@@ -1,7 +1,7 @@
 class_name EvoView
 extends Node3D
 ## Draws one world: one instance per agent, sized by its body, coloured by its tissues
-## (EvoBody: leaves green, wood brown...), corpses grey. (`style`: as real trees or pixel art, EvoLook.) Each agent is one quad facing the camera
+## (EvoBody: leaves green, wood brown...), corpses dark brown. (`style`: as real trees or pixel art, EvoLook.) Each agent is one quad facing the camera
 ## (billboard), drawn as a shaded disc (or a square): 2 triangles each, so hundreds of
 ## thousands stay cheap. Options (Settings > Rendering): billboard upright (turns around Y
 ## only), round or square, lit or flat colours, size, which layers show.
@@ -871,9 +871,9 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 		_buf[o] = sw; _buf[o + 1] = 0.0; _buf[o + 2] = 0.0; _buf[o + 3] = q.x
 		_buf[o + 4] = cw; _buf[o + 5] = sh; _buf[o + 6] = ch; _buf[o + 7] = q.y + sh * 0.5
 		_buf[o + 8] = 0.0; _buf[o + 9] = 0.0; _buf[o + 10] = sw; _buf[o + 11] = q.z
-		var r := 0.45
-		var g := 0.45
-		var b := 0.45
+		var r := 0.34                             # (dead: brown)
+		var g := 0.19
+		var b := 0.09
 		if st == EvoPopulation.ALIVE:
 			var hue: Color = Body.tint(Body.tissues_at(p.life, (i * EvoRegistry.MAX_STAGES + maxi(p.nstages[i], 1) - 1) * G))
 			r = hue.r                             # (its tissues: EvoBody)

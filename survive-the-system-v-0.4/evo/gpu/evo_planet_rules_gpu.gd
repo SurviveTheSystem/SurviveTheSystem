@@ -31,12 +31,15 @@ const HAND := 15
 const TRADE := 16
 const MOIST := 17
 const TIDY := 18
+const WHOLE := 19
 const GIVEN := 64                              # in `air`: units put in (less those taken out) by hand, per slot, from here
 enum { UP, DOWN, SMOOTH, FLATTEN, ADD, TAKE, GAS, MIX }      # what a hand does
 const PARTS := 6                               # of a tally: open water, ground, dead matter, plants, air; and what came by hand
 const KEPT := ["blocks", "salt", "seen", "air", "ground", "plants"]      # what a moment is made of
 const COUNTS := 100                            # in `air`: how often each reaction was done, from here, and each move (RAIN ... SAND in the shader)
-const COUNTED := 48
+const COUNTED := 56
+const FLOWS := {32: "flow_rain", 53: "flow_rain", 45: "flow_ground_dries", 46: "flow_sea_dries", 47: "flow_leaves", 48: "flow_roots", 49: "flow_soaks", 50: "flow_springs",
+		51: "flow_dead_dry", 43: "flow_rot", 41: "flow_humus", 42: "flow_humus_rots", 37: "flow_gas_in", 38: "flow_gas_out"}      # per count: the world's rule that says how fast it goes, x its usual speed
 const ROT_K := 10.0                            # K more: things rot twice as fast (as on Earth)
 const OXY_EARTH := 1400000                     # 100 % there: its water holds a good part of the carbon, so life makes less oxygen
 
@@ -46,6 +49,8 @@ var warmth := 0.0                              # K, now
 var boils := false                             # the sea boils: no rain
 var rot := 1.0                                 # how fast dead matter rots on and in the ground, x this (a world of the lab: its rule rot_speed)
 var humus := 0.1                               # part of what rots in the ground that becomes humus instead of gas (rule humus)
+var _flows := PackedInt32Array()               # per count: its speed, in thousandths; and where they are in the book
+var _flow_at := 0
 var ice := false                               # the sea is frozen, for now
 var heat := 0.25                               # blocks brought up per step
 
@@ -90,14 +95,28 @@ func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
 	_make("shape", cols * 16)
 	_make("edits", EDITS * 64)
 	var b: PackedByteArray = stuff.book()
+	_flow_at = b.size()
+	_flows.resize(COUNTED)
+	_flows.fill(1000)
+	b.append_array(_flows.to_byte_array())
 	_buf.book = rd.storage_buffer_create(b.size(), b)
 	_buf.seen = rd.storage_buffer_create(bytes.size(), bytes)
-	_make("top", cols * 20)
+	_make("top", cols * 56)                        # (peek: 24, then whole: 32)
 	_make("sums", PARTS * Stuff.ALL * 4)
 	_make("salt", bytes.size())
 	_make("owed", cols * 4)
 	_make("roots", cols / 16 * 64)
 	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen", "top", "sums", "owed", "salt", "roots"]
+
+
+## How fast each step of the cycles goes: a world's rules (FLOWS).
+func flow(rules: Dictionary) -> void:
+	var now := _flows.duplicate()
+	for k in FLOWS:
+		now[k] = roundi(clampf(float(rules.get(FLOWS[k], 1.0)), 0.0, 1000.0) * 1000.0)
+	if now != _flows:
+		_flows = now
+		rd.buffer_update(_buf.book, _flow_at, _flows.size() * 4, _flows.to_byte_array())
 
 
 ## (After each step's rain: a volcano, each in turn.)
@@ -166,7 +185,7 @@ func moisten() -> void:
 
 
 ## What the ground's top block holds in each column (then: called with EvoLand's units, and the water of
-## the block on it, 4 bytes per column, and what water carries there: slots 20-23, a byte each). Nothing if the last such question isn't back.
+## the block on it, 4 bytes per column, what water carries there: slots 20-23, a byte each, and the dead matter lying there: 4 bytes, all of it, then only its water). Nothing if the last such question isn't back.
 func peek(then: Callable) -> void:
 	if _asked.has("top"):
 		return
@@ -174,10 +193,28 @@ func peek(then: Callable) -> void:
 	_go(cl, COLUMNS, 1)
 	_go(cl, PEEK)
 	rd.compute_list_end()
-	ask("top", func(b: PackedByteArray):
+	_asked.top = true
+	var part: int = world.n * world.n * 4
+	rd.buffer_get_data_async(_buf.top, func(b: PackedByteArray):
+		_asked.erase("top")
 		if then.is_valid():
-			var part := b.size() / 5
-			then.call(b.slice(0, part * 3), b.slice(part * 3, part * 4), b.slice(part * 4)))
+			then.call(b.slice(0, part * 3), b.slice(part * 3, part * 4), b.slice(part * 4, part * 5), b.slice(part * 5)), 0, part * 6)
+
+
+## What each whole column holds, from the obsidian up to the water's surface (then: called with EvoLand.whole). Nothing if the
+## last such question isn't back.
+func whole(then: Callable) -> void:
+	if _asked.has("whole"):
+		return
+	_asked.whole = true
+	var cl := _begin()
+	_go(cl, WHOLE)
+	rd.compute_list_end()
+	var part: int = world.n * world.n * 4
+	rd.buffer_get_data_async(_buf.top, func(b: PackedByteArray):
+		_asked.erase("whole")
+		if then.is_valid():
+			then.call(b), part * 6, part * 8)
 
 
 ## Units of everything there is now, per part of the planet (PARTS) and slot (then: called with them), all
@@ -317,7 +354,8 @@ func ask_block(p: Vector3i, then: Callable) -> void:
 
 
 ## Block p and what is around it (then: called with {block: its 12 amounts, salt: the 4 its water carries; on, on_salt: the
-## same of the block over it; dead: the 12 amounts lying on the ground there; ground: the ground's top block}).
+## same of the block over it; dead: the 12 amounts lying on the ground there; ground: the ground's top block;
+## water: units in this whole column, [open, in the ground's top block, the most that block holds, in the ground below]}).
 ## Nothing if the last such question isn't back.
 func ask_tile(p: Vector3i, then: Callable) -> void:
 	if _asked.has("tile"):
@@ -328,16 +366,41 @@ func ask_tile(p: Vector3i, then: Callable) -> void:
 	if p.y + 1 < world.high:
 		var up := _index(p + Vector3i(0, 1, 0))
 		parts.append_array([["on", "blocks", up * 12, 12], ["on_salt", "salt", up * 4, 4]])
+	for y in range(0, world.high, 16):               # (the whole column: a part of each cube)
+		parts.append([y, "blocks", _index(Vector3i(p.x, y, p.z)) * 12, 15 * 3072 + 12])
 	for x in parts:
 		rd.buffer_get_data_async(_buf[x[1]], func(d: PackedByteArray):
-			got[x[0]] = PackedInt32Array(Array(d)) if x[1] != "ground" else d.to_int32_array()
+			got[x[0]] = d if x[0] is int else PackedInt32Array(Array(d)) if x[1] != "ground" else d.to_int32_array()
 			if got.size() < parts.size():
 				return
 			_asked.erase("tile")
 			got.ground = got.dead[12]
 			got.dead = got.dead.slice(0, 12)
+			got.water = _column(got)
 			if then.is_valid():
 				then.call(got), x[2], x[3])
+
+
+## The water of a column, from the parts ask_tile read.
+func _column(got: Dictionary) -> Array:
+	var out := [0, 0, 0, 0]
+	var under := false                             # (from the top down: the ground is reached)
+	for y in range(world.high - 1, -1, -1):
+		var d: PackedByteArray = got[y & ~15]
+		var o := (y & 15) * 3072
+		var all := 0
+		for s in 12:
+			all += d[o + s]
+		var w := d[o + 1]
+		if all - w < 60:
+			out[3 if under else 0] += w
+		elif under:
+			out[3] += w
+		else:
+			under = true
+			out[1] = w
+			out[2] = maxi(200 - all + w, 0)
+	return out
 
 
 func _index(p: Vector3i) -> int:
@@ -422,8 +485,8 @@ const int S = 24;                             // a plant: 0 state (0 none, 1 liv
                                               // 4 store, sea, body, shell, 8 energy at hand, 9 mix x 4, 13 adult (units), 14 slender, 15 roots (m), 16 seed (units), 17 kin colour, 18 phosphate, 19 fixes nitrogen?
 const int G = 14, NB = 12, NS = 24;             // numbers per column, slots of blocks, all slots (12-19 gases, 20-23 dissolved)
 const int NR = 19;                            // reactions. Then in the book: their energies, 4 hardnesses, SAYS (shells?, what they are made from, light's gas, phosphate's slot, ten cycles?, obsidian?, one rock?)...
-const int ENERGY = NR * NS, HARD = ENERGY + NR, SAYS = HARD + 4, KINDS_ = SAYS + 8, LOOKS = KINDS_ + 72, WEARS = LOOKS + 6;
-const int COUNT = 100, RAIN = 32, ROOTS = 33, DEATH = 34, WASH = 35, RISE = 36, SOAK = 37, FIZZ = 38, SAND = 39, LEACH = 40, HUMUS = 41, OLD = 42, ROTS = 43, DIES = 44;      // in air: how often each reaction, and these moves
+const int ENERGY = NR * NS, HARD = ENERGY + NR, SAYS = HARD + 4, KINDS_ = SAYS + 8, LOOKS = KINDS_ + 72, WEARS = LOOKS + 6, FLOW = WEARS + 12;
+const int COUNT = 100, RAIN = 32, ROOTS = 33, DEATH = 34, WASH = 35, RISE = 36, SOAK = 37, FIZZ = 38, SAND = 39, LEACH = 40, HUMUS = 41, OLD = 42, ROTS = 43, DIES = 44, DRY_G = 45, DRY_W = 46, LEAF = 47, DRINK = 48, SOAK_IN = 49, SPRING = 50, DEAD_DRY = 51, DROP = 52, RAIN_G = 53;      // in air: how often each reaction, and these moves
 const int LIGHT = 0, USE = 1, BUILD = 2, ROT = 3, HARDEN = 4, CRUMBLE = 5, WEATHER = 6, MELT = 7, FUME = 8, SMOKE = 9, SINK = 10, RUST = 11, FEED = 12, FREE = 13, FLASH = 14, DISSOLVE = 15, CRUST = 16, NITRIFY = 17, EAT = 18;
 const int ACID = 9, AMMONIA = 10, H2S = 15, NITRATE = 22;
 const float MAKING = 0.2;                     // store used up per unit of living matter made of sugar (plain)
@@ -451,6 +514,9 @@ struct U { ivec4 a, b, c; };                   // a: store, sea, living matter, 
 
 ivec4 un(uint b) { return ivec4(b & 255u, b >> 8 & 255u, b >> 16 & 255u, b >> 24); }
 uint pk(ivec4 u) { return uint(u.x) | uint(u.y) << 8 | uint(u.z) << 16 | uint(u.w) << 24; }
+float speed(int k) { return float(book[FLOW + k]) * 0.001; }     // how fast move k goes, x its usual speed (EvoPlanetRulesGpu.flow)
+int times(int n, int k) { return book[FLOW + k] == 1000 ? n : some(float(n) * speed(k)); }
+void moved(int k, int n) { if (n != 0) atomicAdd(air[COUNT + k], n); }
 int sum(ivec4 u) { return u.x + u.y + u.z + u.w; }
 U get(int i) { return U(un(blk[i * 3]), un(blk[i * 3 + 1]), un(blk[i * 3 + 2])); }
 int bytes(uint v) { v = (v & 0xFF00FFu) + (v >> 8 & 0xFF00FFu); return int((v & 0xFFFFu) + (v >> 16)); }
@@ -569,7 +635,8 @@ void upright() {
 			wash(WA, WB, 1, 1);                          // (and what the water left when it dried)
 		} else {
 			int w = A.a.y;
-			carry(A, B, min(A.a.y, sb ? min(room, 3) : room));
+			carry(A, B, min(A.a.y, sb ? min(room, times(3, SOAK_IN)) : room));
+			if (sb) moved(SOAK_IN, w - A.a.y);
 			wash(WA, WB, w - A.a.y, w);
 			if (!again && sb && !plain() && A.a.y > 20 && B.a.z > 0 && rnd() < 0.0002 * float(B.a.z) && all(A) < FULL) { B.a.z--; A.a.z++; }
 			if (!again && book[SAYS + 4] == 1 && sb && A.c.y > 0 && all(B) < FULL && rnd() < 0.03) { A.c.y--; B.c.y++; }     // acid goes into the mud
@@ -599,7 +666,10 @@ void upright() {
 			if (k == 4 && rock_stays()) k = -1;
 			if (k >= 0) { more(B, k, -1); more(A, k, 1); }
 		}
-	} else if (A.a.y > hold(A) && room > 0) { wash(WA, WB, 1, A.a.y); A.a.y--; B.a.y++; }
+	} else if (A.a.y > hold(A) && room > 0) {
+		int t = min(min(times(1, SPRING), room), A.a.y - hold(A));
+		wash(WA, WB, t, A.a.y); A.a.y -= t; B.a.y += t; moved(SPRING, t);
+	}
 	if (WA != WB) spread(WA, WB, A.a.y, B.a.y, !sa && !sb ? 0.5 : 0.05);
 	if (!same(A, A0)) put(hi, ia, A0, A);
 	if (!same(B, B0)) put(lo, ib, B0, B);
@@ -641,8 +711,8 @@ void side() {
 		}
 	} else if (rnd() < 0.4) {
 		if (sb) { U t = A; A = B; B = t; }                // A: the ground, B: open
-		if (B.a.y > 0 && all(A) < FULL && A.a.y < cap(A) - 2) carry(B, A, 1);
-		else if (A.a.y >= cap(A) - 2 && A.a.y > max(B.a.y, 4) && all(B) < FULL) { A.a.y--; B.a.y++; }     // a spring
+		if (B.a.y > 0 && all(A) < FULL && A.a.y < cap(A) - 2) { int t = min(min(times(1, SOAK_IN), B.a.y), cap(A) - 2 - A.a.y); carry(B, A, t); moved(SOAK_IN, t); }
+		else if (A.a.y >= cap(A) - 2 && A.a.y > max(B.a.y, 4) && all(B) < FULL) { int t = min(min(times(1, SPRING), FULL - all(B)), A.a.y - max(B.a.y, 4)); A.a.y -= t; B.a.y += t; moved(SPRING, t); }     // a spring
 		if (sb) { U t = A; A = B; B = t; }
 	}
 	if (wa > A.a.y) wash(WA, WB, wa - A.a.y, wa);
@@ -693,6 +763,7 @@ U close_(int V[12]) { return U(ivec4(V[0], V[1], V[2], V[3]), ivec4(V[4], V[5], 
 
 // Dead matter rots: the same reaction as the living's, counted apart.
 int rots_(int n, inout int V[12]) {
+	n = times(n, ROTS);
 	int did = react(USE, n, V);
 	if (did > 0) { atomicAdd(air[COUNT + USE], -did); atomicAdd(air[COUNT + ROTS], did); }
 	return did;
@@ -701,9 +772,9 @@ int rots_(int n, inout int V[12]) {
 void rot_in(inout int V[12], float fast) {
 	float keep = float(p.b) * 0.001;
 	int did = rots_(min(some(0.0006 * SOIL_ROTS * float(V[0]) * fast), V[0]), V);
-	int h = min(some(float(did) * keep / max(1.0 - keep, 0.05)), V[0]);
+	int h = min(some(float(did) * keep / max(1.0 - keep, 0.05) * speed(HUMUS)), V[0]);
 	if (h > 0) { V[0] -= h; V[2] += h; atomicAdd(air[COUNT + HUMUS], h); }
-	int n = min(some(0.0006 * SOIL_ROTS * HUMUS_ROTS * float(V[2]) * fast), V[2]);
+	int n = min(some(0.0006 * SOIL_ROTS * HUMUS_ROTS * float(V[2]) * fast * speed(OLD)), V[2]);
 	if (n <= 0) return;
 	V[2] -= n; V[0] += n;                                  // (the same atoms as sugar)
 	did = react(USE, n, V);
@@ -726,7 +797,7 @@ void shed(ivec3 c) {
 
 // Room for reaction k in a block: if it needs some, water dries up from it.
 bool fits(int k, inout int V[12]) {
-	for (int t = 0; t < 8 && count(V) + grows(k) > FULL && V[1] > 0; t++) { V[1]--; atomicAdd(air[1], 1); }
+	for (int t = 0; t < 8 && count(V) + grows(k) > FULL && V[1] > 0; t++) { V[1]--; atomicAdd(air[1], 1); moved(DRY_G, 1); }
 	return count(V) + grows(k) <= FULL;
 }
 
@@ -736,7 +807,7 @@ void trade(inout int V[12], inout ivec4 W, bool ground_, bool open_to_air) {
 	float w = float(V[1]) / float(FULL);
 	if (open_to_air) {
 		float full = min(8.0 * float(max(air[13], 0)) / (3e6 * SHARE) * float(air[59]) / 1000.0 * (ground_ ? 8.0 : 1.0), 250.0) * w;
-		int v = some(abs(full - float(W.x)) * 0.2);
+		int v = some(abs(full - float(W.x)) * 0.2 * speed(full > float(W.x) ? SOAK : FIZZ));
 		if (full > float(W.x)) { v = from_air(13, min(v, 255 - W.x)); W.x += v; atomicAdd(air[COUNT + SOAK], v); }
 		else { v = min(v, W.x); W.x -= v; atomicAdd(air[13], v); atomicAdd(air[COUNT + FIZZ], v); }
 	}
@@ -777,8 +848,9 @@ void columns() {
 	dr *= float(air[61]) / 1000.0;                         // (the warmer, the faster)
 	float full_ = air[63] > 0 ? float(max(air[1], 0)) / float(air[63]) : 0.0;     // how full of vapour the air is
 	dr *= max(1.0 - full_, 0.0);
-	int e = min(some(dr), T.a.y);
-	if (e > 0) { T.a.y -= e; atomicAdd(air[1], e); }
+	int dries = solid(T) ? DRY_G : DRY_W;
+	int e = min(some(dr * speed(dries)), T.a.y);
+	if (e > 0) { T.a.y -= e; atomicAdd(air[1], e); moved(dries, e); }
 	// What lived and lies in the ground, or in the sea, reacts slowly
 	bool ten = book[SAYS + 4] == 1;
 	if (T.a.x + T.a.z + T.a.w > 0 || ten) {
@@ -899,7 +971,7 @@ void columns() {
 	float cloud = cloud_at(w, float(p.tick));
 	float soon = air[63] > 0 ? 8.0 : 1.0;                  // (air with a limit: vapour comes down sooner, so as much rain with less of it)
 	float rain = float(max(air[1], 0)) * soon * max(full_, 1.0) * 0.012 / float(p.n * p.n) * 4.0 * cloud * (0.4 + 2.0 * float(g) / float(p.high));
-	int r = air[62] == 1 ? 0 : from_air(1, min(some(rain), 40));     // (no rain while water boils)
+	int r = air[62] == 1 ? 0 : from_air(1, min(some(rain * speed(RAIN)), int(40.0 * max(speed(RAIN), 1.0))));     // (no rain while water boils)
 	if (r > 0) {
 		ivec3 k = q;                                          // (into the ground's own block. When it is full: no more, it falls elsewhere. Only rock and obsidian, which hold none, get it on them)
 		int in_ = 0;
@@ -914,6 +986,7 @@ void columns() {
 			if (t <= 0) continue;
 			K.a.y += t; in_ += t; k = to;
 			put(to, ik, K0, K);
+			if (solid(K0)) moved(RAIN_G, t);
 		}
 		if (in_ < r) atomicAdd(air[1], r - in_);
 		if (in_ > 0) {
@@ -953,12 +1026,12 @@ void columns() {
 	react(ROT, some(float(L[2]) * rate * 0.5 / float(max(-book[ROT * NS + 2], 1))), L, WD);
 	if (ten) salt[ig] = pk(WD);
 	for (int k = 0; k < NB; k++) {
-		if (k == 1) { int v = min(some(float(L[1]) * rate * 2.0), L[1]); L[1] -= v; atomicAdd(air[1], v); continue; }
+		if (k == 1) { int v = min(some(float(L[1]) * rate * 2.0 * speed(DEAD_DRY)), L[1]); L[1] -= v; atomicAdd(air[1], v); moved(DEAD_DRY, v); continue; }
 		int v = min(some(float(L[k]) * rate * (k == 0 ? 0.15 : (k == 2 ? 0.5 : 1.0))), L[k]);
 		int room = FULL;
 		for (int s = 0; s < NB; s++) room -= V[s];
 		int out_ = clamp(v - room, 0, V[1]);                  // (soaked ground: it takes the place of water)
-		V[1] -= out_; atomicAdd(air[1], out_);
+		V[1] -= out_; atomicAdd(air[1], out_); moved(DRY_G, out_);
 		v = min(v, room + out_);
 		L[k] -= v; V[k] += v;
 	}
@@ -1034,7 +1107,7 @@ bool nitrate(ivec3 q) {
 	return false;
 }
 
-void to_dead(int col, int k, int v) { if (v != 0 && (k == 0 || k == 2)) atomicAdd(air[COUNT + DIES], v); if (v != 0) atomicAdd(ground[col * G + (k == 2 && plain() ? 0 : k)], v); }
+void to_dead(int col, int k, int v) { if (v != 0 && (k == 0 || k == 2)) atomicAdd(air[COUNT + DIES], v); if (k == 1) moved(DROP, v); if (v != 0) atomicAdd(ground[col * G + (k == 2 && plain() ? 0 : k)], v); }
 
 void life() {
 	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
@@ -1130,7 +1203,7 @@ void life() {
 				V[ore] += t; work += float(t) * each;
 			}
 		}
-		atomicAdd(air[1], drunk);
+		atomicAdd(air[1], drunk); moved(LEAF, drunk);
 		float fed = thirst == 0 ? 1.0 : float(drunk) / float(thirst);
 		// What isn't there ready is made, and paid with the store
 		if (plain() && want.z > 0) {                                // (its own sugar becomes living matter)
@@ -1334,6 +1407,23 @@ void peek() {
 		W = max(W, un(salt[j]));
 	}
 	tops[col + 4 * all_] = pk(W);
+	tops[col + 5 * all_] = uint(clamp(ground[col * G] + ground[col * G + 1] + ground[col * G + 2], 0, 255)) | uint(clamp(ground[col * G + 1], 0, 255)) << 8;      // (and the water of what died)
+}
+
+// All that each column holds: slots 0-11, then what is dissolved (20-23), two in a number.
+void whole() {
+	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	int v[16];
+	for (int s = 0; s < 16; s++) v[s] = 0;
+	for (int y = 0; y < p.high; y++) {
+		int i = at(ivec3(c.x, y, c.y));
+		if ((blk[i * 3] | blk[i * 3 + 1] | blk[i * 3 + 2] | salt[i]) == 0u) continue;
+		U u = get(i);
+		ivec4 W = un(salt[i]);
+		for (int s = 0; s < 4; s++) { v[s] += u.a[s]; v[4 + s] += u.b[s]; v[8 + s] += u.c[s]; v[12 + s] += W[s]; }
+	}
+	int all_ = p.n * p.n, col = c.x + p.n * c.y;
+	for (int k = 0; k < 8; k++) tops[col + (6 + k) * all_] = uint(min(v[2 * k], 65535)) | uint(min(v[2 * k + 1], 65535)) << 16;
 }
 
 // Everything, counted.
@@ -1774,6 +1864,8 @@ void volcano() {
 }
 
 // The roots of the world's own plants, per patch: 4 x 4 columns, 4 blocks deep. Whole reactions of the planet, so its
+// thirst: water the leaves could use (what they take is `damp`); it comes back as the water within the roots' reach, up to that.
+// ask < 0, of water: the roots have too much ready, it goes back into the ground. drank: what went into bodies, to be counted.
 // cycles count them: carbon is caught as in its own plants, nitrogen comes from ammonia first, then from nitrate.
 void trade_roots() {
 	int side = p.n / 4;
@@ -1799,7 +1891,7 @@ void trade_roots() {
 			U u = get(i), u0 = u;
 			if (solid(u) && !glass(u) && dry(u) + v <= 190) {
 				int over = max(all(u) + v - FULL, 0);         // (it takes the place of water)
-				u.a.y -= over; u.a.x += v; atomicAdd(air[1], over);
+				u.a.y -= over; u.a.x += v; atomicAdd(air[1], over); moved(DRY_G, over);
 				put(rc, i, u0, u);
 				atomicAdd(air[COUNT + DIES], v);
 				v = 0;
@@ -1820,13 +1912,27 @@ void trade_roots() {
 	int fix = roots_[o + 11] > 0 ? some(p.part * float(land) / 4.0) : 0, fixed_ = 0;   // (four at a time)
 	int melt = some(float(p.a) * 0.001 * float(land));
 	int sugar = roots_[o + 8], damp = roots_[o + 9], gross = roots_[o + 10], made = 0, wetted = 0;
+	int thirst = roots_[o + 14], found = 0;
+	moved(DRINK, roots_[o + 15]);
+	int spare = max(-ask[1], 0);
+	ask[1] = max(ask[1], 0);
+	for (int q = 0; q < 16 && spare > 0; q++) {
+		int h = (first + q) & 15, left = 16 - q;
+		ivec2 c = k * 4 + ivec2(h & 3, h >> 2);
+		ivec3 b = ivec3(c.x, ground[(c.x + p.n * c.y) * G + NB], c.y);
+		int i = at(b);
+		U u = get(i), u0 = u;
+		int t = b.y < 1 || !solid(u) || glass(u) ? 0 : clamp((spare + left - 1) / left, 0, FULL - all(u));
+		if (t > 0) { u.a.y += t; spare -= t; put(b, i, u0, u); }
+	}
+	if (spare > 0) atomicAdd(ground[(k.x * 4 + p.n * k.y * 4) * G + 1], spare);      // (no room: it lies there, and dries)
 	if (sugar < 0) {                                         // the living burnt it: CH2O + O2 -> CO2 + H2O, breathed out
 		int t = from_air(12, -sugar);
 		atomicAdd(air[13], t); atomicAdd(air[1], t); atomicAdd(air[COUNT + USE], t);
 		made = -t; sugar = 0;
 	}
 	for (int d = 0; d < 4; d++) for (int q = 0; q < 16; q++) {
-		if (ask[0] + ask[1] + ask[2] + ask[3] + sugar + damp <= 0) break;
+		if (ask[0] + ask[1] + ask[2] + ask[3] + sugar + damp <= 0 && found >= thirst) break;
 		int h = (first + q * 5) & 15;
 		ivec2 c = k * 4 + ivec2(h & 3, h >> 2);
 		ivec3 b = ivec3(c.x, ground[(c.x + p.n * c.y) * G + NB] - d, c.y);
@@ -1838,6 +1944,7 @@ void trade_roots() {
 		open_(u, V);
 		ivec4 W = un(salt[i]);
 		int keep = max((FULL - dry(u)) / 10, 1);             // (water it holds too tightly)
+		found += max(V[1] - keep, 0);
 		int part = 1 + (ask[0] + ask[1] + sugar + damp) / 8;  // (not all from one block)
 		int t = min(ask[2], V[AMMONIA]);
 		if (t > 0) { V[AMMONIA] -= t; got[2] += t; ask[2] -= t; atomicAdd(air[COUNT + EAT], some(float(t) * 0.5)); }
@@ -1855,7 +1962,7 @@ void trade_roots() {
 		t = min(min(sugar, part), V[1] - keep);
 		if (t > 0) { t = react(LIGHT, t, V); V[0] -= t; made += t; sugar -= t; }      // (the leaves have it)
 		t = min(min(damp, part), V[1] - keep);
-		if (t > 0) { V[1] -= t; atomicAdd(air[1], t); wetted += t; damp -= t; }
+		if (t > 0) { V[1] -= t; atomicAdd(air[1], t); moved(LEAF, t); wetted += t; damp -= t; }
 		t = min(min(ask[0], part), V[1] - keep);
 		if (t > 0) { t = react(LIGHT, t, V); V[0] -= t; got[0] += t; ask[0] -= t; }
 		if (ask[2] >= 4 && fix > 0 && V[1] - keep >= 6) {    // what lives on the roots takes it from the air, for sugar: the plants
@@ -1872,7 +1979,7 @@ void trade_roots() {
 		salt[i] = pk(W);
 	}
 	for (int e = 0; e < 4; e++) roots_[o + e] = got[e];
-	roots_[o + 8] = wet; roots_[o + 9] = made; roots_[o + 10] = wetted; roots_[o + 11] = fixed_;
+	roots_[o + 8] = wet; roots_[o + 9] = made; roots_[o + 10] = wetted; roots_[o + 11] = fixed_; roots_[o + 14] = min(found, thirst);
 	gross -= max(made, 0);                                   // (made and burnt again since: both count)
 	if (gross > 0) { atomicAdd(air[COUNT + LIGHT], gross); atomicAdd(air[COUNT + USE], gross); }
 }
@@ -1898,6 +2005,7 @@ void main() {
 		case 16: trade_roots(); break;
 		case 17: moisten(); break;
 		case 18: tidy(); break;
+		case 19: whole(); break;
 	}
 }
 """

@@ -51,6 +51,7 @@ void fragment() {
 		c *= 1.0 - 0.45 * u.g / max(200.0 - dry, 20.0);          // wet: darker
 		if (u.a > 254.0 && u.r < 1.0) c = vec3(0.07, 0.06, 0.09);      // obsidian
 		if (ice) c = vec3(0.80, 0.90, 0.96);
+		//LITTER
 	} else {
 		float v = ice ? (look == 1 ? 1.0 : 0.0) : (look == 1 ? u.g / 100.0 : look == 2 ? u.r / 60.0 : look == 3 ? u.b / 30.0 : shell ? 1.0 : 0.0);
 		c = mix(vec3(0.05, 0.14, 0.25), vec3(0.72, 0.83, 0.96), clamp(v, 0.0, 1.0));

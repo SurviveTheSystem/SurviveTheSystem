@@ -1,15 +1,16 @@
 extends PanelContainer
 ## What the block under the mouse is made of, beside the mouse: its compounds, what its water has dissolved, and
-## the water on it. The block stands out on the planet (EvoPlanetView.mark).
+## all the water there, on the ground and in it. The block stands out on the planet (EvoPlanetView.mark).
 
 const Land := preload("res://evo/core/evo_land.gd")
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const View := preload("res://evo/view/evo_planet_view.gd")
 const EVERY := 0.2                             # seconds between two looks at the same block
+const WEIGHS := [1.0, 12.0, 14.0, 16.0, 28.1, 55.8, 40.1, 32.1, 31.0]      # an atom of each of EARTH's elements, as in reality
 const CARRIED := ["carbon gas", "calcium", "nitrate", "silica"]      # slots 20-23
 
 var formula := Callable()                      # slot -> its formula
-var told := {}                                 # the last answer: EvoPlanetRulesGpu.ask_tile, with `at` (the block) and `deep` (m of water on it)
+var told := {}                                 # the last answer: EvoPlanetRulesGpu.ask_tile, with `at` (the block)
 var _text := Label.new()
 var _wait := 0.0
 var _at := View.NOWHERE
@@ -42,7 +43,6 @@ func tend(planet: Node3D, p: Vector3i, mouse: Vector2, d: float) -> void:
 			if planet.gpu != g or p != _at:
 				return
 			got.at = p
-			got.deep = planet.water_over(p) if p.y == got.ground else 0.0
 			told = got
 			_text.text = tell(got)
 			reset_size()
@@ -58,9 +58,18 @@ func tell(g: Dictionary) -> String:
 	var u: PackedInt32Array = g.block
 	var out := PackedStringArray()
 	var top: bool = g.at.y == g.ground
-	out.append("%s, %d m above the obsidian" % ["Ground" if top else "Block in the slope", g.at.y])
-	if g.deep > 0.05:
-		out.append("Water on it: %.1f m deep%s" % [g.deep, _with(g.get("on_salt", PackedInt32Array([0, 0, 0, 0])))])
+	var units := 0
+	for v in u:
+		units += v
+	var open: bool = units - u[Stuff.SEA] < 60        # (no ground: water, or ice)
+	out.append("%s, %d m above the obsidian" % ["Water" if open else "Ground" if top else "Block in the slope", g.at.y])
+	var wet: Array = g.water
+	if wet[0] + wet[1] + wet[3] > 0:
+		out.append("Water in this tile, all the way down: %d" % (wet[0] + wet[1] + wet[3]))
+		if wet[0] > 0:
+			out.append("%6d  open water, %.2f m deep%s" % [wet[0], wet[0] / float(Land.FULL), "" if open else _with(g.get("on_salt", PackedInt32Array([0, 0, 0, 0])))])
+		out.append("%6d  in the ground's top block (it can hold %d)" % [wet[1], wet[2]])
+		out.append("%6d  in the ground below it" % wet[3])
 	if u[Stuff.GLASS] > Land.FULL / 2:
 		out.append("Obsidian: the planet's floor, no element in it")
 		return "\n".join(out)
@@ -74,13 +83,14 @@ func tell(g: Dictionary) -> String:
 		full += u[s]
 		list.append([u[s], s])
 		for e in Stuff.EARTH_HAS[s].size():
-			var w: float = u[s] * Stuff.EARTH_HAS[s][e] * Stuff.EARTH[e][2]
+			var w: float = u[s] * Stuff.EARTH_HAS[s][e] * WEIGHS[e]
 			if w > 0.0:
 				weights[e] = weights.get(e, 0.0) + w
 				all += w
 	list.sort_custom(func(a, b): return a[0] > b[0])
 	for x in list:
 		out.append("%4d  %s  %s" % [x[0], formula.call(x[1]), preload("res://evo/ui/evo_brush_bar.gd").NAMES[x[1]]])
+	out.insert(out.size() - list.size(), "This block:")
 	out.append("%4d  empty" % (Land.FULL - full))
 	if u[Stuff.SEA] > 0:
 		out.append("Its water%s" % (_with(g.salt) if _with(g.salt) != "" else " carries nothing"))

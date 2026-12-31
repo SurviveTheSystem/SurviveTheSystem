@@ -414,7 +414,39 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 			return _why(SUN, "Water or wet ground lies open to the air. Leaves let out up to 4 units for each unit of sugar they make.",
 					"Warmer, wetter ground, drier air, more leaves.",
 					"The air is full of vapour (leaves let out less then). Warm air holds more. " + ice_too)
-		Loops.RAIN:
+		Loops.DRY_W:
+			return _why(SUN, "Seas, lakes and puddles lie open to the air.",
+					"Warmer, drier air, more open water.",
+					"The air is full of vapour: warm air holds more. " + ice_too)
+		Loops.DRY_G:
+			return _why(SUN, "Wet ground lies open to the air. Also where something takes the place of its water.",
+					"Warmer, drier air, wetter ground.",
+					"Dry ground, or air full of vapour. " + ice_too)
+		Loops.LEAF:
+			return _why(LIFE, "Leaves work in the light, and let out water that the roots bring up: 4 units per unit of energy's sugar in dry air, less in moist air, never under 1.",
+					"More leaves, more light, drier air.",
+					"No water within the roots' reach (4 blocks down): the leaves stop, and the plant starves. " + ice_too)
+		Loops.DRINK:
+			return _why(LIFE, "A plant grows: its body needs water. Also for its next body and its seeds.",
+					"Plants that grow fast, more roots.",
+					"No water within reach, or no energy to grow. " + ice_too)
+		Loops.DROP:
+			return _why(LIFE, "A plant dies: the water of its body lies on the ground, little by little.",
+					"Old age, too little light or water, many plants close together.",
+					"Nothing dies.")
+		Loops.DEAD_DRY:
+			return _why(DECAY, "The water of what died goes into the air.",
+					"More dead matter, wetter ground.",
+					"Nothing dead. " + ice_too)
+		Loops.SOAK_IN:
+			return _why(WATER, "Open water lies on ground, or beside it, that has room for it.",
+					"More open water, dry ground with much room (sand, not solid rock).",
+					"The ground is full, or it is obsidian or solid rock. " + ice_too)
+		Loops.SPRING:
+			return _why(WATER, "Ground so full of water that it can't hold more meets an open place: a slope, a hole, a lake.",
+					"Wetter ground, more slopes.",
+					"The ground can still hold its water. " + ice_too)
+		Loops.RAIN, Loops.RAIN_G:
 			return _why(WATER, "A cloud passes over, and there is vapour in the air. The rain fills the ground block, or the lake, it falls on.",
 					"More vapour, thicker cloud, higher ground.",
 					"No vapour, ground that is already full of water, or the sea boils (above %.0f °C). %s" % [s.boils - 273.15, ice_too])

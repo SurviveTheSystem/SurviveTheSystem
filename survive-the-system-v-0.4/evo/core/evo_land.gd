@@ -55,6 +55,8 @@ var size := 200.0                              # side (m)
 var heights := PackedFloat32Array()            # m, N x N, point (x, z) at x + N z
 var units := PackedByteArray()                 # per compound s and point k: at place(k, s)
 var over := PackedByteArray()                  # a planet's: units of water in the block on it, 4 bytes per point ([]: not known)
+var lying := PackedByteArray()                 # a planet's: units of dead matter lying on this point, 4 bytes per point: all of it, then only its water ([]: not known)
+var whole := PackedByteArray()                 # a planet's: units in the whole column at this point, 2 bytes each: slots 0, 1 of every point, then 2, 3 ... then 20-23 ([]: not asked for)
 var carried := PackedByteArray()               # a planet's: what the water of this point has dissolved, slots 20-23 of EvoPlanetChemistry, 4 bytes per point ([]: not known)
 var layer := PackedFloat32Array()              # m, per point: how deep it holds `units` ([]: LAYER everywhere). Grows and shrinks with what is added and taken
 var pond := PackedFloat32Array()               # m of water standing on the ground, per point ([]: none)
@@ -543,6 +545,16 @@ func atoms(k: int, e: int) -> int:
 			v += w[s] * units[place(k, s)]
 	v += _dissolved(k, salt_atoms(e))
 	return int(v + (w[Stuff.SEA] * over[k * 4] if not over.is_empty() else 0.0))
+
+
+## In the whole column at point k: its units x `w` (slots 0-11, then 20-23).
+func whole_at(k: int, w: PackedFloat32Array) -> float:
+	var v := 0.0
+	if not whole.is_empty():
+		for s in w.size():
+			if w[s] != 0.0:
+				v += w[s] * whole.decode_u16(((s >> 1) * N * N + k) * 4 + (s & 1) * 2)
+	return v
 
 
 ## Nitrate in one block at point k, about.

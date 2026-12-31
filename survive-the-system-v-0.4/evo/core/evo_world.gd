@@ -302,6 +302,19 @@ var rules := {
 	"rot_speed": 5.0,         # how fast dead matter rots on and in the ground, and goes into it, x this (1: as on a planet without the lab's life)
 	"humus": 0.1,             # part of what rots in the ground that becomes humus: it rots 10 x slower and helps the ground hold water
 	"dead_roots": 0.25,       # part of a dead plant's carbon that was its roots: it goes into the ground below, the deeper the taller it was
+	"flow_sea_dries": 1.0,    # how fast each step of the planet's cycles goes, x its usual speed (EvoPlanetRulesGpu.FLOWS; set in the Cycles panel)
+	"flow_ground_dries": 1.0,
+	"flow_leaves": 1.0,
+	"flow_dead_dry": 1.0,
+	"flow_rain": 1.0,
+	"flow_soaks": 1.0,
+	"flow_springs": 1.0,
+	"flow_roots": 1.0,
+	"flow_rot": 1.0,
+	"flow_humus": 1.0,
+	"flow_humus_rots": 1.0,
+	"flow_gas_in": 1.0,
+	"flow_gas_out": 1.0,
 	"nitrogen_fixing": 0.02,  # what lives on the roots takes up to this much nitrogen from the air per m² per second, where leaves work and the ground has too little (0: off)
 	"fixing_cost": 1.6,       # sugar a plant burns per unit of nitrogen fixed from the air (at least 0.75: the reaction itself)
 	"root_weathering": 0.02,  # roots dissolve up to this much rock per m² per second, when the water holds too little of it (0: off)

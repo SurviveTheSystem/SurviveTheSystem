@@ -61,7 +61,7 @@ static func save(w: EvoWorld, save_name: String) -> String:
 			st[prop.name] = w.stats.get(prop.name)
 	var d := {"version": VERSION, "saved": Time.get_datetime_string_from_system(), "name": w.name,
 			"config": w.get_config(), "gpu": w.engine != null, "world_seed": w.world_seed,
-			"by_area": true, "tick": w.tick, "time": w.time, "rng_seed": w.rng.seed, "rng_state": w.rng.state,
+			"by_area": true, "carbon": EvoPopulation.Body.CARBON, "tick": w.tick, "time": w.time, "rng_seed": w.rng.seed, "rng_state": w.rng.state,
 			"locked": w.locked, "strategies": w.strategies, "death_log": w.death_log, "death_n": w.death_n,
 			"sow_time": w.sow_time, "lin_base": w.lin_base, "lin_stats": w.lin_stats,
 			"deaths": w.deaths, "births": w.births, "pop": pd,
@@ -234,6 +234,8 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		if d.has("sugar"):
 			w.soil.made = d["sugar"].made
 			w.soil.moved = d["sugar"].moved
+	if not EvoPopulation.Body.CARBON and d.get("carbon", true):
+		_only_water(w, d)
 	if d["scent"].size() == w.scent.field.size():
 		w.scent.field = d["scent"]
 	w.land = null
@@ -253,6 +255,8 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		w.link.kept = d.get("sugar", {})
 		if not EvoPopulation.Body.uses(2):
 			w.link.kept.erase("fixed")
+		if not EvoPopulation.Body.CARBON:
+			w.link.kept = {}
 	w.name = d["name"]
 	w.world_seed = int(d["world_seed"])
 	w.tick = int(d["tick"])
@@ -298,3 +302,21 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		if e != "":
 			return "loaded on the CPU (GPU not available: %s)" % e
 	return ""
+
+
+## Saved when bodies had carbon (EvoBody.CARBON): it goes to the ground, with the sugar they held, and they are water instead.
+static func _only_water(w: EvoWorld, d: Dictionary) -> void:
+	var p := w.pop
+	var N := EvoRegistry.ELEMENTS
+	for i in p.count:
+		var v := p.elem[i * N]
+		p.elem[i * N] = 0.0
+		p.elem[i * N + 1] += v
+		if p.state[i] != EvoPopulation.FREE and v > 0.0:
+			w.soil.give(w.soil.cell_at(p.pos[i]), 0, v)
+	var s: Dictionary = d.get("sugar", {})
+	var held: PackedFloat32Array = s.get("held", PackedFloat32Array())
+	for c in mini(held.size(), w.soil.moved.size()):
+		w.soil.give(c, 0, maxf(held[c] - s.due[c] + w.soil.moved[c], 0.0))
+	w.soil.made.fill(0.0)
+	w.soil.moved.fill(0.0)

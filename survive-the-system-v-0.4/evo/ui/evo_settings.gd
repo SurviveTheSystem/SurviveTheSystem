@@ -379,6 +379,7 @@ func _rebuild() -> void:
 	# The rules, by theme (light, sun and soil: in "Light and planet" above)
 	var shown := LIGHT_SOIL_RULES.duplicate()
 	shown.append_array(["defence_cost", "root_weathering"])   # (no defence, no rock in bodies for now)
+	shown.append_array(EvoPlanetRulesGpu.FLOWS.values())      # (in the Cycles panel)
 	for grp in RULE_GROUPS:
 		_section(grp[0], grp[1])
 		for key in grp[2]:

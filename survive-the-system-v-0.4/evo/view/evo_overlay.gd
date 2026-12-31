@@ -35,7 +35,8 @@ var lines := false:                            # draw the cell borders
 
 ## label, kind, argument, group (the lab's layer menus). Kinds: soil (element, -1 = all),
 ## soil_mix, scent (channel, -1 = every element), smell (the inspected agent's food smell),
-## count (what), light, canopy, carried (what the planet's water has dissolved: EvoLand.carried, -1 = all), earth (one of the nine elements in the ground: EvoLand.units)
+## count (what), light, canopy, carried (what the planet's water has dissolved: EvoLand.carried, -1 = all), earth (one of the nine elements in the ground: EvoLand.units),
+## dead (dead matter that isn't humus, humus)
 const LAYERS := [
 	["Off", "", 0, ""],
 	["Roots: all together", "soil", -1, "Roots"],
@@ -57,6 +58,7 @@ const LAYERS := [
 	["Element: rock (silicon, Si)", "earth", 4, "Elements"], ["Element: iron (Fe)", "earth", 5, "Elements"],
 	["Element: calcium (Ca)", "earth", 6, "Elements"], ["Element: sulfur (S)", "earth", 7, "Elements"],
 	["Element: phosphorus (P)", "earth", 8, "Elements"],
+	["Dead matter", "dead", 0, "Dead matter"], ["Humus", "dead", 1, "Dead matter"],
 	["In water: all that is dissolved", "carried", -1, "Dissolved in water"], ["In water: carbon gas", "carried", 0, "Dissolved in water"],
 	["In water: nitrate (nitrogen)", "carried", 2, "Dissolved in water"], ["In water: silica (rock)", "carried", 3, "Dissolved in water"],
 ]
@@ -68,15 +70,30 @@ static func asleep(k: int) -> bool:
 		return true                               # (water dissolves no rock for now)
 	if LAYERS[k][1] == "carried" and LAYERS[k][2] >= 0:
 		return EvoPlanetChemistry.asleep(EvoPlanetChemistry.LOST + LAYERS[k][2])
+	if LAYERS[k][1] == "dead" and LAYERS[k][2] == 1:
+		return not EvoPlanetChemistry.plain()     # (else its place holds living matter)
 	if LAYERS[k][1] == "soil" and LAYERS[k][2] == 0:
 		return true                               # (carbon comes from the air, not through the roots)
 	return LAYERS[k][1] == "earth" and EvoPlanetChemistry.ASLEEP.has(LAYERS[k][2])
 
 
-const GROUPS := ["Elements", "Dissolved in water", "Roots", "Scent", "Life", "Light"]
+const GROUPS := ["Elements", "Dead matter", "Dissolved in water", "Roots", "Scent", "Life", "Light"]
 
 ## Filled by the last redraw: the values (one per cell), the grid, the scale.
 var values := PackedFloat32Array()
+## The planet's layers: of the whole column, not only of its top block
+var whole := false:
+	set(v):
+		whole = v
+		_timer = 0.0
+		_max_seen = 0.0
+		_dead_top = -1.0
+var _whole_at := -1000                         # when the columns were last asked for (ms)
+var _bodies := PackedFloat32Array()            # dead matter: what dead plants and animals still hold, per block (units)
+var _bodies_at := 0                            # ...when counted (ms), and of which world
+var _bodies_of: EvoWorld = null
+var _bodies_in := PackedInt32Array()           # ...the blocks that have some
+var _dead_top := -1.0                          # the most in a block then; -1: to be looked for
 var W := 1
 var H := 1
 var cell := 4.0
@@ -104,7 +121,7 @@ uniform bool lines = false;
 uniform vec2 cells = vec2(50.0, 50.0);
 uniform float atoms[12];           // mode 3: in a unit of each compound
 uniform vec4 salt_atoms = vec4(0.0);           // ...of what is dissolved
-uniform int mode = 0;            // 3: atoms, tex: EvoLand.units and the water on them, what it carries (five pictures, one under the other); 0: scale; 1: light under leaf area (sky exp(-k v)); 2: soil mix
+uniform int mode = 0;            // 4: atoms of whole columns, tex: EvoLand.whole and 4 bytes more; 3: atoms, tex: EvoLand.units and the water on them, what it carries (five pictures, one under the other); 0: scale; 1: light under leaf area (sky exp(-k v)); 2: soil mix
 uniform vec4 weights = vec4(1.0, 0.0, 0.0, 0.0);   // value = dot(weights, texel)
 uniform float max_value = 1.0;
 uniform float sky = 1.0;
@@ -150,6 +167,16 @@ void fragment() {
 		}
 		v += textureLod(tex, at + vec2(0.0, 0.6), 0.0).r * 255.0 * atoms[1];
 		v += dot(textureLod(tex, at + vec2(0.0, 0.8), 0.0) * 255.0, salt_atoms);
+	}
+	if (mode == 4) {
+		vec2 at = vec2(UV.x, min(UV.y, 0.99999) / 9.0);
+		v = 0.0;
+		for (int q = 0; q < 8; q++) {
+			vec4 u = textureLod(tex, at + vec2(0.0, float(q) / 9.0), 0.0) * 255.0;
+			vec2 of = q < 6 ? vec2(atoms[q * 2], atoms[q * 2 + 1]) : (q == 6 ? salt_atoms.xy : salt_atoms.zw);
+			v += dot(round(u.rb) + 256.0 * round(u.ga), of);
+		}
+		v += dot(textureLod(tex, at + vec2(0.0, 8.0 / 9.0), 0.0) * 255.0, weights);
 	}
 	vec3 col;
 	if (mode == 2) {
@@ -209,8 +236,13 @@ func _process(delta: float) -> void:
 	refresh_ms = lerpf(refresh_ms, (Time.get_ticks_usec() - t0) / 1000.0, 0.3)
 	# A costly layer (the agents' ones on the GPU: every agent read back) redraws less
 	# often: at most ~5% of the time goes to the overlay
-	_timer = maxf(every, refresh_ms / 1000.0 * 20.0)
+	_timer = maxf(maxf(every, 0.6) if has_whole(layer) else every, refresh_ms / 1000.0 * 20.0)      # (a planet is looked at once a second)
 	next_s = _timer
+
+
+## Whether this layer can show whole columns.
+static func has_whole(k: int) -> bool:
+	return LAYERS[k][1] in ["earth", "dead", "carried"]
 
 
 ## The value of the shown layer at a point of the ground, as text ("" = no layer).
@@ -219,11 +251,27 @@ func value_at(p: Vector3) -> String:
 		return ""
 	var kind: String = LAYERS[layer][1]
 	var arg: int = LAYERS[layer][2]
+	if whole and has_whole(layer):
+		if world.land == null or world.land.whole.is_empty():
+			return ""
+		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / world.land.N, p.z - 0.5 * world.size.y / world.land.N, world.size)
+		var v: float = world.land.whole_at(k, _of_whole(kind, arg))
+		if kind == "dead" and arg == 0:
+			v += (world.land.lying[k * 4] if not world.land.lying.is_empty() else 0) + (_bodies[k] if k < _bodies.size() else 0.0)
+		return "%d %s" % [roundi(v), unit]
 	if kind == "earth":
 		if world.land == null:
 			return ""
 		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / world.land.N, p.z - 0.5 * world.size.y / world.land.N, world.size)
 		return "%d %s" % [world.land.atoms(k, arg), unit]
+	if kind == "dead":
+		if world.land == null:
+			return ""
+		var l: RefCounted = world.land
+		var k: int = l.point_at(p.x - 0.5 * world.size.x / l.N, p.z - 0.5 * world.size.y / l.N, world.size)
+		var in_: int = l.units[l.place(k, EvoPlanetChemistry.BODY if arg == 1 else EvoPlanetChemistry.STORE)]
+		return "%d in the top block" % in_ + (", %d on it" % l.lying[k * 4] if arg == 0 and not l.lying.is_empty() else "") + (
+				", %.1f in dead bodies" % _bodies[k] if arg == 0 and k < _bodies.size() and _bodies[k] > 0.0 else "")
 	if kind == "carried":
 		if world.land == null or world.land.carried.is_empty():
 			return ""
@@ -264,6 +312,12 @@ func _compute() -> void:
 	var N := EvoRegistry.ELEMENTS
 	var gpu := world.engine
 	note = ""
+	if whole and has_whole(layer):
+		_whole(kind, arg)
+		return
+	if kind == "dead":
+		_dead(arg)
+		return
 	if kind == "earth":
 		_earth(arg)
 		return
@@ -356,6 +410,66 @@ func _compute() -> void:
 	_mesh.visible = true
 
 
+## What counts in a whole column for this layer: x its units of slots 0-11, then 20-23.
+func _of_whole(kind: String, arg: int) -> PackedFloat32Array:
+	var of := PackedFloat32Array()
+	of.resize(16)
+	match kind:
+		"earth":
+			of = world.land.atoms_in(arg)
+			var w: Vector4 = world.land.salt_atoms(arg)
+			of.append_array([w.x, w.y, w.z, w.w])
+		"dead":
+			of[EvoPlanetChemistry.BODY if arg == 1 else EvoPlanetChemistry.STORE] = 1.0
+		"carried":
+			for s in 4:
+				of[12 + s] = float(arg < 0 or arg == s)
+	return of
+
+
+## The planet's layers, of whole columns: from the obsidian to the water's surface.
+func _whole(kind: String, arg: int) -> void:
+	unit = {"earth": "atoms, all the way down", "dead": "units, all the way down" + (", on it, and dead bodies" if arg == 0 else ""), "carried": "units, all the way down"}[kind]
+	var l: RefCounted = world.land
+	var g: RefCounted = world.link.view.gpu if world.link != null and world.link.ready(world) else null
+	if g != null and Time.get_ticks_msec() - _whole_at > 900:
+		_whole_at = Time.get_ticks_msec()
+		g.whole(func(b: PackedByteArray):
+			if l == world.land:
+				if l.whole.is_empty():
+					_timer = 0.0
+				l.whole = b)
+	_mesh.visible = l != null and not l.whole.is_empty()
+	if not _mesh.visible:
+		return
+	values = PackedFloat32Array([0.0])
+	W = l.N
+	H = l.N
+	cell = world.size.x / l.N
+	var of := _of_whole(kind, arg)
+	var on := PackedByteArray()
+	if kind == "dead" and arg == 0:
+		on = _dead_on(l)
+	else:
+		on.resize(W * H * 4)
+		on.fill(0)
+	var top := 0.0
+	if kind == "dead" and arg == 0 and _dead_top >= 0.0:
+		top = _dead_top
+	else:
+		for k in range(0, W * H, 1 if kind == "dead" else 13):
+			top = maxf(top, l.whole_at(k, of) + on[k * 4])
+		_dead_top = top
+	_place(Image.create_from_data(W, H * 9, false, Image.FORMAT_RGBA8, l.whole + on), world.size)
+	_mat.set_shader_parameter("atoms", of.slice(0, 12))
+	_mat.set_shader_parameter("salt_atoms", Vector4(of[12], of[13], of[14], of[15]))
+	_mat.set_shader_parameter("weights", Vector4(1, 0, 0, 0))
+	_max_seen = maxf(top, _max_seen * 0.97)
+	max_value = maxf(_max_seen, 1.0)
+	_mat.set_shader_parameter("mode", 4)
+	_mat.set_shader_parameter("max_value", max_value)
+
+
 ## Element e in the ground's top block, with the water on it.
 func _earth(e: int) -> void:
 	unit = "atoms per block, with the water on it"
@@ -363,25 +477,73 @@ func _earth(e: int) -> void:
 	_mesh.visible = l != null
 	if l == null:
 		return
+	_blocks(l, l.over, l.carried, l.atoms_in(e), l.salt_atoms(e), l.most(e))      # (and what its water has dissolved)
+
+
+## Dead matter in the ground's top block, lying on it and in dead bodies (0), or the humus in that block (1).
+func _dead(which: int) -> void:
+	unit = "units, " + ("in the top block, on it, and dead bodies" if which == 0 else "in the top block")
+	var l: RefCounted = world.land
+	_mesh.visible = l != null
+	if l == null:
+		return
+	var of := PackedFloat32Array()                 # (one of each unit)
+	of.resize(l.SLOTS)
+	var slot := EvoPlanetChemistry.BODY if which == 1 else EvoPlanetChemistry.STORE
+	of[slot] = 1.0
+	var top := 0
+	var on := PackedByteArray()
+	if which == 0:
+		W = l.N
+		H = l.N
+		cell = world.size.x / l.N
+		on = _dead_on(l)
+	if which == 0 and _dead_top >= 0.0:
+		top = int(_dead_top)
+	else:
+		for k in l.N * l.N:
+			top = maxi(top, l.units[l.place(k, slot)] + (on[k * 4] if which == 0 else 0))
+		_dead_top = top
+	_blocks(l, PackedByteArray(), on, of, Vector4(1, 0, 0, 0), top)
+
+
+## Dead matter lying on each block and in dead bodies there, 4 bytes each: the first counts.
+func _dead_on(l: RefCounted) -> PackedByteArray:
+	var on: PackedByteArray = l.lying.duplicate()
+	if on.is_empty():
+		on.resize(l.N * l.N * 4)
+		on.fill(0)
+	var now := Time.get_ticks_msec()
+	if now - _bodies_at > 2000 or _bodies_of != world or _bodies.size() != W * H:      # (every agent is read: not often)
+		_bodies = world.engine.density(2, W, H, cell) if world.engine != null else _density(2)
+		_bodies_at = now
+		_bodies_of = world
+		_dead_top = -1.0
+		_bodies_in.clear()
+		for k in _bodies.size():
+			if _bodies[k] > 0.0:
+				_bodies_in.append(k)
+	for k in _bodies_in:                               # (however little: it shows)
+		on[k * 4] = mini(on[k * 4] + ceili(_bodies[k]), 255)
+	return on
+
+
+## Draws, per block: its units x `of`, the water on it (`over`, 4 bytes each) x of[1], and 4 bytes more (`more`) x `of_more`.
+func _blocks(l: RefCounted, over: PackedByteArray, more: PackedByteArray, of: PackedFloat32Array, of_more: Vector4, top: float) -> void:
 	values = PackedFloat32Array([0.0])             # (value_at reads the terrain itself)
 	var bytes: PackedByteArray = l.units.duplicate()
-	var on: PackedByteArray = l.over
-	if on.is_empty():
-		on = PackedByteArray()
-		on.resize(l.N * l.N * 4)
-	bytes.append_array(on)
-	var salt: PackedByteArray = l.carried          # (and what its water has dissolved)
-	if salt.is_empty():
-		salt = PackedByteArray()
-		salt.resize(l.N * l.N * 4)
-	bytes.append_array(salt)
+	var none := PackedByteArray()
+	none.resize(l.N * l.N * 4)
+	none.fill(0)
+	for x in [over, more]:
+		bytes.append_array(none if x.is_empty() else x)
 	W = l.N
 	H = l.N
 	cell = world.size.x / l.N
 	_place(Image.create_from_data(l.N, l.N * 5, false, Image.FORMAT_RGBA8, bytes), world.size)
-	_mat.set_shader_parameter("atoms", l.atoms_in(e))
-	_mat.set_shader_parameter("salt_atoms", l.salt_atoms(e))
-	_max_seen = maxf(l.most(e), _max_seen * 0.97)
+	_mat.set_shader_parameter("atoms", of)
+	_mat.set_shader_parameter("salt_atoms", of_more)
+	_max_seen = maxf(top, _max_seen * 0.97)
 	max_value = maxf(_max_seen, 1.0)
 	_mat.set_shader_parameter("mode", 3)
 	_mat.set_shader_parameter("max_value", max_value)

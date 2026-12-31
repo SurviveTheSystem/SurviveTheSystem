@@ -699,6 +699,12 @@ func _update_makeup(d: Dictionary) -> void:
 	var makes: float = d["light_in"] / each
 	var eaten: float = d["food_in"] / each
 	var burns: float = d["out"] / each
+	if not Body.CARBON:
+		_makeup_box.add_child(_text("For now it needs only water: no carbon gas, no oxygen. Its energy is only a number.", EvoTheme.ACCENT, 14, true))
+		_makeup_box.add_child(_text("Water its leaves let out: up to %.2f units per second in dry air, %.2f in moist air. Without this water in the ground it makes no energy." % [
+				makes * float(rules.get("transpiration", 4.0)), makes], EvoTheme.DIM, 13, true))
+		_makeup_box.add_child(_text("To build 1 kg of itself: %.2f water, and the energy of %.2f sugar." % [comp[1], Body.sugar_part(comp[0])], EvoTheme.DIM, 13, true))
+		return
 	_makeup_box.add_child(_text("Its reactions, per second (this life stage, in the light of the Costs tab)", EvoTheme.ACCENT, 14, true))
 	var top := maxf(maxf(makes + eaten, burns), 1e-6)
 	if makes > 1e-4:
@@ -1598,7 +1604,7 @@ func _update_costs() -> void:
 		grid.add_child(_text("%.3f" % nu["offspring"][e]))
 		grid.add_child(_text("%.3f" % nu["breeding"][e]))
 	_nutr_box.add_child(grid)
-	var src := "its roots (water, up to %.2f / s) and its own sugar (carbon)" % nu["uptake_per_s"]
+	var src := "its roots (water, up to %.2f / s)%s" % [nu["uptake_per_s"], " and its own sugar (carbon)" if EvoGenome.Body.CARBON else ""]
 	if eats and EvoCosts.gene(genome, "uptake") <= 0.0:
 		src = "its food (what it bites builds its body)"
 	elif eats:

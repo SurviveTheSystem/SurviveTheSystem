@@ -20,6 +20,7 @@ const LOOK := 1.0                              # seconds between two looks at wh
 
 ## A corner of a block of the ground: to the slope between its four blocks (EvoLand.SLOPE)
 const RISE := """
+	spot_on = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz - here;
 	if (slope > 0.0) {
 		vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz - here;
 		vec2 c = round(w.xz);
@@ -30,6 +31,19 @@ const RISE := """
 			NORMAL = normalize(mix(NORMAL, n, slope));
 		}
 	}
+"""
+## Dead matter lying on the ground: brown bits on its top, more of them the more lies there (1 unit: more than half covered)
+const LITTER := """
+		if (face.y > 0.5 && !ice) {
+			ivec2 all_ = textureSize(tops, 0);
+			ivec2 col = ((ivec2(floor(spot_on.xz)) % all_) + all_) % all_;
+			if (abs(texelFetch(tops, col, 0).r - spot_on.y) < 0.6) {
+				float cover = 1.0 - exp(-texelFetch(litter, col, 0).r * 255.0 / 1.2);
+				vec2 bit = floor(spot_on.xz * 7.0);
+				float bits = mix(cover, step(dot_(bit), cover), 1.0 - smoothstep(25.0, 80.0, -VERTEX.z));    // (far: their mean)
+				c = mix(c, mix(vec3(0.27, 0.15, 0.06), vec3(0.45, 0.27, 0.11), dot_(bit + 71.0)), 0.85 * bits);
+			}
+		}
 """
 const SKY := """
 shader_type spatial;
@@ -88,6 +102,7 @@ var _mat := ShaderMaterial.new()
 var _wet := ShaderMaterial.new()
 var _rim := MeshInstance3D.new()               # the cut at the map's edges
 var _drawn: Array[MeshInstance3D] = []         # per cube
+var _litter: ImageTexture = null               # EvoLand.lying
 var _seen := PackedInt32Array()                # per cube: the change last fetched
 var _busy := {}                                # cubes being fetched or worked out
 var _done: Array = []                          # [cube, faces, heights of its columns], from other threads
@@ -114,7 +129,7 @@ var _next := {}
 
 func _ready() -> void:
 	var sh := Shader.new()
-	sh.code = Screen.COLOURS.replace("//SLOPE", "uniform sampler2D tops : filter_linear, repeat_enable;\nuniform vec3 here = vec3(0.0);" + Land.SLOPE).replace("//RISE", RISE)
+	sh.code = Screen.COLOURS.replace("//SLOPE", "uniform sampler2D tops : filter_linear, repeat_enable;\nuniform sampler2D litter : filter_nearest, hint_default_black;\nuniform vec3 here = vec3(0.0);\nvarying vec3 spot_on;\n" + Land.SLOPE).replace("//RISE", RISE).replace("//LITTER", LITTER)
 	_mat.shader = sh
 	_mat.set_shader_parameter("shell_ink", Vector3(0.93, 0.91, 0.82))
 	sh = Shader.new()
@@ -233,7 +248,19 @@ func mark(p: Vector3i) -> void:
 
 
 ## The block a ray (m of the planet) shows where it meets the ground at `at_` (EvoLand.hit): a top, or the side of a step.
+## If it meets water before: the water's top block there.
 func block_at(from: Vector3, dir: Vector3, at_: Vector3) -> Vector3i:
+	var way := dir.normalized()
+	var far := (at_ - from).dot(way)
+	var t0 := maxf((from.y - world.high) / maxf(-way.y, 1e-3), 0.0) if way.y < 0.0 else 0.0
+	for k in ceili(minf(far - t0, 400.0) / 0.2):
+		var w := from + way * (t0 + k * 0.2)
+		var q := Vector2i(posmod(floori(w.x), world.n), posmod(floori(w.z), world.n))
+		var g := int(land.heights[q.x + world.n * q.y]) - 1
+		if w.y > g + 1.0:
+			var deep := water_over(Vector3i(q.x, g, q.y))
+			if deep > 0.05 and w.y <= g + 1.0 + deep:
+				return Vector3i(q.x, mini(g + ceili(deep), world.high - 1), q.y)
 	var p := at_ + dir.normalized() * 0.001
 	var x := floorf(p.x)
 	var z := floorf(p.z)
@@ -524,11 +551,14 @@ func _process(d: float) -> void:
 	if _look <= 0.0:
 		_look = LOOK
 		var it := land
-		gpu.peek(func(units: PackedByteArray, over: PackedByteArray, carried: PackedByteArray):
+		gpu.peek(func(units: PackedByteArray, over: PackedByteArray, carried: PackedByteArray, lying: PackedByteArray):
 			if land == it:
 				land.units = units
 				land.over = over
-				land.carried = carried)
+				land.carried = carried
+				if lying != land.lying or _litter == null:
+					land.lying = lying
+					_show_litter())
 	if clouds:                                     # (no rain from a frozen or a boiling sea: no clouds)
 		var rains := 0.0 if gpu.ice or gpu.boils else clampf(gpu.air[Stuff.SEA] / (Stuff.holds(gpu.warmth) * stuff.share) * 2.0, 0.0, 1.0)
 		_thick = lerpf(_thick, rains, minf(d * 3.0, 1.0))
@@ -549,6 +579,15 @@ func _process(d: float) -> void:
 		mine.air = b.to_int32_array()
 		if gpu == mine:
 			air_at = at)
+
+
+func _show_litter() -> void:
+	var img := Image.create_from_data(land.N, land.N, false, Image.FORMAT_RGBA8, land.lying)
+	if _litter != null and _litter.get_width() == land.N:
+		_litter.update(img)
+		return
+	_litter = ImageTexture.create_from_image(img)
+	_mat.set_shader_parameter("litter", _litter)
 
 
 ## Cube i is under the brush that worked just now.

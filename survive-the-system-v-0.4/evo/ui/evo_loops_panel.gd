@@ -7,7 +7,7 @@ const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
 const UP := -1                                 # as a count: water that goes up (rain + what the air gained)
 ## Counts of EvoPlanetRulesGpu that are no reactions
-enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND, LEACH, HUMUS, OLD, ROTS, DIES }
+enum { RAIN = 32, ROOTS, DEATH, WASH, RISE, SOAK, FIZZ, SAND, LEACH, HUMUS, OLD, ROTS, DIES, DRY_G, DRY_W, LEAF, DRINK, SOAK_IN, SPRING, DEAD_DRY, DROP, RAIN_G }
 const OVER := 400                              # steps the numbers are an average of
 ## name, colour, what is counted, places, moves.
 ##   place   text, slot of EvoPlanetChemistry (-1: none), where (0-1), number of `air` that says how much (-1: not known)
@@ -15,9 +15,12 @@ const OVER := 400                              # steps the numbers are an averag
 ##   move    from, to, text, [place in EvoPlanetRulesGpu's counts, units each]..., way: 1 out, -1 back, 0 aside
 const EVERY := [
 	["Water", Color(0.36, 0.66, 1.0), "water molecules",
-		[["Sea and ground", 1, 0.2, 0.75, -1], ["Air", 1, 0.5, 0.2, 1], ["Plants, dead matter", 0, 0.8, 0.75, -1]],
-		[[0, 1, "goes up: sun, leaves" + (", volcanoes" if Stuff.VOLCANOES else ""), [[UP, 1]], 1], [1, 0, "rain", [[RAIN, 1]], -1],
-		[0, 2, "plants split it", [[0, 1], [2, 3]], 0], [2, 0, "life and rot make it again", [[1, 1], [ROTS, 1], [OLD, 1], [3, 2], [18, 2]], 0]]],
+		[["Air", 1, 0.5, 0.12, 1], ["Open water", 1, 0.17, 0.48, -1, [0, [1]]], ["Ground", 1, 0.33, 0.88, -1, [1, [1]]],
+		["Living things", 1, 0.83, 0.48, -1, [3, [1]]], ["Dead matter", 1, 0.67, 0.88, -1, [2, [1]]]],
+		[[1, 0, "sea and puddles dry up", [[DRY_W, 1]], 1], [2, 0, "the ground dries", [[DRY_G, 1]], 1], [3, 0, "leaves let it out", [[LEAF, 1]], 1],
+		[4, 0, "the dead dry up", [[DEAD_DRY, 1]], 1], [0, 1, "rain on open water", [[RAIN, 1], [RAIN_G, -1]], -1], [0, 2, "rain on the ground", [[RAIN_G, 1]], -1],
+		[1, 2, "soaks into the ground", [[SOAK_IN, 1]], 0], [2, 1, "comes out: springs", [[SPRING, 1]], 0], [2, 3, "roots take it, to grow", [[DRINK, 1]], 0],
+		[3, 4, "dies", [[DROP, 1]], 0]]],
 	["Carbon", Color(0.8, 0.84, 0.86), "carbon atoms",
 		[["Air", 13, 0.5, 0.2, 13], ["Living things", 0, 0.17, 0.5, -1, [3, [0, 2]]], ["Limestone, shells", 3, 0.5, 0.54, -1], ["In water", 20, 0.83, 0.5, -1],
 		["Humus", 2, 0.72, 0.88, -1, [2, [2]]], ["Dead matter", 0, 0.28, 0.88, -1, [2, [0]]]],
@@ -79,6 +82,7 @@ var amounts := PackedInt64Array()              # units of each slot on the whole
 var held: Array = []                           # the same per part of EvoPlanetRulesGpu.tally, if known
 var loop := 1                                  # the one drawn
 var stuff: RefCounted = null
+var rules := {}                                # full: the world's, with how fast each step goes (EvoPlanetRulesGpu.FLOWS)
 var gpu: RefCounted = null
 var _seen: Array = []                          # [step, counts, vapour], over the last OVER steps
 var _per := PackedFloat64Array()               # per count: times per step; the last one: water that goes up
@@ -97,6 +101,9 @@ var _rows: Array[Button] = []                  # per loop
 var _wheel := Control.new()
 var _name := Label.new()
 var _moves := GridContainer.new()
+var _numbers: Array[Label] = []                # per move: how much
+var _speeds := {}                              # SpinBox -> its rules
+var _usual := Button.new()
 var _run := CheckButton.new()
 
 
@@ -180,10 +187,19 @@ func _ready() -> void:
 	_wheel.custom_minimum_size = Vector2(300, 188)
 	_wheel.draw.connect(_draw_wheel)
 	v.add_child(_wheel)
-	_moves.columns = 3
-	_moves.add_theme_constant_override("h_separation", 12)
+	_moves.columns = 4 if full else 3
+	_moves.add_theme_constant_override("h_separation", 8)
 	_moves.add_theme_constant_override("v_separation", 0)
 	v.add_child(_moves)
+	_usual.text = "All speeds back to × 1"
+	_usual.tooltip_text = "Of every cycle"
+	_usual.focus_mode = FOCUS_NONE
+	_usual.visible = false
+	_usual.pressed.connect(func():
+		for r in StuffGpu.FLOWS.values():
+			rules[r] = 1.0
+		_show_speeds())
+	v.add_child(_usual)
 	_renew.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_renew.custom_minimum_size.x = 300
 	_renew.modulate = EvoTheme.DIM
@@ -483,16 +499,65 @@ func show_loop(k: int) -> void:
 	for c in _moves.get_children():
 		_moves.remove_child(c)
 		c.queue_free()
+	_numbers.clear()
+	_speeds.clear()
 	for i in LOOPS[k][4].size():
 		var n := _text(str(i + 1), _moves)
 		n.add_theme_color_override("font_color", LOOPS[k][1])
 		var l := _text(LOOPS[k][4][i][2], _moves)
 		l.size_flags_horizontal = SIZE_EXPAND_FILL
-		_text("", _moves, true)
+		if full:
+			_speed_box(LOOPS[k][4][i])
+		_numbers.append(_text("", _moves, true))
+	_show_speeds()
 	_show()
 	picked.emit(k)
 	if _on_map.button_pressed:
 		map.emit(OF[k])
+
+
+## How fast move m goes, x its usual speed: a box to type in. None where only life decides it.
+func _speed_box(m: Array) -> void:
+	var of := []
+	for x in m[3]:
+		if StuffGpu.FLOWS.has(x[0]):
+			of.append(StuffGpu.FLOWS[x[0]])
+	if of.is_empty():
+		_text("", _moves)
+		return
+	var b := SpinBox.new()
+	b.min_value = 0.0
+	b.max_value = 100.0
+	b.step = 0.01
+	b.custom_arrow_step = 0.1
+	b.prefix = "×"
+	b.select_all_on_focus = true
+	b.custom_minimum_size.x = 84
+	b.tooltip_text = "How fast this goes: × 1 as usual, × 2 twice as fast, × 0 not at all. Type a number and press Enter. It is saved with the world"
+	b.value_changed.connect(func(v: float):
+		for r in of:
+			rules[r] = v
+		_seen.clear()                              # (the numbers: from now on)
+		b.get_line_edit().release_focus()
+		_show_speeds())
+	_moves.add_child(b)
+	_speeds[b] = of
+
+
+func _show_speeds() -> void:
+	for b in _speeds:
+		var v := float(rules.get(_speeds[b][0], 1.0))
+		if b.value != v:
+			b.set_value_no_signal(v)
+		b.modulate = Color.WHITE if v != 1.0 else Color(1, 1, 1, 0.6)
+	_usual.visible = full and StuffGpu.FLOWS.values().any(func(r): return float(rules.get(r, 1.0)) != 1.0)
+
+
+## The world whose speeds these are.
+func use_rules(r: Dictionary) -> void:
+	rules = r
+	if is_visible_in_tree():                       # (another world, or a saved one loaded into it)
+		_show_speeds()
 
 
 func _show() -> void:
@@ -504,7 +569,7 @@ func _show() -> void:
 		var top := maxf(w[0], w[1])
 		_rows[k].text = "%s\n%s" % [LOOPS[k][0], "later" if asleep(k) else "–" if k == SILICON or top <= 0.0 else "%.0f %% back" % (100.0 * minf(w[0], w[1]) / top)]
 	for i in LOOPS[loop][4].size():
-		_moves.get_child(i * 3 + 2).text = few(amount(LOOPS[loop][4][i]))
+		_numbers[i].text = few(amount(LOOPS[loop][4][i]))
 	if full and _where.get_child_count() > 0:
 		_show_where()
 	_wheel.queue_redraw()

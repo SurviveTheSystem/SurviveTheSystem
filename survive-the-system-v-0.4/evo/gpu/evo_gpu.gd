@@ -466,6 +466,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 			"mutation_scale", "crown_darkness"]
 	for k in keys.size():
 		p[5 + k] = float(r.get(keys[k], 0.0))
+	p[12] *= float(r.get("flow_roots", 1.0))
 	p[24] = w.soil.cell
 	p[25] = ss
 	p[26] = w.light.cell
