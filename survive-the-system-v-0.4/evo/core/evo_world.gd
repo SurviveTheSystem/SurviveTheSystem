@@ -302,9 +302,9 @@ var rules := {
 	"planet_rate": 2.0,       # steps of the planet (rain, rot, rivers...) per second of the world
 	"wind_speed": 0.5,        # m per second: how fast the wind carries the air's water
 	"wind_to": 70.0,          # where the wind goes, in degrees: 0 along x (right on the map), 90 along z (down), 180 left, 270 up
-	"warm_middle": 20.0,      # °C: how much warmer the middle of the map (its equator) is than its top and bottom edges (its poles)
-	"high_cold": 0.6,         # °C colder per m up
-	"dry_cools": 3.0,         # °C colder where 1 unit of water more goes into the air per step and 4 x 4 m than on average
+	"shade_cools": 8.0,       # °C colder where no sun comes through the leaves (half as dark: half of it)
+	"dry_cools": 3.0,         # °C colder for each unit of water that goes into the air per step on 4 x 4 m (8 at most)
+	"deep_cools": 4.0,        # °C colder deep in the ground than bare ground in the sun
 	"rot_speed": 5.0,         # how fast dead matter rots on and in the ground, and goes into it, x this (1: as on a planet without the lab's life)
 	"humus": 0.1,             # part of what rots in the ground that becomes humus: it rots 10 x slower and helps the ground hold water
 	"dead_roots": 0.25,       # part of a dead plant's carbon that was its roots: it goes into the ground below, the deeper the taller it was

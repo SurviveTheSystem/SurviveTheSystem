@@ -44,6 +44,7 @@ func tend(planet: Node3D, p: Vector3i, mouse: Vector2, d: float) -> void:
 				return
 			got.at = p
 			got.warm = g.warm_at(p.x, p.z)
+			got.deep = g.deep_at(p.x, p.z, 4.0)
 			told = got
 			_text.text = tell(got)
 			reset_size()
@@ -65,7 +66,7 @@ func tell(g: Dictionary) -> String:
 	var open: bool = units - u[Stuff.SEA] < 60        # (no ground: water, or ice)
 	out.append("%s, %d m above the obsidian" % ["Water" if open else "Ground" if top else "Block in the slope", g.at.y])
 	if g.has("warm"):
-		out.append("%.1f °C here%s" % [g.warm, ", frozen" if g.warm < 0.0 else ""])
+		out.append("%.1f °C%s, %.1f °C 4 m down in the ground" % [g.warm, " (frozen)" if g.warm < 0.0 else "", g.deep])
 	var wet: Array = g.water
 	if wet[0] + wet[1] + wet[3] > 0:
 		out.append("Water in this tile, all the way down: %d" % (wet[0] + wet[1] + wet[3]))

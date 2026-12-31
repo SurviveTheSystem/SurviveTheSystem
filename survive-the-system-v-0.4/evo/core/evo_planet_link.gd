@@ -52,6 +52,8 @@ var _since := EVERY                            # (the first time at once: the ro
 var _aim := PackedFloat32Array()               # per patch and element: what its store should hold
 var _left := PackedFloat32Array()              # ...and what it held after the last trade
 var _sunk := PackedFloat32Array()              # ...and of EvoSoil.sunk, not counted yet
+var shade := PackedInt32Array()                # per patch: how dark it is there under the leaves, 0 to 1000
+var _shaded := 0                               # the next row of patches to look at
 var _mist := PackedFloat32Array()              # per patch: the part of a unit of EvoSoil.mist that waited last time
 var _rest := PackedFloat32Array()              # per patch and element: under a unit of dead matter, that waits for more
 var _gpu: RefCounted = null
@@ -77,6 +79,7 @@ func tend(w: EvoWorld, most := 1000) -> void:
 		_gpu = view.gpu
 		_since = EVERY
 		_left = PackedFloat32Array()
+		shade = PackedInt32Array()
 		held = kept.get("held", PackedFloat32Array())
 		due = kept.get("due", PackedFloat32Array())
 		fixed = kept.get("fixed", PackedFloat32Array())
@@ -86,8 +89,8 @@ func tend(w: EvoWorld, most := 1000) -> void:
 	_gpu.flow(w.rules)
 	_gpu.humus = clampf(float(w.rules.get("humus", 0.1)), 0.0, 0.9)
 	_gpu.wind = Vector2.from_angle(deg_to_rad(float(w.rules.get("wind_to", 70.0)))) * float(w.rules.get("wind_speed", 0.5)) / maxf(float(w.rules.get("planet_rate", 2.0)), 0.01)
-	_gpu.spread = float(w.rules.get("warm_middle", 20.0))
-	_gpu.high_cold = float(w.rules.get("high_cold", 0.6))
+	_gpu.shade_cools = float(w.rules.get("shade_cools", 8.0))
+	_gpu.deep_cools = float(w.rules.get("deep_cools", 4.0))
 	_gpu.dry_cools = float(w.rules.get("dry_cools", 3.0))
 	_gpu.rot = maxf(float(w.rules.get("rot_speed", 5.0)), 0.0)
 	var n := mini(int(behind), most)
@@ -99,6 +102,36 @@ func tend(w: EvoWorld, most := 1000) -> void:
 		_since += k
 		if _since >= EVERY:
 			_trade(w, EVERY / maxf(float(w.rules.get("planet_rate", 2.0)), 0.01))
+
+
+## How dark it is under the leaves, per patch: a quarter of the rows at each trade (all of them the first time).
+func _look_up(w: EvoWorld, patches: int) -> void:
+	var lg := w.light
+	var total: PackedFloat32Array = w.engine.light_total() if w.engine != null else lg.total
+	if total.size() != lg.W * lg.H:
+		if shade.size() != patches:
+			shade.resize(patches)
+		return
+	var side := w.soil.W
+	var rows := w.soil.H
+	var many := ceili(rows / 4.0)
+	if shade.size() != patches:
+		shade.resize(patches)
+		shade.fill(0)
+		many = rows
+		_shaded = 0
+	var of := maxi(roundi(w.soil.cell / lg.cell), 1)      # (cells of light a side of a patch)
+	for r in many:
+		var z := (_shaded + r) % rows
+		for x in side:
+			var sun := 0.0
+			for q in of:
+				var o := mini(z * of + q, lg.H - 1) * lg.W
+				for p in of:
+					var v := total[o + mini(x * of + p, lg.W - 1)]
+					sun += exp(-v) if v > 0.0 else 1.0
+			shade[x + side * z] = roundi(1000.0 * (1.0 - sun / (of * of)))
+	_shaded = (_shaded + many) % rows
 
 
 ## secs: the world's time since the last trade.
@@ -214,6 +247,8 @@ func _trade(w: EvoWorld, secs: float) -> void:
 		ask[o + 14] = maxi(ceili(s.made[c] / maxf(_damp[c], 0.02) * (sips + (LEAF_LEAST if Body.CARBON else 0.0))), SIP)
 		ask[o + 11] = int(s.made[c] > 0.0)        # (leaves work here: they feed what fixes nitrogen)
 	under_.append_array(counted)
+	_look_up(w, patches)
+	under_.append_array(shade)
 	var r: PackedInt32Array = _gpu.trade_roots(ask, under_, secs * float(w.rules.get("nitrogen_fixing", 0.0)) * UNIT, secs * float(w.rules.get("root_weathering", 0.0)) * UNIT)
 	view.air_at = _gpu.steps
 	var wet := s.wet

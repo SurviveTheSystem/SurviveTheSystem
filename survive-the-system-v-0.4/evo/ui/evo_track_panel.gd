@@ -285,7 +285,7 @@ func _say() -> void:
 		elif _gpu.warmth > s.boils:
 			_check(4, -1, "%.0f °C: the sea boils away" % deg)
 		else:
-			_check(4, 1, "%.0f °C on average, %.0f to %.0f from place to place%s" % [deg, far.x, far.y, ". %.0f %% of the map is frozen" % maxf(far.z * 100.0, 1.0) if far.z > 0.0 else ""])
+			_check(4, 1, "%.0f °C on bare ground, %.0f to %.0f from place to place%s" % [deg, far.x, far.y, ". %.0f %% of the map is frozen" % maxf(far.z * 100.0, 1.0) if far.z > 0.0 else ""])
 	else:
 		_check(4, 0, "")
 	var w := weak()
