@@ -1,5 +1,5 @@
 class_name EvoBlocks
-## The ground of a small planet, in blocks: WIDE x WIDE m, HIGH m high, its edges meet. Each block
+## The ground of a small planet, in blocks: `wide` x `wide` m (WIDE, or 128), HIGH m high, its edges meet. Each block
 ## holds amounts of the four elements (EvoMatter: carbon, water, nitrogen, mineral), FULL units in
 ## at most; 0: air. Under SOLID units of anything but water, a block is open: air, or water with what
 ## it carries. The ground's empty part is room for water. This is the copy that is drawn and walked on:
@@ -26,6 +26,7 @@ const KINDS := [
 enum { SOIL, RICH, SAND, ROCK, COAL }
 
 var size := 1.0                                # m, a block's side
+var wide := WIDE                               # m, the planet's side. Set before make
 var n := 256                                   # blocks per side of the planet
 var high := 64                                 # blocks
 var cubes_n := 16                              # cubes per side
@@ -36,12 +37,14 @@ var sea := 16.0                                # m: open blocks under it start f
 
 var blocks := PackedInt32Array()                # the block of each kind, then of the sea (another planet's: set before make)
 
+var low := false                               # its hills half as high (not its basins), just over the floor (new planets; older ones keep theirs). Set before make
 var own_sea := false                           # made from a terrain: at that terrain's sea level, not by `wet`
 
 var floor_ := 0                                # the block of its lowest layer, if it isn't rock (0). Set before make
 
 var skins := PackedInt32Array()                # per column: the block of its upper SKIN blocks ([]: by kind; set before make)
 const SKIN := 4
+const LOW := 9.0                               # m: the usual ground of `low` hills
 const POOL := 2                                # a skin that is the sea's block: water, this deep, on sand
 
 var _shared := {}                              # block -> its plain cube
@@ -112,7 +115,7 @@ static func dig_time(b: int) -> float:
 ## wet: the part of the planet under the sea.
 func make(side: float, land: RefCounted, s := 1, wet := 0.3) -> void:
 	size = side
-	n = int(WIDE / size)
+	n = int(wide / size)
 	high = int(HIGH / size)
 	cubes_n = n / CUBE
 	cubes_h = high / CUBE
@@ -159,7 +162,8 @@ func make(side: float, land: RefCounted, s := 1, wet := 0.3) -> void:
 ## The planet as its bytes() were, `b` (a saved moment's).
 func from_bytes(b: PackedByteArray) -> void:
 	size = 1.0
-	n = int(WIDE)
+	n = roundi(sqrt(b.size() / (HIGH * 4.0)))
+	wide = n
 	high = int(HIGH)
 	cubes_n = n / CUBE
 	cubes_h = high / CUBE
@@ -269,7 +273,7 @@ static func _layers(dry: int, deep: float) -> int:
 ## ones as EvoPlanetRulesGpu.lay has them), without making it. ground: EvoPlanetChemistry.ground().
 static func held(land: RefCounted, ground: Array) -> PackedInt64Array:
 	var w = new()
-	w.n = int(WIDE)
+	w.n = land.N
 	w.high = int(HIGH)
 	w._heights.resize(w.n * w.n)
 	w._tops.resize(w.n * w.n)
@@ -325,7 +329,7 @@ func _hills(s: int) -> void:
 			for w in waves:
 				h += w[2] * sin(w[0].x * x + w[0].y * z + w[1])
 			h = clampf(h if h > 25.0 else 25.0 - (25.0 - h) * 1.7, 4.0, HIGH - 8.0)      # (the basins deeper: water stays in them)
-			_heights[x + n * z] = h / size
+			_heights[x + n * z] = (maxf(LOW + (h - 26.0) * 0.5 - maxf(25.0 - h, 0.0) * 0.5, 2.0) if low else h) / size
 			_tops[x + n * z] = (RICH if h < 28.0 else (SOIL if h < 40.0 else ROCK))
 	for z in n:
 		rows.call(z)

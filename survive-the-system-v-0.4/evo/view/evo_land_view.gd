@@ -17,10 +17,11 @@ uniform vec4 salt_weight = vec4(0.0);          // atoms in a unit of what is dis
 uniform float lines = 0.0;                     // m between height lines (0: none)
 uniform vec4 brush = vec4(0.0);                // x, z, radius (0: none)
 uniform vec3 brush_col = vec3(1.0);
-const float N = 256.0;
+#define N float(textureSize(height_tex, 0).x)
+#define NI textureSize(height_tex, 0).x
 varying vec2 at;                               // m, from the terrain's corner
 varying float high;
-float pond(ivec2 c) { vec4 o = texelFetch(units_tex, c % 256 + ivec2(0, 768), 0) * 255.0; return floor(o.g + 0.5) * 256.0 + floor(o.b + 0.5); }
+float pond(ivec2 c) { vec4 o = texelFetch(units_tex, c % NI + ivec2(0, 3 * NI), 0) * 255.0; return floor(o.g + 0.5) * 256.0 + floor(o.b + 0.5); }
 float h(vec2 uv) { return textureLod(height_tex, uv + 0.5 / N, 0.0).r; }
 void vertex() {
 	at = UV * span;
@@ -41,11 +42,11 @@ vec3 ramp(float t) {
 }
 // The colour of point c; a: 1 if it is water
 vec4 point(ivec2 c) {
-	c = (c + 256) % 256;
+	c = (c + NI) % NI;
 	vec3 sum = vec3(0.0);
 	float dry = 0.0, water = 0.0, v = 0.0, glass = 0.0;
 	for (int k = 0; k < 3; k++) {
-		vec4 u = texelFetch(units_tex, c + ivec2(0, 256 * k), 0) * 255.0;
+		vec4 u = texelFetch(units_tex, c + ivec2(0, NI * k), 0) * 255.0;
 		for (int j = 0; j < 4; j++) {
 			int s = k * 4 + j;
 			v += u[j] * weights[s];
@@ -55,9 +56,9 @@ vec4 point(ivec2 c) {
 			sum += u[j] * pal[s];
 		}
 	}
-	vec4 on = texelFetch(units_tex, c + ivec2(0, 768), 0) * 255.0;
+	vec4 on = texelFetch(units_tex, c + ivec2(0, 3 * NI), 0) * 255.0;
 	float over = on.r;                                    // (the water on it)
-	v += dot(texelFetch(units_tex, c + ivec2(0, 1024), 0) * 255.0, salt_weight);     // (what its water has dissolved)
+	v += dot(texelFetch(units_tex, c + ivec2(0, 4 * NI), 0) * 255.0, salt_weight);     // (what its water has dissolved)
 	v += over * weights[1];
 	if (most > 0.0) return vec4(pow(ramp(v / most), vec3(2.2)), 0.0);
 	if (dry < 60.0 || over > 100.0) return vec4(pal[1], 1.0);
@@ -117,8 +118,6 @@ func _init() -> void:
 		pal.append(Vector3(c.r, c.g, c.b))
 	_mat.set_shader_parameter("pal", pal)
 	var m := PlaneMesh.new()
-	m.subdivide_width = Land.N - 1
-	m.subdivide_depth = Land.N - 1
 	_ground.mesh = m
 	_ground.material_override = _mat
 	_ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -132,7 +131,11 @@ func lay(l: RefCounted, over: Vector2) -> void:
 	span = over
 	if l == null:
 		return
-	(_ground.mesh as PlaneMesh).size = over
+	var m: PlaneMesh = _ground.mesh
+	m.size = over
+	if m.subdivide_width != l.N - 1:
+		m.subdivide_width = l.N - 1
+		m.subdivide_depth = l.N - 1
 	_ground.position = Vector3(over.x * 0.5, 0.0, over.y * 0.5)
 	_ground.custom_aabb = AABB(Vector3(-over.x * 0.5, Land.LOWEST, -over.y * 0.5),
 			Vector3(over.x, Land.TOP, over.y))

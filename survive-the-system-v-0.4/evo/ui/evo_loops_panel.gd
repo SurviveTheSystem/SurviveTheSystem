@@ -15,7 +15,7 @@ const OVER := 400                              # steps the numbers are an averag
 const EVERY := [
 	["Water", Color(0.36, 0.66, 1.0), "water molecules",
 		[["Sea and ground", 1, 0.2, 0.75, -1], ["Air", 1, 0.5, 0.2, 1], ["Plants, dead matter", 0, 0.8, 0.75, -1]],
-		[[0, 1, "goes up: sun, leaves, volcanoes", [[UP, 1]], 1], [1, 0, "rain", [[RAIN, 1]], -1],
+		[[0, 1, "goes up: sun, leaves" + (", volcanoes" if Stuff.VOLCANOES else ""), [[UP, 1]], 1], [1, 0, "rain", [[RAIN, 1]], -1],
 		[0, 2, "plants split it", [[0, 1], [2, 3]], 0], [2, 0, "life and rot make it again", [[1, 1], [3, 2], [18, 2]], 0]]],
 	["Carbon", Color(0.8, 0.84, 0.86), "carbon atoms",
 		[["Air", 13, 0.5, 0.2, 13], ["Plants, dead matter", 0, 0.2, 0.58, -1], ["Limestone, shells", 3, 0.8, 0.58, -1], ["In water", 20, 0.5, 0.88, -1]],
@@ -31,7 +31,7 @@ const EVERY := [
 		[[0, 3, "some plants fix it", [[2, 4]], 1], [3, 1, "plants use ammonia", [[18, 2]], 0], [1, 3, "rot makes ammonia", [[3, 2]], 0],
 		[3, 2, "ammonia becomes nitrate", [[17, 1]], 0], [2, 1, "roots take nitrate", [[12, 2]], 0], [0, 2, "lightning", [[14, 4]], 1],
 		[2, 0, "wet mud frees it", [[13, 4]], -1]]],
-	["Silicon", Color(0.88, 0.76, 0.5), "units (volcanoes: blocks)",
+	["Silicon", Color(0.88, 0.76, 0.5), "units" + (" (volcanoes: blocks)" if Stuff.VOLCANOES else ""),
 		[["In water", 23, 0.5, 0.2, -1], ["Rock on land", -1, 0.2, 0.75, -1], ["Sand on the sea floor", -1, 0.8, 0.75, -1], ["Dark rock", 6, 0.5, 0.88, -1]],
 		[[1, 2, "rain washes it away", [[WASH, 1]], 1], [2, 1, "volcanoes bring it up (blocks)", [[RISE, 1]], -1],
 		[1, 0, "water dissolves it", [[LEACH, 1]], 0], [0, 2, "settles as sand", [[SAND, 1]], 0],
@@ -50,6 +50,10 @@ const EVERY := [
 		[["Ground", 8, 0.2, 0.5, -1], ["Plants", -1, 0.8, 0.5, -1]],
 		[[0, 1, "roots take it", [[ROOTS, 1]], 1], [1, 0, "death and rot", [[DEATH, 1]], -1]]],
 ]
+const KEEP := 400                              # points of the graph, then every second one goes
+const ROW := 28.0                              # the graph: a place's height, room for its name and for its numbers
+const LEFT := 88.0
+const RIGHT := 62.0
 const SILICON := 4                             # rock: its two ways have no common unit
 const OF := [0, 1, 3, 2, 4, 5, 6, 7, 8]        # per cycle: its element, in EvoPlanetChemistry.EARTH
 const GREY := Color(1, 1, 1, 0.35)
@@ -80,6 +84,10 @@ var _on_map := CheckBox.new()
 var _renew := Label.new()
 var _past: Array = []                          # [step, per place its units per slot], over the last OVER steps
 var _said := Label.new()
+var _lines := {}                               # planet -> its history since it is followed: {"t": world's seconds, "rows": per time, amount per cycle and place}
+var _line_name := Label.new()                  # full: the graph over time
+var _graph := Control.new()
+var _hover := -1.0                             # the mouse on it: how far along (0-1), -1: not on it
 var _rows: Array[Button] = []                  # per loop
 var _wheel := Control.new()
 var _name := Label.new()
@@ -89,7 +97,7 @@ var _run := CheckButton.new()
 
 ## Whether cycle k waits for later.
 static func asleep(k: int) -> bool:
-	return Stuff.ASLEEP.has(OF[k])
+	return Stuff.ASLEEP.has(OF[k]) or (k == SILICON and not Stuff.ROCK_CYCLE)
 
 
 static func _awake() -> Array:
@@ -107,7 +115,7 @@ static func _awake() -> Array:
 				places.append(l[3][i])
 		var moves: Array = []
 		for m in l[4]:
-			m[3] = m[3].filter(func(x): return x[0] < 0 or x[0] >= Stuff.DOES.size() or not Stuff.idle(x[0]))
+			m[3] = m[3].filter(func(x): return (x[0] < 0 or x[0] >= Stuff.DOES.size() or not Stuff.idle(x[0])) and (x[0] != RISE or Stuff.VOLCANOES))
 			if not m[3].is_empty() and to.has(m[0]) and to.has(m[1]):
 				m[0] = to[m[0]]
 				m[1] = to[m[1]]
@@ -195,6 +203,20 @@ func _build_where(v: Control) -> void:
 		var l := _text(t, _where, t != "Where")
 		l.modulate = EvoTheme.DIM
 	_where.get_child(3).custom_minimum_size.x = 100
+	_line_name.mouse_filter = MOUSE_FILTER_PASS
+	_line_name.tooltip_text = "Counted since this planet is shown, also while this panel is closed. Point at the graph to read a moment"
+	v.add_child(_line_name)
+	_graph.custom_minimum_size = Vector2(300, ROW * PLACES.size() + 16)
+	_graph.tooltip_text = "Each line has its own scale, from its lowest to its highest: it shows the change, not how much. On the right: the change since the start"
+	_graph.draw.connect(_draw_graph)
+	_graph.gui_input.connect(func(e: InputEvent):
+		if e is InputEventMouseMotion:
+			_hover = clampf((e.position.x - LEFT) / maxf(_graph.size.x - LEFT - RIGHT, 1.0), 0.0, 1.0)
+			_graph.queue_redraw())
+	_graph.mouse_exited.connect(func():
+		_hover = -1.0
+		_graph.queue_redraw())
+	v.add_child(_graph)
 	for k in PLACES.size() + 1:
 		var l := _text(PLACES[k] if k < PLACES.size() else "Dissolved in water", _where)
 		l.size_flags_horizontal = SIZE_EXPAND_FILL
@@ -208,7 +230,8 @@ func _build_where(v: Control) -> void:
 
 
 ## What there is at step `at`: a tally of the planet (EvoPlanetRulesGpu), and the units living things hold, per slot.
-func take(at: int, parts: Array, living: PackedInt64Array) -> void:
+## time: the world's (s), for the graph.
+func take(at: int, parts: Array, living: PackedInt64Array, time := -1.0) -> void:
 	var row: Array = []
 	amounts = PackedInt64Array()
 	amounts.resize(Stuff.ALL)
@@ -220,6 +243,8 @@ func take(at: int, parts: Array, living: PackedInt64Array) -> void:
 		row.append(u)
 		for s in Stuff.ALL:
 			amounts[s] += u[s]
+	if time >= 0.0:
+		_note(time, row)
 	if not _past.is_empty() and _past[-1][0] >= at:  # (changed by hand while paused)
 		_past.clear()
 	_past.append([at, row])
@@ -228,15 +253,107 @@ func take(at: int, parts: Array, living: PackedInt64Array) -> void:
 	_show()
 
 
-## Of the element of the loop drawn: how many (atoms; water: molecules) these units hold. carried: only what is dissolved.
-func _of(u: PackedInt64Array, carried := false) -> int:
-	if loop == 0:
+## A point more of the graph: every cycle's element in every place.
+func _note(time: float, row: Array) -> void:
+	var id := gpu.get_instance_id()
+	for k in _lines.keys():
+		if not is_instance_id_valid(k):
+			_lines.erase(k)                       # (a planet that is gone)
+	if not _lines.has(id) or (not _lines[id].t.is_empty() and _lines[id].t[-1] > time + 0.001):   # (or back in time: a world loaded)
+		_lines[id] = {"t": PackedFloat64Array(), "rows": []}
+	var h: Dictionary = _lines[id]
+	var v := PackedFloat64Array()
+	for k in LOOPS.size():
+		for p in PLACES.size():
+			v.append(_of(row[p], false, k))
+	if not h.t.is_empty() and h.t[-1] >= time - 0.001:   # (changed by hand while paused)
+		h.rows[-1] = v
+		return
+	h.t.append(time)
+	h.rows.append(v)
+	if h.t.size() > KEEP:                          # every second one goes, the first and the last stay
+		var few_t := PackedFloat64Array()
+		var kept: Array = []
+		for k in h.t.size():
+			if k == 0 or (h.t.size() - 1 - k) % 2 == 0:
+				few_t.append(h.t[k])
+				kept.append(h.rows[k])
+		h.t = few_t
+		h.rows = kept
+
+
+## The history of the planet shown: {} if none yet.
+func history() -> Dictionary:
+	return _lines.get(gpu.get_instance_id(), {}) if gpu != null else {}
+
+
+func _draw_graph() -> void:
+	var h := history()
+	var font := get_theme_default_font()
+	var dim := Color(1, 1, 1, 0.55)
+	var wide := _graph.size.x - LEFT - RIGHT
+	if h.is_empty() or h.t.size() < 2:
+		_graph.draw_string(font, Vector2(0, 18), "It starts once the world runs…", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, dim)
+		return
+	var n: int = h.t.size()
+	var t0: float = h.t[0]
+	var span: float = h.t[-1] - t0
+	var at := n - 1                                # the moment that is read
+	if _hover >= 0.0:
+		at = mini(h.t.bsearch(t0 + _hover * span), n - 1)
+		if at > 0 and t0 + _hover * span - h.t[at - 1] < h.t[at] - t0 - _hover * span:
+			at -= 1
+	var x_at: float = LEFT + wide * (h.t[at] - t0) / span
+	var ink: Color = LOOPS[loop][1]
+	for p in PLACES.size():
+		var y := ROW * p
+		var c := loop * PLACES.size() + p
+		var low := INF
+		var top := -INF
+		for r in h.rows:
+			low = minf(low, r[c])
+			top = maxf(top, r[c])
+		var least := maxf(top * 0.005, 1.0)        # (a change under half a percent stays small)
+		if top - low < least:
+			low = (low + top - least) * 0.5
+			top = low + least
+		_graph.draw_string(font, Vector2(0, y + 18), PLACES[p], HORIZONTAL_ALIGNMENT_LEFT, LEFT - 4, 12)
+		_graph.draw_rect(Rect2(LEFT, y + 2, wide, ROW - 4), Color(1, 1, 1, 0.05))
+		var line := PackedVector2Array()
+		for k in n:
+			line.append(Vector2(LEFT + wide * (h.t[k] - t0) / span, y + ROW - 5 - (ROW - 10) * (h.rows[k][c] - low) / (top - low)))
+		_graph.draw_polyline(line, ink, 2.0, true)
+		_graph.draw_circle(line[at], 3.0, ink)
+		var now: float = h.rows[at][c]
+		var first: float = h.rows[0][c]
+		_graph.draw_string(font, Vector2(LEFT + wide + 6, y + 18), much(roundi(now)) if _hover >= 0.0 else _change(first, now), HORIZONTAL_ALIGNMENT_LEFT, RIGHT - 6, 12)
+	if _hover >= 0.0:
+		_graph.draw_line(Vector2(x_at, 2), Vector2(x_at, ROW * PLACES.size() - 2), dim, 1.0)
+	var y2 := ROW * PLACES.size() + 12
+	_graph.draw_string(font, Vector2(LEFT, y2), _time(t0), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, dim)
+	_graph.draw_string(font, Vector2(LEFT, y2), _time(h.t[-1]), HORIZONTAL_ALIGNMENT_RIGHT, wide, 11, dim)
+	if _hover >= 0.0 and x_at > LEFT + 60 and x_at < LEFT + wide - 60:
+		_graph.draw_string(font, Vector2(x_at - 40, y2), _time(h.t[at]), HORIZONTAL_ALIGNMENT_CENTER, 80, 11)
+
+
+static func _change(first: float, now: float) -> String:
+	if first == now:
+		return "same"
+	if first <= 0.0 or now >= first * 10.0:        # (from next to nothing)
+		return "was " + much(roundi(first))
+	var part := 100.0 * (now - first) / first
+	return "%+.0f %%" % part if absf(part) >= 1.0 else ("< +1 %" if part > 0.0 else "> −1 %")
+
+
+## Of the element of loop k (else the one drawn): how many (atoms; water: molecules) these units hold. carried: only what is dissolved.
+func _of(u: PackedInt64Array, carried := false, k := loop) -> int:
+	if k == 0:
 		return 0 if carried else u[Stuff.SEA]
 	var v := 0
 	for s in range(Stuff.LOST if carried else 0, Stuff.ALL):
 		var has: Array = Stuff.EARTH_HAS[s]
-		if OF[loop] < has.size():
-			v += u[s] * has[OF[loop]]
+		if OF[k] < has.size():
+			v += u[s] * has[OF[k]]
 	return v
 
 
@@ -259,6 +376,9 @@ func where() -> Array:
 func _show_where() -> void:
 	var what: String = LOOPS[loop][2].get_slice(",", 0).get_slice(" (", 0)
 	_where_name.text = "Where the %s is" % LOOPS[loop][0].to_lower()
+	_line_name.text = "The %s over time" % LOOPS[loop][0].to_lower()
+	_line_name.add_theme_color_override("font_color", LOOPS[loop][1])
+	_graph.queue_redraw()
 	_where_name.tooltip_text = "Counted in " + ("atoms" if loop > 0 else what)
 	_where_name.add_theme_color_override("font_color", LOOPS[loop][1])
 	var w := where()

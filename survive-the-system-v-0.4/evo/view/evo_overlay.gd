@@ -64,6 +64,8 @@ const LAYERS := [
 static func asleep(k: int) -> bool:
 	if LAYERS[k][1] in ["soil", "scent"] and LAYERS[k][2] in [2, 3] and not EvoGenome.Body.uses(LAYERS[k][2]):
 		return true                               # (no nitrogen and no rock in bodies for now)
+	if LAYERS[k][1] == "carried" and LAYERS[k][2] == 3 and not EvoPlanetChemistry.ROCK_CYCLE:
+		return true                               # (water dissolves no rock for now)
 	if LAYERS[k][1] == "carried" and LAYERS[k][2] >= 0:
 		return EvoPlanetChemistry.asleep(EvoPlanetChemistry.LOST + LAYERS[k][2])
 	if LAYERS[k][1] == "soil" and LAYERS[k][2] == 0:
@@ -128,9 +130,9 @@ vec3 ramp(float t) {
 void vertex() {
 	if (land_on) {
 		vec2 at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz / land_span;
-		float up = textureLod(land_tex, at + 0.5 / 256.0, 0.0).r;
+		float up = textureLod(land_tex, at + 0.5 / wide_(land_tex), 0.0).r;
 		if (land_blocks) {                            // over the highest of the four blocks around
-			vec2 c = round(at * 256.0);
+			vec2 c = round(at * wide_(land_tex));
 			up = mix(corner_ends(land_tex, c).y, corner_mean(land_tex, c), slope);
 		}
 		VERTEX.y += up + 0.1;
@@ -220,12 +222,12 @@ func value_at(p: Vector3) -> String:
 	if kind == "earth":
 		if world.land == null:
 			return ""
-		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / 256.0, p.z - 0.5 * world.size.y / 256.0, world.size)
+		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / world.land.N, p.z - 0.5 * world.size.y / world.land.N, world.size)
 		return "%d %s" % [world.land.atoms(k, arg), unit]
 	if kind == "carried":
 		if world.land == null or world.land.carried.is_empty():
 			return ""
-		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / 256.0, p.z - 0.5 * world.size.y / 256.0, world.size)
+		var k: int = world.land.point_at(p.x - 0.5 * world.size.x / world.land.N, p.z - 0.5 * world.size.y / world.land.N, world.size)
 		var parts := PackedStringArray()
 		for s in 4:
 			if (arg < 0 or arg == s) and not EvoPlanetChemistry.asleep(EvoPlanetChemistry.LOST + s):

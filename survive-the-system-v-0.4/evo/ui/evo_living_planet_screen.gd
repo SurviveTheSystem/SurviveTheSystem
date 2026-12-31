@@ -13,9 +13,19 @@ shader_type spatial;
 render_mode diffuse_lambert, specular_disabled;
 uniform int look = 0;
 uniform float side = 1.0;
+uniform int style = 0;                         // 1 realistic, 2 pixels (EvoView.style)
 uniform vec3 shell_ink = vec3(0.72, 0.46, 0.16);
 varying vec3 spot;
 varying vec4 units;
+float dot_(vec2 p) {
+	uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
+	uint n = (q.x ^ q.y) * 1597334673u;
+	return float((n ^ (n >> 15u)) * 2246822519u >> 8u) / 16777216.0;
+}
+float soft_(vec2 p) {
+	vec2 c = floor(p), f = smoothstep(0.0, 1.0, fract(p));
+	return mix(mix(dot_(c), dot_(c + vec2(1.0, 0.0)), f.x), mix(dot_(c + vec2(0.0, 1.0)), dot_(c + 1.0), f.x), f.y);
+}
 varying vec3 face;                             // the block's side, before it is made a slope
 //SLOPE
 void vertex() {
@@ -48,7 +58,25 @@ void fragment() {
 	vec3 f = abs(fract(spot / side) - 0.5);              // a thin darker line around each block
 	vec3 n = abs(face);
 	float edge = max(max(f.x * (1.0 - n.x), f.y * (1.0 - n.y)), f.z * (1.0 - n.z));
-	ALBEDO = pow(c, vec3(2.2)) * (1.0 - 0.22 * smoothstep(0.46, 0.49, edge) * (1.0 - smoothstep(10.0, 40.0, -VERTEX.z)));
+	if (style > 0 && look == 0) {
+		vec2 at = n.y > 0.5 ? spot.xz : (n.x > 0.5 ? spot.zy : spot.xy);
+		at += 500.0;
+		float near_ = 1.0 - smoothstep(25.0, 80.0, -VERTEX.z);       // (fine grains shimmer far away)
+		if (style == 1) {
+			float big = soft_(at * 0.13) * 0.6 + soft_(at * 0.41) * 0.4;
+			float fine = mix(0.5, soft_(at * 3.1) * 0.45 + soft_(at * 9.0) * 0.35 + soft_(at * 27.0) * 0.2, near_);
+			c = pow(c, vec3(2.2)) * (0.25 + 0.35 * big + 0.45 * fine);
+			ROUGHNESS = 0.95;
+		} else {
+			vec2 q = floor(at * 16.0);
+			float big = soft_(floor(at * 4.0) * 0.07);
+			float g = floor(big * 4.0 + (mod(q.x + q.y, 2.0) - 0.5) * 0.45 * near_);
+			float grain = dot_(floor(q / vec2(2.0, 1.0)));
+			c *= 0.84 + 0.09 * g + (grain > 0.955 ? 0.14 : (grain < 0.04 ? -0.14 : 0.0)) * near_;
+			c = pow(c, vec3(2.2));
+		}
+		ALBEDO = c;
+	} else ALBEDO = pow(c, vec3(2.2)) * (1.0 - 0.22 * smoothstep(0.46, 0.49, edge) * (1.0 - smoothstep(10.0, 40.0, -VERTEX.z)));
 }
 "
 

@@ -191,7 +191,8 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 	w.immortal = -1
 	w.apply_config(d["config"])                   # (rules, timing, cells, limits)
 	var sz: Array = d["config"].get("size", [200.0, 200.0])   # (from before the planet: 200 m, it is stretched over them)
-	w.reshape(Vector2(float(sz[0]), float(sz[1])), w.scent.cell, w.grid_movers.cell, w.grid_still.cell)
+	w.reshape(Vector2(float(sz[0]), float(sz[1])), w.scent.cell, w.grid_movers.cell, w.grid_still.cell, -1.0,
+			int(d.get("land", {}).get("n", 256)) / 4)
 	w.soil.setup(w.size)
 	var p := EvoPopulation.new(int(pd["capacity"]))
 	p.count = int(pd["count"])

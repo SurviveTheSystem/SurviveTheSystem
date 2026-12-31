@@ -1,7 +1,7 @@
 class_name EvoView
 extends Node3D
 ## Draws one world: one instance per agent, sized by its body, coloured by its tissues
-## (EvoBody: leaves green, wood brown...), corpses grey. Each agent is one quad facing the camera
+## (EvoBody: leaves green, wood brown...), corpses grey. (`style`: as real trees or pixel art, EvoLook.) Each agent is one quad facing the camera
 ## (billboard), drawn as a shaded disc (or a square): 2 triangles each, so hundreds of
 ## thousands stay cheap. Options (Settings > Rendering): billboard upright (turns around Y
 ## only), round or square, lit or flat colours, size, which layers show.
@@ -23,6 +23,7 @@ extends Node3D
 
 const Body := preload("res://evo/core/evo_body.gd")
 const Land := preload("res://evo/core/evo_land.gd")
+const Look := preload("res://evo/view/evo_look.gd")
 const CHUNKS := 4
 
 @export var runner: EvoRunner
@@ -49,6 +50,31 @@ var outline := 1.5:                            # dark border, in pixels (0: none
 	set(v):
 		outline = v
 		_param("outline", v)
+## The plants' style (EvoLook, after the test_rendering scene): 0 none (the shapes here), 1 realistic, 2 pixel 3D. Until it is
+## made (a few frames) and for movers: blobs.
+signal style_changed
+var style := 0:
+	set(v):
+		v = clampi(v, 0, 2) if Look.possible() else 0
+		if v == style:
+			return
+		style = v
+		if _look != null:
+			if _look.done:                        # (else it goes when it is made: _make_look)
+				_look.queue_free()
+			_look = null
+		if v != 0:
+			var l := Look.new()
+			_look = l
+			add_child(l)
+			_make_look(l, v)
+		_apply_plant_shape()
+		_redraw_all = true
+		style_changed.emit()
+var to_sun := Vector3.UP:                      # (the styles draw their own light and shade)
+	set(v):
+		to_sun = v
+		_param("to_sun", v)
 var blob := true:                              # every agent a low poly blob (unless plant_shape is 1), else the quads below
 	set(v):
 		blob = v
@@ -120,7 +146,7 @@ void vertex() {
 	vec4 origin = MODEL_MATRIX[3];
 	if (land_on) {
 		vec2 at = origin.xz / land_span;
-		origin.y += land_blocks ? ground_at(land_tex, at * 256.0) : textureLod(land_tex, at + 0.5 / 256.0, 0.0).r;
+		origin.y += land_blocks ? ground_at(land_tex, at * wide_(land_tex)) : textureLod(land_tex, at + 0.5 / wide_(land_tex), 0.0).r;
 	}
 	float ground = origin.y - 0.5 * top;
 	mat4 basis;
@@ -211,7 +237,7 @@ void vertex() {
 	float a = fract(sin(dot(floor(origin.xz * 8.0), vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;   // its own way round
 	if (land_on) {
 		vec2 at = origin.xz / land_span;
-		origin.y += land_blocks ? ground_at(land_tex, at * 256.0) : textureLod(land_tex, at + 0.5 / 256.0, 0.0).r;
+		origin.y += land_blocks ? ground_at(land_tex, at * wide_(land_tex)) : textureLod(land_tex, at + 0.5 / wide_(land_tex), 0.0).r;
 	}
 	float c = cos(a), s = sin(a);
 	up_part = VERTEX.y + 0.5;
@@ -264,6 +290,8 @@ static func _blob_mesh() -> ArrayMesh:
 	return m
 
 
+var _look: Node3D = null
+var _known := {}                               # the shaders' settings, for a style made later
 var _mat := ShaderMaterial.new()
 var _blob_mat := ShaderMaterial.new()
 var _quad := QuadMesh.new()
@@ -306,8 +334,29 @@ func _init() -> void:
 
 ## A shader setting for every shape.
 func _param(name: String, v: Variant) -> void:
+	_known[name] = v
+	if _look != null and _look.done:
+		_look.param(name, v)
 	for m in [_mat, _blob_mat, _body_mat, _lid_mat, _slab_mat]:
 		m.set_shader_parameter(name, v)
+
+
+func _make_look(l: Node3D, v: int) -> void:
+	if not is_inside_tree():
+		await ready
+	await l.build(v, CHUNKS, _known)
+	if l != _look:
+		l.queue_free()
+	else:
+		for name in _known:                       # (what changed meanwhile)
+			l.param(name, _known[name])
+		_apply_plant_shape()
+		_redraw_all = true
+
+
+## The style is made and in use.
+func _styled() -> bool:
+	return _look != null and _look.done and plant_shape == 0
 
 
 ## Plants as one shape, or as top + body: the plants' layer drawn as bodies, and again
@@ -316,7 +365,9 @@ func _apply_plant_shape() -> void:
 	var two := plant_shape == 1
 	for mmi: MultiMeshInstance3D in [_movers] + _still:
 		if mmi.multimesh != null:
-			mmi.multimesh.mesh = _blob if blob and not two else _quad
+			mmi.multimesh.mesh = _look.far if _styled() and mmi != _movers else (_blob if (blob or style != 0) and not two else _quad)
+	if _look != null and _look.done:
+		_look.show_near(show_still and not two)
 	for k in _still.size():
 		_still[k].material_override = _body_mat if two else null
 		_lids[k].visible = two and show_still
@@ -533,6 +584,8 @@ func _process(delta: float) -> void:
 			_still_timer = still_every / CHUNKS
 			parts.append(_chunk)
 			_chunk = (_chunk + 1) % CHUNKS
+	if _styled():
+		_param("natural", 1.0 if color_mode == 0 and color_gene < 0 else 0.0)
 	var gpu := world.engine
 	if gpu != null:                               # GPU engine: it writes the instances
 		gpu.draw_color = Vector3(float(color_gene) if color_mode == 0 else -1.0 - color_mode,
@@ -545,7 +598,9 @@ func _process(delta: float) -> void:
 			_upload(_movers.multimesh, gpu.movers_buffer())
 		for k in parts:
 			if show_still:
-				_upload(_still[k].multimesh, gpu.still_buffer(k))
+				_upload(_still[k].multimesh, gpu.still_buffer(k), k)
+		if _styled() and not parts.is_empty():
+			_look.show_split()
 		if not parts.is_empty():
 			gpu.want_still(_chunk)                # the next part: made during the next steps
 		return
@@ -555,6 +610,8 @@ func _process(delta: float) -> void:
 	if show_still:
 		for k in parts:
 			_fill(_still[k].multimesh, p, PackedInt32Array(), -1, k)
+		if _styled() and not parts.is_empty():
+			_look.show_split()
 
 
 ## Rings where the recent perturbations happened (fading).
@@ -749,14 +806,25 @@ static func _quad_key(pp: PackedFloat32Array, c: Vector3, X: Vector3, Y: Vector3
 
 
 ## A multimesh from an instance buffer made on the GPU ([data, how many]).
-func _upload(mm: MultiMesh, got: Array) -> void:
+## chunk: which part of the plants it is (-1: not plants); a style draws the close ones itself.
+func _upload(mm: MultiMesh, got: Array, chunk := -1) -> void:
 	var data: PackedFloat32Array = got[0]
 	var n: int = got[1]
+	if chunk >= 0 and _styled():
+		data = _split(chunk, data, n)
 	if mm.instance_count < n or mm.instance_count > maxi(n * 4, 256):
 		mm.instance_count = maxi(n * 3 / 2, 64)
 	data.resize(mm.instance_count * 16)
 	mm.buffer = data
 	mm.visible_instance_count = n
+
+
+func _split(chunk: int, data: PackedFloat32Array, n: int) -> PackedFloat32Array:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return data
+	var eye := cam.global_position - global_position
+	return _look.split(chunk, data, n, eye, ground(eye))
 
 
 ## Writes the instances: the slots in `list` (its first n), or with n = -1 every plant and
@@ -825,6 +893,8 @@ func _fill(mm: MultiMesh, p: EvoPopulation, list: PackedInt32Array, n: int, chun
 			b = c.b
 		_buf[o + 12] = r; _buf[o + 13] = g; _buf[o + 14] = b; _buf[o + 15] = 1.0
 		shown += 1
+	if n < 0 and _styled():
+		_buf = _split(chunk, _buf, shown)
 	# The buffer given must be exactly instance_count * 16 long (_buf is shared scratch)
 	var need := mm.instance_count * 16
 	mm.buffer = _buf if _buf.size() == need else _buf.slice(0, need)

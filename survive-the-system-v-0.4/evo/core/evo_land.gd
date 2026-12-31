@@ -13,7 +13,6 @@ const DIR := "user://terrains"
 const VERSION := 4                            # (1: a material per point, instead of units; 2: no layer, pond or air; 3: 0 m was the usual ground, the obsidian at -30)
 const LAYER := 4.0                             # m: how deep the ground holds `units`, where nothing was added or taken; rock is below
 const FILM := 1.0                              # m: water less deep than this doesn't spread over dry ground
-const N := 256                                 # points per side
 const LOWEST := 0.0                            # m: the top of the obsidian, the same in every world. Bare, a point's layer is 1 m of it, under 0
 const START := 30.0                            # m: a new terrain's flat ground
 const HIGHEST := 60.0                          # m: of the ground. Its planet is 64 m high: 1 m of obsidian, this, and room for water
@@ -30,17 +29,18 @@ static var slope := 1.0
 ## For the shaders that draw on a planet's ground: `high` is a texture of heights, one per block.
 const SLOPE := """
 uniform float slope = 1.0;
+float wide_(sampler2D high) { return float(textureSize(high, 0).x); }
 // The ground at this corner of four blocks: their average, and the lowest and highest of them (c: in blocks)
-float corner_mean(sampler2D high, vec2 c) { return textureLod(high, c / 256.0, 0.0).r; }
+float corner_mean(sampler2D high, vec2 c) { return textureLod(high, c / wide_(high), 0.0).r; }
 vec2 corner_ends(sampler2D high, vec2 c) {
-	vec4 v = vec4(textureLod(high, (c + vec2(0.5, 0.5)) / 256.0, 0.0).r, textureLod(high, (c + vec2(-0.5, 0.5)) / 256.0, 0.0).r,
-			textureLod(high, (c + vec2(0.5, -0.5)) / 256.0, 0.0).r, textureLod(high, (c - vec2(0.5, 0.5)) / 256.0, 0.0).r);
+	vec4 v = vec4(textureLod(high, (c + vec2(0.5, 0.5)) / wide_(high), 0.0).r, textureLod(high, (c + vec2(-0.5, 0.5)) / wide_(high), 0.0).r,
+			textureLod(high, (c + vec2(0.5, -0.5)) / wide_(high), 0.0).r, textureLod(high, (c - vec2(0.5, 0.5)) / wide_(high), 0.0).r);
 	return vec2(min(min(v.x, v.y), min(v.z, v.w)), max(max(v.x, v.y), max(v.z, v.w)));
 }
 // The ground as drawn at any place (in blocks)
 float ground_at(sampler2D high, vec2 p) {
 	vec2 c = floor(p), f = p - c;
-	float flat_ = textureLod(high, (c + 0.5) / 256.0, 0.0).r;
+	float flat_ = textureLod(high, (c + 0.5) / wide_(high), 0.0).r;
 	if (slope <= 0.0) return flat_;
 	return mix(flat_, mix(mix(corner_mean(high, c), corner_mean(high, c + vec2(1.0, 0.0)), f.x),
 			mix(corner_mean(high, c + vec2(0.0, 1.0)), corner_mean(high, c + 1.0), f.x), f.y), slope);
@@ -49,6 +49,7 @@ float ground_at(sampler2D high, vec2 p) {
 
 static var chosen: RefCounted = null           # from the editor to the main scene
 
+var N := 256                                   # points per side: 256, or 128 (a planet has one per block, 1 m). Set by _init, from_dict and set_planet only
 var name := ""
 var size := 200.0                              # side (m)
 var heights := PackedFloat32Array()            # m, N x N, point (x, z) at x + N z
@@ -66,13 +67,14 @@ var sea := 0.0
 
 ## The chemistry it is made of ({}: none), as EvoEarths has it
 var chem := {}
-var planet := {}                               # {}: none; else what it is made from: seed (hills), wet (part under the sea), from (a terrain's to_dict, or {})
+var planet := {}                               # {}: none; else what it is made from: seed (hills), wet (part under the sea), from (a terrain's to_dict, or {}), low (EvoBlocks.low)
 
 var _height_tex: ImageTexture = null
 var _units_tex: ImageTexture = null
 
 
-func _init() -> void:
+func _init(side := 256) -> void:
+	N = side
 	heights.resize(N * N)
 	heights.fill(START)
 	_fill(PackedByteArray())
@@ -81,7 +83,7 @@ func _init() -> void:
 # --- What the ground holds --------------------------------------------------------------------
 
 ## In `units`: three pictures of N x N points, 4 compounds each (so the graphics card takes it as it is).
-static func place(k: int, s: int) -> int:
+func place(k: int, s: int) -> int:
 	return ((s >> 2) * N * N + k) * 4 + (s & 3)
 
 
@@ -110,7 +112,7 @@ func _fill(kinds: PackedByteArray) -> void:
 
 ## Rock in place of the compounds that are asleep (EvoPlanetChemistry.ASLEEP), as much of it: the ground keeps its shape.
 func _only_awake() -> void:
-	const P := N * N * 4
+	var P := N * N * 4
 	for s in SLOTS:
 		if Stuff.asleep(s):
 			var from := place(0, s)
@@ -199,13 +201,18 @@ func layer_at(k: int) -> float:
 	return LAYER if layer.is_empty() else layer[k]
 
 
+## Its part of the ground of a 256 x 256 m planet: as much of the air belongs to it (EvoPlanetChemistry.share).
+func share() -> float:
+	return N * N / 65536.0
+
+
 func air_units() -> PackedInt32Array:
 	if air.size() == Stuff.SLOTS:
 		return air.duplicate()
 	var a := PackedInt32Array()
 	a.resize(Stuff.SLOTS)
 	for s in Stuff.USUAL_AIR:
-		a[s] = 0 if Stuff.asleep(s) else Stuff.USUAL_AIR[s]
+		a[s] = 0 if Stuff.asleep(s) else roundi(Stuff.USUAL_AIR[s] * share())
 	return a
 
 
@@ -396,7 +403,7 @@ func settle(h := PackedFloat32Array(), p := PackedFloat32Array()) -> void:
 
 
 ## The point beside k: d 0 to 3. (The edges meet.)
-static func _next(k: int, d: int) -> int:
+func _next(k: int, d: int) -> int:
 	if d == 0:
 		return k + 1 if k % N < N - 1 else k + 1 - N
 	if d == 1:
@@ -634,10 +641,12 @@ func point_at(x: float, z: float, span: Vector2) -> int:
 
 ## A 3D planet: hills number `s` with this part under the sea, or the ground and the sea of terrain `from`.
 func set_planet(s: int, part_wet: float, from: RefCounted = null) -> void:
-	size = float(N)
 	if from != null:
+		if from.N != N:
+			_init(from.N)
 		name = from.name
-	planet = {"seed": s, "wet": part_wet, "from": from.to_dict() if from != null else {}}
+	size = float(N)
+	planet = {"seed": s, "wet": part_wet, "from": from.to_dict() if from != null else {}, "low": true}
 
 
 ## New heights for a square of w x w columns (a planet's). Returns whether any changed.
@@ -748,9 +757,13 @@ func refresh() -> void:
 	var a := Image.create_from_data(N, N, false, Image.FORMAT_RF, heights.to_byte_array())
 	if _height_tex == null:
 		_height_tex = ImageTexture.create_from_image(a)
+	elif _height_tex.get_width() != N:             # (another terrain in here)
+		_height_tex.set_image(a)
 	else:
 		_height_tex.update(a)
-	if _units_tex != null:
+	if _units_tex != null and _units_tex.get_width() != N:
+		_units_tex.set_image(_picture())
+	elif _units_tex != null:
 		_units_tex.update(_picture())
 
 
@@ -765,8 +778,10 @@ func to_dict() -> Dictionary:
 
 ## Fills this terrain from to_dict() data. Returns "" or what is wrong with it.
 func from_dict(d: Variant) -> String:
-	if not d is Dictionary or not int(d.get("version", 0)) in [1, 2, 3, VERSION] or int(d.get("n", 0)) != N:
+	if not d is Dictionary or not int(d.get("version", 0)) in [1, 2, 3, VERSION] or not int(d.get("n", 0)) in [128, 256]:
 		return "not a terrain file (or another version)"
+	if int(d.n) != N:
+		_init(int(d.n))
 	var h = d.get("heights")
 	var old: bool = d.version == 1
 	var k = d.get("kinds" if old else "units")

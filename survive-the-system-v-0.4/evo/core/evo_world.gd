@@ -419,11 +419,21 @@ func new_planet(l: RefCounted) -> void:
 	if l == null:
 		land = null
 		return
-	var n: RefCounted = l.get_script().new()
+	var n: RefCounted = l.get_script().new(l.N)
 	n.planet = l.planet.duplicate(true)
 	n.name = l.name
 	n.size = l.size
-	land = n
+	put_on(n)
+
+
+## On the ground l from now on. A planet with another number of blocks: the world gets its size, 1 m per block.
+## Returns how many agents were cut off.
+func put_on(l: RefCounted) -> int:
+	var cut := 0
+	if l.N / 4 != soil.W:
+		cut = reshape(Vector2(l.N, l.N), scent.cell, grid_movers.cell, grid_still.cell, -1.0, l.N / 4)
+	land = l
+	return cut
 
 
 ## Changes rules then rebuilds the soil (before any agent is placed).
@@ -763,11 +773,10 @@ func restart_clock() -> void:
 		engine.push_all(self)
 
 
-## New size and grid cells, while it runs. Its planet is stretched over the new size (new worlds are as
-## large as their planet: 256 m). Agents beyond it are gone (counted as "cut off"). The scent starts
+## New size and grid cells, while it runs. Its planet is stretched over the new size. patches: of the soil, per side. Agents beyond it are gone (counted as "cut off"). The scent starts
 ## again. Returns how many agents were cut off.
 func reshape(new_size: Vector2, scent_cell: float, movers_cell: float,
-		still_cell: float, light_cell := -1.0) -> int:
+		still_cell: float, light_cell := -1.0, patches := 0) -> int:
 	new_size = new_size.max(Vector2(10, 10))
 	if engine != null:
 		engine.pull_all(self)                     # done here in GDScript, then back to the GPU
@@ -786,8 +795,12 @@ func reshape(new_size: Vector2, scent_cell: float, movers_cell: float,
 		pop.biomass[i] = 0.0
 		pop.free_slot(i)
 		cut += 1
+	if patches > 0 and patches != soil.W:         # (another planet: its patches start empty)
+		soil.W = patches
+		soil.H = patches
+		soil.setup(new_size)
 	soil.size = new_size
-	soil.cell = maxf(new_size.x, new_size.y) / EvoSoil.SIDE
+	soil.cell = maxf(new_size.x, new_size.y) / soil.W
 	size = new_size
 	scent.setup(size, maxf(scent_cell, 1.0))
 	grid_movers.setup(size, maxf(movers_cell, 1.0))

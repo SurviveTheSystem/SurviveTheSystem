@@ -71,6 +71,11 @@ static func open(n: String) -> Dictionary:
 	return d
 
 
+## Blocks per side of its planet.
+static func side(d: Dictionary) -> int:
+	return roundi(sqrt((d.sizes.seen if d.has("sizes") else d.seen.size()) / 256.0))
+
+
 static func unpack(d: Dictionary) -> Dictionary:
 	var out := d.duplicate()
 	for k in d.sizes:

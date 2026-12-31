@@ -138,7 +138,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 		l[i] -= give / UNIT
 		back[e] += give
 	# The living's reactions
-	var warm_ := Stuff.holds(_gpu.warmth)
+	var warm_: float = Stuff.holds(_gpu.warmth) * _gpu.stuff.share
 	var dry := clampf(1.0 - float(_gpu.air[Stuff.SEA]) / maxf(warm_, 1.0), 0.0, 1.0) * float(w.rules.get("transpiration", 4.0))
 	for c in patches:
 		var o := c * R
@@ -150,7 +150,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 	view.air_at = _gpu.steps
 	var wet := s.wet
 	var power := s.power
-	var gives := Body.air_gives(_gpu.air[13])
+	var gives := Body.air_gives(_gpu.air[13] / _gpu.stuff.share)
 	var sum := [0, 0, 0, 0]
 	var price := s.price
 	var cost := maxf(float(w.rules.get("fixing_cost", 1.6)), FIXED_OF)
@@ -180,7 +180,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 	s.power = power
 	s.price = price
 	fixed_all += from_air
-	s.breath = Body.breath(_gpu.air[12])
+	s.breath = Body.breath(_gpu.air[12] / _gpu.stuff.share)
 	s.made.fill(0.0)
 	s.moved.fill(0.0)
 	made += sugar.x

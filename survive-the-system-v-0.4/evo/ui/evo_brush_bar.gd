@@ -39,6 +39,7 @@ var as_ := OptionButton.new()                  # in which compound it is added
 var out := Button.new()                        # Remove all
 var said := Label.new()                        # what is under the mouse, news
 var level := 0.0                               # Flatten: the height wanted
+var reach := 1.0                               # blocks of the planet per m of the radius (a planet laid over a smaller world: more)
 
 var _stuff: RefCounted = Stuff.earth(Stuff.USUAL)    # (the names of the compounds)
 var _buttons := {}                             # what pick() takes -> its button
@@ -205,7 +206,7 @@ func start(planet: Node3D, p: Vector3) -> bool:
 
 ## The brush at p for d seconds.
 func hand(planet: Node3D, p: Vector3, d: float) -> void:
-	var r := radius.value
+	var r := radius.value * reach
 	if tool in [INSPECT, NONE]:
 		return
 	if tool == MIX:

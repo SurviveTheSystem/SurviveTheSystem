@@ -115,6 +115,8 @@ var _play_btn := Button.new()
 var _ctrl_hint := Label.new()
 var _ground_size := Vector2.ZERO               # of the shown world
 var _air_at := -1                              # the planet's step the Cycles tab has seen
+var _env: Environment
+var _sky: ShaderMaterial = null                 # the sky of a style
 var _sun := DirectionalLight3D.new()           # follows the world's light (day / night)
 
 
@@ -273,27 +275,31 @@ func _process(delta: float) -> void:
 		var v := runner.planet(other)
 		if v != null:
 			v.visible = other == w and v.land == w.land and land_editor == null
-			v.scale = Vector3(w.size.x / Land.N, 1.0, w.size.y / Land.N)
+			v.scale = Vector3(w.size.x / v.world.n, 1.0, w.size.y / v.world.n) if v.world != null else Vector3.ONE
 	var mine := runner.planet(w)
-	if mine != null and mine.gpu != null and loops_panel.is_visible_in_tree():
+	if mine != null and mine.gpu != null:
 		if loops_panel.gpu != mine.gpu:
 			loops_panel.follow(mine.gpu, mine.stuff)
-		if mine.air_at != _air_at:
+			_living.clear()
+			_count_wait = 0.0
+		if loops_panel.is_visible_in_tree() and mine.air_at != _air_at:
 			_air_at = mine.air_at
 			loops_panel.count(_air_at)
 		_count_planet(mine, w, delta)
-	_sun.light_energy = 0.15 + w.soil.light
+	_sun.light_energy = (0.15 + w.soil.light) * (2.9 if view.style == 1 else 1.0)
 
 
-## For the Cycles panel: everything on the planet and in what lives on it, counted once a second.
+## For the Cycles panel: everything on the planet and in what lives on it, counted once a second (every 5 s while the panel is
+## closed: its graph goes on).
 func _count_planet(v: Node3D, w: EvoWorld, d: float) -> void:
 	loops_panel.per_second = float(w.rules.get("planet_rate", 2.0))
-	_count_wait -= d
+	var seen := loops_panel.is_visible_in_tree()
+	_count_wait = minf(_count_wait, 1.0 if seen else 5.0) - d
 	if _count_wait > 0.0:
 		return
-	_count_wait = 1.0
+	_count_wait = 1.0 if seen else 5.0
 	_living_wait -= 1
-	if _living_wait < 0 or _living.is_empty():    # (every agent is counted: less often)
+	if _living_wait < 0 or _living.is_empty() or not seen:    # (every agent is counted: less often)
 		_living_wait = 2
 		runner.sync()
 		var m := w.matter_totals()
@@ -302,10 +308,11 @@ func _count_planet(v: Node3D, w: EvoWorld, d: float) -> void:
 		for e in 4:                                 # (as EvoPlanetRulesGpu.trade_roots gives them: sugar, water, ammonia, rock)
 			_living[[0, 1, 10, 4][e]] = roundi(m[e] * w.link.UNIT)
 	var at: int = v.gpu.steps
+	var time := w.time
 	var g: RefCounted = v.gpu
 	v.gpu.tally(func(parts: Array):
 		if loops_panel.gpu == g:
-			loops_panel.take(at, parts, _living))
+			loops_panel.take(at, parts, _living, time))
 
 
 ## The camera looks at all of the shown world (its size changed,
@@ -326,9 +333,13 @@ func _build_world_scene() -> void:
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color(0.6, 0.6, 0.65)
 	env.environment = e
+	_env = e
 	add_child(env)
 	_sun.rotation = Vector3(-0.9, 0.6, 0.0)
 	add_child(_sun)
+	view.to_sun = _sun.basis.z
+	view.style_changed.connect(_style_light)
+	_style_light()
 	var ring := TorusMesh.new()
 	ring.inner_radius = 0.45
 	ring.outer_radius = 0.5
@@ -365,6 +376,37 @@ func _build_world_scene() -> void:
 	cam.far = 5000.0
 	add_child(cam)
 	cam.current = true
+
+
+## Light, sky and shadows of the plants' style (EvoView.style; as in test_rendering.gd). None: a plain dark background.
+func _style_light() -> void:
+	var s := view.style
+	PlanetView.style = s
+	if s != 0 and _sky == null:
+		_sky = ShaderMaterial.new()
+		_sky.shader = Shader.new()
+		_sky.shader.code = load("res://test_rendering/test_rendering.gd").SKY
+		_env.sky = Sky.new()
+		_env.sky.sky_material = _sky
+		_env.sky.radiance_size = Sky.RADIANCE_SIZE_32
+	if s != 0:
+		_sky.set_shader_parameter("style", 5 if s == 1 else 3)
+		_sky.set_shader_parameter("pixels", 90.0)
+	_env.background_mode = Environment.BG_SKY if s != 0 else Environment.BG_COLOR
+	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	_env.ambient_light_color = [Color(0.6, 0.6, 0.65), Color("9db4cc"), Color("b9cbe0")][s]
+	_env.ambient_light_energy = [1.0, 0.8, 0.5][s]
+	_env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED if s == 2 else Environment.REFLECTION_SOURCE_BG
+	_env.tonemap_mode = Environment.TONE_MAPPER_AGX if s == 1 else Environment.TONE_MAPPER_LINEAR
+	_env.tonemap_exposure = 1.3 if s == 1 else 1.0
+	_env.adjustment_enabled = s == 1
+	_env.adjustment_saturation = 1.15
+	_env.adjustment_contrast = 1.06
+	_sun.light_color = [Color.WHITE, Color("ffe9c8"), Color("fff0d2")][s]
+	_sun.shadow_enabled = s != 0                  # (only the close plants and the ground cast one)
+	_sun.shadow_opacity = 1.0 if s == 1 else 0.8
+	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	_sun.directional_shadow_max_distance = 80.0
 
 
 func _move_camera(delta: float) -> void:
@@ -556,7 +598,7 @@ func _start_stroke(screen: Vector2) -> void:
 		return
 	_stroke_planet = v
 	_stroke_on = view.world.land.heights.duplicate()
-	if not brush.start(v, view.world.wrap_pos(hit)):
+	if not brush.start(v, _on_planet(v, view.world.wrap_pos(hit))):
 		brush.said.text = "Obsidian can't be raised or dug: add an element on it"
 	_stroke = true
 
@@ -582,10 +624,11 @@ func _tend_brush(d: float) -> void:
 		if _tool == TOOL_TERRAIN and not _stroke:
 			_say_brush(("Units per block: 200 fill it" if looks else "Point at a block") if brush.tool == BrushBar.INSPECT else "Pick a tool or an element" if brush.tool == BrushBar.NONE else "Hold the left button on the ground. No undo: Save first")
 		return
-	var p := view.world.wrap_pos(hit)
-	v.brush(p, 0.0 if brush.tool == BrushBar.NONE else brush.radius.value, brush.colour())
+	var at := view.world.wrap_pos(hit)
+	var p := _on_planet(v, at)
+	v.brush(p, 0.0 if brush.tool == BrushBar.NONE else brush.radius.value * brush.reach, brush.colour())
 	if _stroke:
-		sculpt(p, minf(d, 0.05))
+		sculpt(at, minf(d, 0.05))
 	var l: RefCounted = v.land
 	var k: int = l.point_at(p.x - 0.5, p.z - 0.5, Vector2(l.size, l.size))
 	var t := "Here: %.0f m" % (l.heights[k] - 1.0)
@@ -607,7 +650,15 @@ func _mouse() -> Vector2:
 
 ## The Terrain tool at p for d seconds, on the shown world's planet.
 func sculpt(p: Vector3, d: float) -> void:
-	brush.hand(runner.planet(view.world), p, d)
+	var v := runner.planet(view.world)
+	brush.hand(v, _on_planet(v, p), d)
+
+
+## A place of the shown world (m) in the blocks of its planet, which is stretched over it.
+func _on_planet(v: Node3D, p: Vector3) -> Vector3:
+	var by: float = v.land.N / view.world.size.x
+	brush.reach = by
+	return Vector3(p.x * by, p.y, p.z * v.land.N / view.world.size.y)
 
 
 ## The brush's radius for the current tool (Place: its spread; Erase: its radius).
@@ -1439,8 +1490,10 @@ func _open_studio() -> void:
 ## Terrain l under world w: a new planet made from it.
 func _use_land(w: EvoWorld, l: RefCounted) -> void:
 	w.kept = {}
-	w.land = Land.new()
-	w.land.set_planet(1, 0.3, l)
+	runner.sync()
+	var on := Land.new(l.N)
+	on.set_planet(1, 0.3, l)
+	w.put_on(on)
 
 
 ## The terrain editor over the lab, on this terrain (null: a new one). The worlds go on.

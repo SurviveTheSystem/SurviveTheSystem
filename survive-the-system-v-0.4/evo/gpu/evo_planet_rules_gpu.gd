@@ -10,7 +10,7 @@ class_name EvoPlanetRulesGpu
 ## With Earth's ten cycles (EvoPlanetChemistry.earth), more:
 ##   phosphate  a plant's living matter needs 1 for 6; it only comes from rock and from what died
 ##   rock       rain washes ground away, it sinks in the sea; volcanoes melt the sea floor and bring it back
-##   dissolved  water holds carbon gas, calcium, nitrate and silica (`salt`): they go where it goes, and stay when it dries
+##   dissolved  water holds carbon gas, calcium, nitrate and silica (`salt`): they go where it goes, and stay when it dries (silica asleep for now: EvoPlanetChemistry.ROCK_CYCLE)
 ##   nitrogen   (asleep for now: EvoPlanetChemistry.ASLEEP) some plants fix it from the air as ammonia, at a price; rot makes ammonia too. It clings to the ground, where it
 ##              becomes nitrate if air gets in; roots take both, and soaked ground gives the nitrogen of nitrate back
 ##   sulfur     volcano gas burns to acid, which comes down as rain; bad air dims the light plants use
@@ -99,8 +99,9 @@ func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
 func _step_more(cl: int) -> void:
 	if stuff.ten:
 		_go(cl, SLIDE, tick >> 1 & 1, tick & 1)
-	if stuff.ten and stuff.life and not volcanoes.is_empty():
-		var v := volcanoes[tick % volcanoes.size()]
+	var rest := maxi(roundi(1.0 / stuff.share), 1)   # (a small planet: as much of them per m2)
+	if Stuff.VOLCANOES and stuff.ten and stuff.life and not volcanoes.is_empty() and tick % rest == 0:
+		var v := volcanoes[tick / rest % volcanoes.size()]
 		_go(cl, VOLCANO, v.x, v.y)
 
 
@@ -113,7 +114,7 @@ func _climate() -> void:
 	var takes := clampf(pow(2.0, (stuff.t - warmth) / 20.0), 0.2, 4.0)      # (cold water holds more gas)
 	var dries := 20.0 if boil else minf(exp(0.03 * (warmth - stuff.t)), 3.0)
 	boils = boil
-	rd.buffer_update(_buf.air, 236, 20, PackedInt32Array([roundi(takes * 1000), roundi(well * 1000), roundi(dries * 1000), int(boil), 0 if boil else roundi(Stuff.holds(warmth))]).to_byte_array())
+	rd.buffer_update(_buf.air, 236, 20, PackedInt32Array([roundi(takes * 1000), roundi(well * 1000), roundi(dries * 1000), int(boil), 0 if boil else roundi(Stuff.holds(warmth) * stuff.share)]).to_byte_array())
 	if cold != ice:
 		ice = cold
 		_flag = float(ice)
@@ -329,7 +330,7 @@ func _index(p: Vector3i) -> int:
 
 ## The gas one breathes, 1: a healthy planet. (Nothing to breathe with: always 1.)
 func oxygen() -> float:
-	return 1.0 if stuff.breath < 0 else float(air[stuff.breath]) / (OXY_EARTH if stuff.ten else OXY_FULL)
+	return 1.0 if stuff.breath < 0 else float(air[stuff.breath]) / stuff.share / (OXY_EARTH if stuff.ten else OXY_FULL)
 
 
 ## Units of everything there is, per slot, without the bag. (Slow: for the tests.)
@@ -384,6 +385,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(push_constant, std430) uniform P { int op, n, high, cn, tick, a, b, strong; float size, part, frozen, f3; } p;
 layout(set = 0, binding = 0, std430) coherent buffer B0 { uint blk[]; };     // three per block: slots 0-3, 4-7, 8-11
 layout(set = 0, binding = 1, std430) buffer B1 { int changed[]; };
+#define SHARE (float(p.n * p.n) / 65536.0)                 // of the ground of a 256 x 256 planet: as much of the air
 layout(set = 0, binding = 2, std430) coherent buffer B2 { int air[]; };      // 20 slots, 15 numbers; 59-63 the climate; 64-87 given by hand; from COUNT: how often things happened
 layout(set = 0, binding = 3, std430) coherent buffer B3 { int ground[]; };   // per column: dead matter x 12, ground block, water on it
 layout(set = 0, binding = 4, std430) coherent buffer B4 { int pl[]; };
@@ -438,7 +440,8 @@ int dry(U u) { return all(u) - u.a.y; }
 bool solid(U u) { return dry(u) >= 60 || (p.frozen > 0.5 && all(u) >= 60); }
 int cap(U u) { return FULL - dry(u); }                         // the most water it can hold
 int hold(U u) { return int(float(cap(u)) * (u.a.x > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it
-bool one_rock() { return book[SAYS + 6] == 1; }                    // (all rock is of one kind for now: EvoPlanetChemistry.ASLEEP)
+bool one_rock() { return book[SAYS + 6] > 0; }                    // (all rock is of one kind for now: EvoPlanetChemistry.ASLEEP)
+bool rock_stays() { return book[SAYS + 6] == 2; }                  // water leaves the rock where it is (EvoPlanetChemistry.ROCK_CYCLE)
 bool plain() { return book[SAYS + 7] == 1; }                      // living matter is sugar: no nitrogen for now (EvoPlanetChemistry.plain)
 bool glass(U u) { return book[SAYS + 5] == 1 && u.c.w > 100; }     // obsidian: nothing happens to it
 int cube(ivec3 c) { return (c.x >> 4) + p.cn * ((c.z >> 4) + p.cn * (c.y >> 4)); }
@@ -548,6 +551,7 @@ void upright() {
 				bool thin = A.a.y < 120 && dry(A) * 3 < A.a.y;
 				if (sb && thin && A.a.y > 8 && all(A) < FULL && rnd() < (dry(B) >= 190 ? 0.003 * min(ease(B), 4.0) : 0.012)) {
 					int k = grain(B, 0);
+					if (k == 4 && rock_stays()) k = -1;
 					if (k >= 0) { more(B, k, -1); more(A, k, 1); atomicAdd(air[COUNT + WASH], 1); }
 				} else if (!thin || A.a.y <= 8) for (int t = 0; t < 3 && dry(A) > 0; t++) {
 					int k = grain(A, 0);
@@ -566,6 +570,7 @@ void upright() {
 		} else if (B.a.y > A.a.y + 6 && all(A) < FULL && rnd() < 0.03) { wash(WB, WA, 1, B.a.y); B.a.y--; A.a.y++; }
 		if (dry(B) >= 190 && A.a.y > 5 && all(A) < FULL && rnd() < 1.6e-5 && rnd() < ease(B) / 8.0) {     // rock wears
 			int k = grain(B, 3);
+			if (k == 4 && rock_stays()) k = -1;
 			if (k >= 0) { more(B, k, -1); more(A, k, 1); }
 		}
 	} else if (A.a.y > hold(A) && room > 0) { wash(WA, WB, 1, A.a.y); A.a.y--; B.a.y++; }
@@ -684,7 +689,7 @@ bool fits(int k, inout int V[12]) {
 void trade(inout int V[12], inout ivec4 W, bool ground_, bool open_to_air) {
 	float w = float(V[1]) / float(FULL);
 	if (open_to_air) {
-		float full = min(8.0 * float(max(air[13], 0)) / 3e6 * float(air[59]) / 1000.0 * (ground_ ? 8.0 : 1.0), 250.0) * w;
+		float full = min(8.0 * float(max(air[13], 0)) / (3e6 * SHARE) * float(air[59]) / 1000.0 * (ground_ ? 8.0 : 1.0), 250.0) * w;
 		int v = some(abs(full - float(W.x)) * 0.2);
 		if (full > float(W.x)) { v = from_air(13, min(v, 255 - W.x)); W.x += v; atomicAdd(air[COUNT + SOAK], v); }
 		else { v = min(v, W.x); W.x -= v; atomicAdd(air[13], v); atomicAdd(air[COUNT + FIZZ], v); }
@@ -694,10 +699,10 @@ void trade(inout int V[12], inout ivec4 W, bool ground_, bool open_to_air) {
 	if (float(W.y) > lime + 0.5 && rnd() < 0.05 * (float(W.y) - lime) && fits(CRUST, V)) react(CRUST, 1, V, W);
 	else if (V[3] > 0 && float(W.y) < lime * 0.6 && rnd() < 0.0005 * float(V[3])) react(DISSOLVE, 1, V, W);
 	// With one rock only, water takes it as it is: little, more when there is carbon gas in it
-	if (one_rock() && V[4] > 0 && float(W.w) < 3.0 * w && rnd() < 0.00001 * float(V[4]) * w * (1.0 + 0.1 * float(W.x))) {
+	if (one_rock() && !rock_stays() && V[4] > 0 && float(W.w) < 3.0 * w && rnd() < 0.00001 * float(V[4]) * w * (1.0 + 0.1 * float(W.x))) {
 		V[4]--; W.w++; atomicAdd(air[COUNT + LEACH], 1);
 	}
-	if (W.w > 0 && rnd() < 0.01 * (float(W.w) - 3.0 * w) && (count(V) < FULL || V[1] > 0)) {
+	if (W.w > 0 && rnd() < 0.01 * (float(W.w) - (rock_stays() ? 0.0 : 3.0 * w)) && (count(V) < FULL || V[1] > 0)) {
 		if (count(V) >= FULL) { V[1]--; atomicAdd(air[1], 1); }
 		V[4]++; W.w--; atomicAdd(air[COUNT + SAND], 1);
 	}
@@ -853,7 +858,7 @@ void columns() {
 		if (in_ > 0) {
 			atomicAdd(air[COUNT + RAIN], in_);
 			if (ten && air[ACID] > 0) {                          // acid rain: it takes its part of the acid in the air
-				int v = from_air(ACID, some(float(air[ACID]) * float(in_) / (float(max(air[1], 0)) * soon + 100000.0)));
+				int v = from_air(ACID, some(float(air[ACID]) * float(in_) / (float(max(air[1], 0)) * soon + 100000.0 * SHARE)));
 				int ik = at(k);
 				U K = get(ik);
 				int go = min(v, FULL - all(K));
@@ -1083,8 +1088,8 @@ void life() {
 		// Light into the store
 		int per = max(book[LIGHT * NS], 1), gas = book[SAYS + 2];
 		if (float(V[0]) < m.x * goal + 0.5 * B + 8.0) {
-			float rich = gas > 0 ? min(float(max(air[gas], 0)) / 2e6, 1.5) : 1.0;
-			float clean = ps > 0 ? 1.0 / (1.0 + float(max(air[ACID], 0) + max(air[H2S], 0)) / 3e5) : 1.0;     // (bad air)
+			float rich = gas > 0 ? min(float(max(air[gas], 0)) / (2e6 * SHARE), 1.5) : 1.0;
+			float clean = ps > 0 ? 1.0 / (1.0 + float(max(air[ACID], 0) + max(air[H2S], 0)) / (3e5 * SHARE)) : 1.0;     // (bad air)
 			react(LIGHT, some(shine * fed * rich * clean / float(per)), V);
 		}
 		// Living: the store is used, with the gas it needs

@@ -14,7 +14,7 @@ class_name EvoPlanetChemistry
 ##             Iron sulfide is Fe2S3 there: with these bonds FeS2 (fool's gold) can't be
 ##   ASLEEP    the elements of an Earth that don't take part for now: none of their compounds is in its world, and
 ##             the reactions that need one don't happen. The lists still show them, in grey. Silicon is all of the
-##             rock meanwhile (SiO2). To wake one: take it out of ASLEEP
+##             rock meanwhile (SiO2), and that rock doesn't move (ROCK_CYCLE). To wake one: take it out of ASLEEP
 ##             Without nitrogen, living matter is sugar too (plain): plants need carbon gas and water only
 
 const Blocks := preload("res://evo/core/evo_blocks.gd")
@@ -61,6 +61,8 @@ const EARTH_IS := {0: [419.0, 520.0, -212.0], 1: [273.15, 373.15, -285.8], 2: [5
 		8: [1520.0, 2300.0, -1297.0], 9: [200.8, 263.1, -296.8], 10: [195.4, 239.8, -80.3], 12: [54.4, 90.2, 0.0], 13: [194.6, 194.7, -393.5],
 		14: [63.2, 77.4, 0.0], 15: [187.7, 212.9, -20.6], 21: [373.0, 1100.0, -1926.8], 22: [231.6, 356.0, -207.4]}
 const ASLEEP: PackedInt32Array = [2, 5, 6, 7, 8]   # nitrogen, iron, calcium, sulfur, phosphorus (as in EARTH)
+const VOLCANOES := false                       # asleep too: nothing brings the sea floor back up. true wakes them
+const ROCK_CYCLE := false                      # asleep too, the silicon cycle: rock stays where it is, water neither carries nor dissolves it. true wakes it
 const LATER := "Not used for now: it comes back later"
 const SAME := {20: 13, 23: 4}                  # dissolved, they are still the compound of this slot
 ## Names, and the bonds of those EvoChemistry can't find by itself: atoms in the order of EARTH, [atom, atom, order]
@@ -104,6 +106,7 @@ var breath := -1                               # slot of the gas that is breathe
 var energies := PackedFloat32Array()           # per reaction, in stores: > 0 given
 var hard := PackedFloat32Array()               # of store, sea, living matter, shell (0-10)
 var air := PackedInt32Array()                  # units at the start, per slot
+var share := 1.0                               # of the ground of a 256 x 256 m planet: units of gas mean as much more (EvoLand.share)
 var far := 1.0                                 # from its sun, 1: where it is `t` once the air has settled
 var without := PackedInt32Array()              # elements (as in EARTH) taken out of all its ground
 var ten := false                               # Earth's ten cycles
@@ -223,8 +226,9 @@ func lives(k: float) -> float:
 
 
 ## K: with this much carbon gas in the air. `t` is with SETTLES: before life takes the gas it is warmer.
-func warm(units: int) -> float:
-	return t / sqrt(far) + WARMTH * log((maxi(units, 0) + 5000.0) / (SETTLES + 5000.0)) / log(2.0)
+func warm(units_: int) -> float:
+	var units := units_ / share
+	return t / sqrt(far) + WARMTH * log((maxf(units, 0.0) + 5000.0) / (SETTLES + 5000.0)) / log(2.0)
 
 
 func _sort() -> void:
@@ -510,7 +514,7 @@ func book() -> PackedByteArray:
 	for s in range(AIRY, SLOTS):
 		if amount(LIGHT, s) < 0:
 			gas = s
-	for v in [int(not recipes[HARDEN].is_empty() and not (ten and idle(HARDEN))), DARK if ten else ORE, gas, PHOSPHATE if ten and not asleep(PHOSPHATE) else 0, int(ten and life), int(ten), int(ten and asleep(DARK)), int(ten and plain())]:
+	for v in [int(not recipes[HARDEN].is_empty() and not (ten and idle(HARDEN))), DARK if ten else ORE, gas, PHOSPHATE if ten and not asleep(PHOSPHATE) else 0, int(ten and life), int(ten), int(ten and asleep(DARK)) * (1 if ROCK_CYCLE else 2), int(ten and plain())]:
 		out.put_32(v)
 	for u in ground():
 		for v in u:

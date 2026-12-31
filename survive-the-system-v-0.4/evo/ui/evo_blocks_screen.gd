@@ -48,6 +48,7 @@ void fragment() {
 const WATER := "
 shader_type spatial;
 render_mode cull_disabled, specular_schlick_ggx;
+uniform int style = 0;                         // 1 realistic, 2 pixels (EvoView.style)
 varying vec3 spot;
 void vertex() { spot = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
@@ -58,6 +59,20 @@ void fragment() {
 	ALBEDO = vec3(0.03, 0.16, 0.25);
 	ALPHA = 0.68;
 	ROUGHNESS = 0.12;
+	if (style == 1) {                                       // (the sky in it, more when seen from low)
+		float low = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 5.0);
+		ALBEDO = mix(vec3(0.012, 0.035, 0.035), vec3(0.30, 0.42, 0.52), low);
+		ALPHA = mix(0.72, 0.95, low);
+		ROUGHNESS = 0.08;
+	} else if (style == 2) {
+		vec2 q = floor(a * 16.0);
+		float beat = floor(TIME * 4.0);
+		float wave = sin(q.x * 0.11 + sin(q.y * 0.23) * 2.0 + beat * 0.25) * sin(q.y * 0.61 + beat * 0.12 + sin(q.x * 0.05) * 3.0);
+		vec3 c = wave > 0.93 ? vec3(0.92, 0.97, 0.90) : (wave > 0.75 ? vec3(0.52, 0.77, 0.77) : vec3(0.24, 0.50, 0.60));
+		ALBEDO = pow(c, vec3(2.2));
+		ALPHA = 0.82;
+		ROUGHNESS = 1.0;
+	}
 }
 "
 const PLANT := "

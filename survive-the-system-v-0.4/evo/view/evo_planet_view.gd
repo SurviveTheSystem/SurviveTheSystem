@@ -100,7 +100,9 @@ var _near_till := 0
 var _moved := false                            # the ground's heights changed
 var _moved_wait := 0.0
 var _look := 0.0
+static var style := 0                          # as EvoView.style: how the ground and the water look
 var _slope := -1.0
+var _style := 0
 var _thick := 0.0
 var _task := -1
 var _asked: RefCounted = null                  # the terrain being made
@@ -125,24 +127,21 @@ func _ready() -> void:
 	m.vertex_color_use_as_albedo = true
 	m.vertex_color_is_srgb = true
 	_plants.material_override = m
-	_plants.custom_aabb = AABB(Vector3.ZERO, Vector3(Blocks.WIDE, Blocks.HIGH * 2.0, Blocks.WIDE))
 	_plants.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_plants)
 	_puffs.shader = Shader.new()
 	_puffs.shader.code = SKY.replace("//CLOUDS", StuffGpu.CLOUDS)
-	_puffs.set_shader_parameter("wide", Blocks.WIDE)
 	for k in SHEETS:
 		var s := MeshInstance3D.new()
 		s.mesh = PlaneMesh.new()
-		(s.mesh as PlaneMesh).size = Vector2(Blocks.WIDE, Blocks.WIDE)
 		s.material_override = _puffs
 		s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		s.position = Vector3(Blocks.WIDE * 0.5, k * 1.5, Blocks.WIDE * 0.5)
 		s.set_instance_shader_parameter("up", k / float(SHEETS))
 		_puffs.render_priority = 1
 		_sky.add_child(s)
 	_sky.visible = clouds
 	add_child(_sky)
+	_span(Blocks.WIDE)
 	var r := StandardMaterial3D.new()
 	r.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	r.vertex_color_use_as_albedo = true
@@ -192,7 +191,7 @@ func moment() -> Dictionary:
 ## Goes on from a moment (EvoMoment.open).
 func go_on(d: Dictionary) -> void:
 	_from = d
-	var l := Land.new()
+	var l := Land.new(Moment.side(d))
 	l.set_planet(1, 0.0)
 	l.planet = d.planet.duplicate(true)
 	l.name = d.name
@@ -277,6 +276,8 @@ func lay(l: RefCounted, moment_ := {}) -> void:
 	_next = out
 	var r: Dictionary = l.planet
 	var own := own_chemistry
+	var wide: int = l.N
+	var share: float = l.share()
 	var past := _from
 	_task = WorkerThreadPool.add_task(func():
 		var from: RefCounted = null
@@ -285,17 +286,21 @@ func lay(l: RefCounted, moment_ := {}) -> void:
 			if from.from_dict(r.from) != "":
 				from = null
 		var s: RefCounted = Earths.stuff(from.chem) if own and from != null and from.chem.has("elements") else Stuff.earth(Stuff.USUAL)
+		s.share = share
+		for k in s.air.size():
+			s.air[k] = roundi(s.air[k] * share)
 		if from != null:
 			s.air = from.air_units()
 			s.far = from.sun
 			s.without = from.without
 		var w: RefCounted = Blocks.new()
+		w.wide = float(wide)
 		if not past.is_empty():
 			var d: Dictionary = Moment.unpack(past)
 			if d.is_empty():
 				out.bad = "this moment can't be read"
 				d = {"seen": PackedByteArray(), "sea": 0.0, "far": 1.0}
-				d.seen.resize(16384 * 1024)
+				d.seen.resize(wide * wide * int(Blocks.HIGH) * 4)
 			s.far = d.far
 			w.from_bytes(d.seen)
 			w.sea = d.sea
@@ -324,7 +329,7 @@ func lay(l: RefCounted, moment_ := {}) -> void:
 		w.floor_ = s.seen(Stuff.glass())
 		if from != null:                              # (its ground holds what the terrain's does)
 			var known := {}
-			w.skins.resize(Land.N * Land.N)
+			w.skins.resize(from.N * from.N)
 			var a: PackedInt32Array = from.units.to_int32_array()
 			for c in w.skins.size():
 				var key := Vector3i(a[c], a[c + w.skins.size()], a[c + 2 * w.skins.size()])
@@ -332,6 +337,7 @@ func lay(l: RefCounted, moment_ := {}) -> void:
 					var u: PackedInt32Array = from.at(c)
 					known[key] = s.seen(u) if Land.dry(u) >= Land.SOLID else w.blocks[-1]
 				w.skins[c] = known[key]
+		w.low = bool(r.get("low", false))
 		w.make(1.0, from, int(r.get("seed", 1)), float(r.get("wet", 0.3)))
 		var tops := PackedFloat32Array()
 		tops.resize(w.n * w.n)
@@ -356,6 +362,7 @@ func _take() -> void:
 	edited = 0
 	mark(NOWHERE)
 	stuff = _next.stuff
+	_span(world.n * world.size)
 	_mm = no_plants(world.n)
 	if alive > 0.0:
 		_mm.mesh = _plant()
@@ -393,6 +400,8 @@ func _take() -> void:
 	_mat.set_shader_parameter("tops", land.height_tex())
 	_seen.resize(world.cubes.size())
 	_seen.fill(0)
+	while _drawn.size() > world.cubes.size():      # (a smaller planet)
+		_drawn.pop_back().queue_free()
 	while _drawn.size() < world.cubes.size():
 		var m := MeshInstance3D.new()
 		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -406,6 +415,16 @@ func _take() -> void:
 	_draw_rim()
 	visible = true
 	made.emit()
+
+
+## Its clouds and plants, for a planet this wide (m).
+func _span(wide: float) -> void:
+	_plants.custom_aabb = AABB(Vector3.ZERO, Vector3(wide, Blocks.HIGH * 2.0, wide))
+	_puffs.set_shader_parameter("wide", wide)
+	for k in _sky.get_child_count():
+		var s: MeshInstance3D = _sky.get_child(k)
+		(s.mesh as PlaneMesh).size = Vector2(wide, wide)
+		s.position = Vector3(wide * 0.5, k * 1.5, wide * 0.5)
 
 
 ## Lets go of the planet.
@@ -461,6 +480,10 @@ func _process(d: float) -> void:
 	if gpu == null or not is_visible_in_tree():
 		return
 	_mat.set_shader_parameter("here", global_position)
+	if _style != style:
+		_style = style
+		_mat.set_shader_parameter("style", style)
+		_wet.set_shader_parameter("style", style)
 	if _slope != Land.slope:
 		_slope = Land.slope
 		_mat.set_shader_parameter("slope", _slope)
@@ -503,7 +526,7 @@ func _process(d: float) -> void:
 				land.over = over
 				land.carried = carried)
 	if clouds:                                     # (no rain from a frozen or a boiling sea: no clouds)
-		var rains := 0.0 if gpu.ice or gpu.boils else clampf(gpu.air[Stuff.SEA] / Stuff.holds(gpu.warmth) * 2.0, 0.0, 1.0)
+		var rains := 0.0 if gpu.ice or gpu.boils else clampf(gpu.air[Stuff.SEA] / (Stuff.holds(gpu.warmth) * stuff.share) * 2.0, 0.0, 1.0)
 		_thick = lerpf(_thick, rains, minf(d * 3.0, 1.0))
 		_puffs.set_shader_parameter("thick", _thick)
 		_puffs.set_shader_parameter("tick", gpu.tick + (0.0 if paused else _behind))

@@ -65,15 +65,19 @@ func sync() -> void:
 	_wait()
 
 
+const HOME := 128                              # m, a new world's side: its planet has as many blocks of 1 m
+
+
 ## A new world (seed, rules overrides), seeded with designs: [[genome, count, radius], ...]
 ## placed around random points, once its planet is made (hills number: the seed). Returns it.
 func add_world(world_name: String, world_seed: int, rules := {}, seeds := []) -> EvoWorld:
-	var w := EvoWorld.new(world_seed)
+	var w := EvoWorld.new(world_seed, Vector2(HOME, HOME))
 	w.name = world_name
 	if not rules.is_empty():
 		w.set_rules(rules)
-	w.land = Land.new()
-	w.land.set_planet(world_seed, 0.3)
+	var l := Land.new(HOME)
+	l.set_planet(world_seed, 0.3)
+	w.put_on(l)
 	for s in seeds:
 		var at := Vector3(w.rng.randf() * w.size.x, 0.0, w.rng.randf() * w.size.y)
 		w.when_ready(func(): w.place(s[0], at, s[1], s[2]))

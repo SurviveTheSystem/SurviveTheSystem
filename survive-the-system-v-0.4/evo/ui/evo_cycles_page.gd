@@ -307,7 +307,7 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 	match k:
 		Stuff.LIGHT:
 			return _why(SUN, "Light falls on a plant's leaves, and its roots find water.",
-					"Wide crown, no shade, more carbon gas (half speed at 0.3 M units in the air, full at 0.8 M, 1.3 x at 3 M), and %.0f to %.0f °C.%s" % [s.melts - 261.15, minf(s.melts + 50.0, s.boils) - 283.15, "" if few else " Acid and volcano gas in the air slow it."],
+					"Wide crown, no shade, more carbon gas (half speed at 0.3 M units in the air, full at 0.8 M, 1.3 x at 3 M; a planet of 128 x 128 m: a quarter of these), and %.0f to %.0f °C.%s" % [s.melts - 261.15, minf(s.melts + 50.0, s.boils) - 283.15, "" if few else " Acid and volcano gas in the air slow it."],
 					"No carbon gas, too little water in the ground (they need it for the sugar and to breathe out), the plant is under water, or its store is full. " + ice_too)
 		Stuff.USE:
 			return _why(LIFE, "Living bodies burn sugar for energy, all the time: it is the same sugar their leaves made or they ate. Dead plants rot this way too.",

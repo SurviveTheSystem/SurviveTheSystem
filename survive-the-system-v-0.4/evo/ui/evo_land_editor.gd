@@ -448,6 +448,7 @@ func _set_gas(v: float, s: int) -> void:
 func _show_warm() -> void:
 	var s: RefCounted = Earths.stuff(land.chem)
 	s.far = land.sun
+	s.share = land.share()
 	var k: float = s.warm(land.air_units()[Stuff.CARBON])
 	_warm.text = "Starts at %s%s" % [Earths.degrees(k), "" if not s.life else (": the sea is ice" if k < s.melts else (": the sea boils" if k > s.boils else ""))]
 
@@ -720,7 +721,7 @@ func dab(p: Vector3, d: float) -> void:
 
 
 func _shape(p: Vector3, d: float) -> void:
-	const N := Land.N
+	var N: int = land.N
 	var h: PackedFloat32Array = land.heights
 	var cell: float = land.size / N
 	var r := _radius.value
@@ -766,7 +767,7 @@ func _shape(p: Vector3, d: float) -> void:
 				v = minf(v, Land.LOWEST + DEEPEST) if none else v
 				if v < LEAST:
 					for s in Land.SLOTS:
-						a_[Land.place(k, s)] = Land.FULL if s == Stuff.GLASS else 0
+						a_[land.place(k, s)] = Land.FULL if s == Stuff.GLASS else 0
 					v = Land.LOWEST
 					if not land.nitrate.is_empty():
 						land.nitrate[k] = 0
@@ -785,8 +786,8 @@ func dose(p: Vector3, much: float, take: bool) -> void:
 	if not take and compound >= Land.SLOTS:
 		_dissolve(p, much)
 		return
-	const N := Land.N
-	const P := N * N * 4
+	var N: int = land.N
+	var P := N * N * 4
 	const FULL := float(Land.FULL)
 	if land.layer.is_empty():
 		land.layer.resize(N * N)
@@ -794,7 +795,7 @@ func dose(p: Vector3, much: float, take: bool) -> void:
 	if land.pond.is_empty():
 		land.pond.resize(N * N)
 		land.wet()
-	if _mass.is_empty():
+	if _mass.size() != N * N * Land.SLOTS:
 		_mass.resize(N * N * Land.SLOTS)
 		_known.resize(N * N)
 		_known.fill(0)
@@ -964,7 +965,7 @@ func _dissolve(p: Vector3, much: float) -> void:
 		_gases[compound].set_value_no_signal(air[compound] / 1e6)
 		_show_warm()
 		return
-	const N := Land.N
+	var N: int = land.N
 	if land.nitrate.is_empty():
 		land.nitrate.resize(N * N)
 	var cell: float = land.size / N
@@ -1186,8 +1187,8 @@ func run(from := {}) -> void:
 	_sun_run.value = land.sun if from.is_empty() else from.far
 	_view.add_child(_planet)
 	_planet.made.connect(func():
-		_aim *= Blocks.WIDE / land.size           # (the planet is 256 m wide)
-		_far *= Blocks.WIDE / land.size
+		_aim *= land.N / land.size                # (the planet has blocks of 1 m)
+		_far *= land.N / land.size
 		_track.follow_error(_planet.error)
 		if _planet.error != "":
 			return
@@ -1436,7 +1437,7 @@ func _fill_list() -> void:
 func _new() -> void:
 	_keep()
 	var old := land
-	land = Land.new()
+	land = Land.new(old.N)
 	land.size = old.size
 	land.chem = old.chem.duplicate(true)
 	land.empty()

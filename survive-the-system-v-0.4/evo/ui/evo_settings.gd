@@ -33,7 +33,7 @@ const RULE_INFO := {
 	"decay_rate": "Part of a corpse returned to the soil per second",
 	"max_speed": "Speed at mobility 1",
 	"fly_height": "Cruising height at flight 1",
-	"planet_rate": "Steps of the planet (rain, rivers, rot, volcanoes) per second of the world. More: dead matter rots sooner, and the world runs slower on your computer",
+	"planet_rate": "Steps of the planet (rain, rivers, rot) per second of the world. More: dead matter rots sooner, and the world runs slower on your computer",
 	"rot_speed": "Rot speed: how fast dead matter rots on and in the ground. Higher: less of it lies around, and the air keeps more carbon gas, so the planet is warmer. Too low: it piles up. 0: nothing rots there",
 	"nitrogen_fixing": "What lives on the roots takes nitrogen from the air when the ground has too little: at most this much per m² per second, and only where leaves work. The plants pay for it (fixing_cost). 0: only lightning brings any",
 	"fixing_cost": "Sugar a plant burns for each unit of nitrogen fixed from the air (ammonia and nitrate of the ground are free). The reaction itself takes 0.75, the least it can cost; 1.6 is what the planet's own plants pay; on Earth it is about 4 to 7",
@@ -449,16 +449,19 @@ func _on_timing() -> void:
 
 # --- rendering ----------------------------------------------------------------------------
 
-const SHAPES := ["Blob (low poly)", "Sphere", "Square", "Top + body (plants)"]
+const SHAPES := ["Blob (low poly)", "Sphere", "Square", "Top + body (plants)", "Realistic", "Pixel 3D"]
 
 
 ## How agents are drawn (EvoView), as one of SHAPES.
 func _shape_of() -> int:
+	if view.style != 0:
+		return 3 + view.style
 	return 3 if view.plant_shape == 1 else (0 if view.blob else (1 if view.round_shape else 2))
 
 
 func _set_shape(k: int) -> void:
-	view.blob = k == 0
+	view.blob = k == 0 or k > 3                  # (a style: picked with the mouse as blobs are)
+	view.style = maxi(k - 3, 0)
 	view.round_shape = k != 2
 	view.plant_shape = 1 if k == 3 else 0
 
@@ -477,7 +480,8 @@ func _rendering_section() -> void:
 			"Blob (default): a small solid shape, 15 flat triangles, as wide and as high as the body. Sphere: a disc shaded like a ball. Square: a flat square (a little cheaper). Each is as " +
 			"wide and as high as the body. Top + body: each plant drawn twice, its body (an upright " +
 			"square from the ground, as wide and tall as the plant, turning to face the camera) and " +
-			"its top (a flat disc lying on it, as wide as its crown); animals stay spheres",
+			"its top (a flat disc lying on it, as wide as its crown); animals stay spheres. Realistic and Pixel 3D (from the test rendering scene): trees with trunks and leaves, bushes and herbs, with their own " +
+			"ground, water, light and sky; close plants are full shapes, far ones a picture of them. Slower than Blob",
 			_set_shape)
 	_float_row("Ground slopes (0..1)", Land.slope, "How the ground's blocks are drawn: 0 as steps, 1 as smooth slopes. Only a look: the blocks, and what happens in them, stay the same",
 			func(v: float): Land.slope = clampf(v, 0.0, 1.0))

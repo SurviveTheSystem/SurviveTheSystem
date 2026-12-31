@@ -68,9 +68,9 @@ func _ready() -> void:
 		x[1].tooltip_text = x[4]
 		_rows[NEW].add_child(x[1])
 	wet.suffix = "%"
-	_button(_rows[NEW], "Make hills", "Gentle hills, 256 x 256 m", func(): make(null))
+	_button(_rows[NEW], "Make hills", "Gentle hills, as large as the planet there is now", func(): make(null))
 	_button(_rows[NEW], "Bare obsidian", "No element at all, no air: you add everything", func():
-		var l := Land.new()
+		var l := Land.new(_side())
 		l.empty()
 		make(l))
 	air.all = false
@@ -173,6 +173,7 @@ func load_() -> void:
 		if d.is_empty():
 			say("“%s” can't be read" % x[1])
 			return
+		l = Land.new(Moment.side(d))
 		l.set_planet(1, 0.0)
 		l.planet = d.planet.duplicate(true)
 		l.name = d.name
@@ -186,9 +187,14 @@ func load_() -> void:
 	_replace(l, d, "Loaded “%s”" % x[1])
 
 
+## Blocks per side of the planet there is.
+func _side() -> int:
+	return world.land.N if world != null and world.land != null else 256
+
+
 ## A new planet: hills, or made from a terrain.
 func make(from: RefCounted) -> void:
-	var l := Land.new()
+	var l := Land.new(_side())
 	l.set_planet(int(hills.value), wet.value / 100.0, from)
 	_replace(l, {}, "A new planet")
 
@@ -199,9 +205,11 @@ func _replace(l: RefCounted, d: Dictionary, done: String) -> void:
 		if not runner.worlds.has(w):
 			return
 		_kept.erase(runner.planet(w))
-		w.land = l
+		runner.sync()
+		var was := w.size
+		var cut := w.put_on(l)
 		w.kept = d
-		say(done)
+		say(done + (". The world is %d x %d m now" % [w.size.x, w.size.y] if w.size != was else "") + (": %d living things were outside" % cut if cut > 0 else ""))
 		open(-1)
 	var v := planet()
 	if v != null and v.edited > _kept.get(v, 0):

@@ -62,8 +62,8 @@ func _ready() -> void:
 		l.tooltip_text = ["Counted again every second, everywhere on the planet: nothing may be lost or made",
 				"Simple plants, sown at the start: without life most cycles stand still",
 				"Oxygen: plants make it. 100 % = a healthy planet",
-				"A cycle turns well when at least half of what goes one way comes back. Slow: less than that, common in a young world: it takes about 10,000 steps. Red: next to nothing comes back. Silicon (rock) isn't counted: its two ways have no common unit",
-				"The carbon gas in the air keeps the warmth in: twice as much, %.0f degrees more. Too cold: the sea freezes, until volcanoes bring enough gas. Too hot: it boils away" % Stuff.WARMTH][k]
+				"A cycle turns well when at least half of what goes one way comes back. Slow: less than that, common in a young world: it takes about 10,000 steps. Red: next to nothing comes back. The cycles in grey aren't counted",
+				"The carbon gas in the air keeps the warmth in: twice as much, %.0f degrees more. Too cold: the sea freezes, until there is more gas. Too hot: it boils away" % Stuff.WARMTH][k]
 		works.add_child(l)
 		_checks.append(l)
 	_title(v, "In the whole planet")

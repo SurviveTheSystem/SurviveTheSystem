@@ -2,7 +2,7 @@ class_name EvoSoil
 ## What lies between a world's life and its planet (EvoPlanetLink moves it): per patch of ground,
 ## what the roots there have ready, and what died there and still has to go into the ground. All of it
 ## came out of the planet's blocks and air, or goes back to them: matter is conserved.
-## Always SIDE x SIDE patches, each over 4 x 4 of the planet's columns.
+## W x H patches, each over 4 x 4 of the planet's columns (SIDE x SIDE: a planet of 256 x 256).
 ##
 ##   carbon     CH2O: only what died (plants make their own, EvoBody)
 ##   water      H2O
@@ -33,7 +33,7 @@ var plenty := false                            # no planet, all there ever is to
 
 func setup(world_size: Vector2) -> void:
 	size = world_size
-	cell = maxf(size.x, size.y) / SIDE
+	cell = maxf(size.x, size.y) / W
 	amount = PackedFloat32Array()
 	amount.resize(W * H * N)
 	litter = amount.duplicate()
