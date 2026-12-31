@@ -279,12 +279,13 @@ func _say() -> void:
 	_check(2, 1 if o >= 50.0 else (0 if steps[-1] < SETTLED else -1), "Air to breathe: %.0f %%" % o)
 	if s.life:
 		var deg: float = _gpu.warmth - 273.15
+		var far: Vector3 = _gpu.range_()
 		if _gpu.ice:
 			_check(4, -1, "%.0f °C: the sea is frozen, everything stands still" % deg)
 		elif _gpu.warmth > s.boils:
 			_check(4, -1, "%.0f °C: the sea boils away" % deg)
 		else:
-			_check(4, 1, "%.0f °C: the sea is liquid (from %.0f to %.0f °C)" % [deg, s.melts - 273.15, s.boils - 273.15])
+			_check(4, 1, "%.0f °C on average, %.0f to %.0f from place to place%s" % [deg, far.x, far.y, ". %.0f %% of the map is frozen" % maxf(far.z * 100.0, 1.0) if far.z > 0.0 else ""])
 	else:
 		_check(4, 0, "")
 	var w := weak()

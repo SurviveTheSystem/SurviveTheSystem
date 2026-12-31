@@ -304,7 +304,7 @@ static func told(w: Dictionary) -> Array:
 static func why(k: int, s: RefCounted) -> Dictionary:
 	var ice := "%.0f °C" % (s.melts - 273.15)
 	var few := not Stuff.ASLEEP.is_empty()         # (no acid, limestone... for now)
-	var ice_too := "Also when the sea is frozen (below %s)." % ice
+	var ice_too := "Also where it is frozen (below %s)." % ice
 	match k:
 		Stuff.LIGHT:
 			return _why(SUN, "Light falls on a plant's leaves, and its roots find water.",
@@ -448,7 +448,7 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"The ground can still hold its water. " + ice_too)
 		Loops.RAIN, Loops.RAIN_G:
 			return _why(WATER, "The air there is 85 % full of vapour (97 % over water): a cloud. It rains until the air is down to 70 %. The rain fills the ground block, or the lake, it falls on.",
-					"Wind from a lake or a forest, a slope the wind climbs (high air is colder and holds less: half for each 8 m), a colder planet.",
+					"Wind from a lake or a forest, a slope the wind climbs (high air is colder and holds less: half for each 8 m), a colder place: rain falls where warm, wet air reaches the cold edges of the map.",
 					"Dry air: far from water, or behind a hill. Also ground that is already full of water, or the sea boils (above %.0f °C). %s" % [s.boils - 273.15, ice_too])
 		Loops.ROOTS:
 			return _why(LIFE, "A plant grows: it needs 1 phosphate for 6 living matter.",

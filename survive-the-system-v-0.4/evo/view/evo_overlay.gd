@@ -61,7 +61,7 @@ const LAYERS := [
 	["Dead matter", "dead", 0, "Dead matter"], ["Humus", "dead", 1, "Dead matter"],
 	["In water: all that is dissolved", "carried", -1, "Dissolved in water"], ["In water: carbon gas", "carried", 0, "Dissolved in water"],
 	["In water: nitrate (nitrogen)", "carried", 2, "Dissolved in water"], ["In water: silica (rock)", "carried", 3, "Dissolved in water"],
-	["Air: how full of water", "air", 0, "Air"], ["Air: rain now", "air", 1, "Air"],
+	["Air: how full of water", "air", 0, "Air"], ["Air: rain now", "air", 1, "Air"], ["Air: temperature", "air", 2, "Air"],
 ]
 ## Whether layer k is of an element that isn't used for now.
 static func asleep(k: int) -> bool:
@@ -100,6 +100,7 @@ var _dead_top := -1.0                          # the most in a block then; -1: t
 var W := 1
 var H := 1
 var cell := 4.0
+var min_value := 0.0                           # ...and its bottom (temperature: not 0)
 var max_value := 0.0                           # top of the colour scale
 var unit := ""
 var note := ""                                 # why the layer is empty, if it is
@@ -127,6 +128,7 @@ uniform vec4 salt_atoms = vec4(0.0);           // ...of what is dissolved
 uniform int mode = 0;            // 4: atoms of whole columns, tex: EvoLand.whole and 4 bytes more; 3: atoms, tex: EvoLand.units and the water on them, what it carries (five pictures, one under the other); 0: scale; 1: light under leaf area (sky exp(-k v)); 2: soil mix
 uniform vec4 weights = vec4(1.0, 0.0, 0.0, 0.0);   // value = dot(weights, texel)
 uniform float max_value = 1.0;
+uniform float min_value = 0.0;
 uniform float sky = 1.0;
 uniform float k = 0.5;
 uniform bool land_on = false;                  // on a terrain (EvoWorld.land)
@@ -188,7 +190,7 @@ void fragment() {
 	} else if (mode == 1) {
 		col = ramp(sky * exp(-k * v));
 	} else {
-		col = ramp(v / max_value);
+		col = ramp((v - min_value) / max(max_value - min_value, 1e-6));
 	}
 	float a = opacity;
 	if (lines) {
@@ -315,6 +317,8 @@ func _compute() -> void:
 	var N := EvoRegistry.ELEMENTS
 	var gpu := world.engine
 	note = ""
+	min_value = 0.0
+	_mat.set_shader_parameter("min_value", 0.0)
 	if whole and has_whole(layer):
 		_whole(kind, arg)
 		return
@@ -397,6 +401,24 @@ func _compute() -> void:
 				return
 			var v: PackedInt32Array = g.vapour
 			_grid(world.land.N / g.AIR_CELL, world.land.N / g.AIR_CELL, world.size.x / (world.land.N / g.AIR_CELL))
+			if arg == 2:
+				unit = "°C"
+				values.resize(W * H)
+				var least := INF
+				var most := -INF
+				for c in W * H:
+					values[c] = g.warm[c * g.WARM] * 0.001 - 273.15
+					least = minf(least, values[c])
+					most = maxf(most, values[c])
+				_upload(values, Image.FORMAT_RF)
+				min_value = floorf(least)
+				max_value = maxf(ceilf(most), min_value + 1.0)
+				_mat.set_shader_parameter("min_value", min_value)
+				_mat.set_shader_parameter("mode", 0)
+				_mat.set_shader_parameter("weights", weights)
+				_mat.set_shader_parameter("max_value", max_value)
+				_mesh.visible = true
+				return
 			unit = "% full (rain starts at 85, over water at 97; stops at 70)" if arg == 0 else "units of rain per block in 100 steps"
 			values.resize(W * H)
 			for c in W * H:

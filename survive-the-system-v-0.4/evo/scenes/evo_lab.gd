@@ -98,6 +98,7 @@ var _layer_btn := MenuButton.new()
 var _layer_menus := {}                          # group -> its PopupMenu
 var _legend_bar := TextureRect.new()
 var _legend_max := Label.new()
+var _legend_min := Label.new()
 var _legend_note := Label.new()
 var _readout := Label.new()
 var _matter := 0.0
@@ -1227,7 +1228,8 @@ func _build_layer_card(parent: Control) -> void:
 	# Legend: 0 [colour scale] max
 	var lrow := HBoxContainer.new()
 	_layer_box.add_child(lrow)
-	lrow.add_child(_label("0"))
+	_legend_min.text = "0"
+	lrow.add_child(_legend_min)
 	var grad := Gradient.new()
 	grad.offsets = PackedFloat32Array([0.0, 0.25, 0.5, 0.75, 1.0])
 	grad.colors = PackedColorArray(EvoOverlay.RAMP)
@@ -1317,11 +1319,12 @@ func _update_layer_info() -> void:
 	_legend_bar.visible = not mix
 	var m := overlay.max_value
 	_legend_max.text = "%d" % roundi(m) if m >= 100.0 else ("%.2f" % m if m >= 1.0 else "%.3f" % m)
+	_legend_min.text = "%d" % roundi(overlay.min_value)
 	var notes := PackedStringArray()
 	if mix:
 		notes.append("Colour = the mix of what the roots have ready (only water for now); brighter = more")
 	elif overlay.unit != "":
-		notes.append("Scale: 0 to the largest value now (%s)" % overlay.unit)
+		notes.append("Scale: the coldest to the warmest place now (°C)" if overlay.unit == "°C" else "Scale: 0 to the largest value now (%s)" % overlay.unit)
 	if overlay.note != "":
 		notes.append(overlay.note)
 	notes.append("Redraw: %.1f ms every %.1f s" % [overlay.refresh_ms, overlay.next_s])

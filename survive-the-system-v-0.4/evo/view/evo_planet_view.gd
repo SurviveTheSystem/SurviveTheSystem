@@ -581,6 +581,7 @@ func _process(d: float) -> void:
 	gpu.ask("changed", func(b: PackedByteArray):
 		if gpu == mine:
 			_changed = b.to_int32_array())
+	gpu.ask("warm", func(b: PackedByteArray): mine.take_warm(b))
 	gpu.ask("vapour", func(b: PackedByteArray):
 		mine.vapour = b.to_int32_array()
 		if gpu == mine and clouds:

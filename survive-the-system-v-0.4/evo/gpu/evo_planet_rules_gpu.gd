@@ -25,7 +25,6 @@ const VOLCANO := 9
 const PEEK := 10
 const LAY := 11
 const TALLY := 12
-const FREEZE := 13
 const SLIDE := 14
 const HAND := 15
 const TRADE := 16
@@ -33,29 +32,34 @@ const MOIST := 17
 const TIDY := 18
 const WHOLE := 19
 const WIND := 20
+const WARM := 8                                # numbers per place in `warm`
 const AIR_CELL := 4                            # columns a side of a place of the air (as EvoSoil's patches)
 const GIVEN := 64                              # in `air`: units put in (less those taken out) by hand, per slot, from here
 enum { UP, DOWN, SMOOTH, FLATTEN, ADD, TAKE, GAS, MIX }      # what a hand does
 const PARTS := 6                               # of a tally: open water, ground, dead matter, plants, air; and what came by hand
-const KEPT := ["blocks", "salt", "seen", "air", "ground", "plants", "vapour"]      # what a moment is made of
+const KEPT := ["blocks", "salt", "seen", "air", "ground", "plants", "vapour", "warm"]      # what a moment is made of
 const COUNTS := 100                            # in `air`: how often each reaction was done, from here, and each move (RAIN ... SAND in the shader)
 const COUNTED := 56
 const FLOWS := {32: "flow_rain", 53: "flow_rain", 45: "flow_ground_dries", 46: "flow_sea_dries", 47: "flow_leaves", 48: "flow_roots", 49: "flow_soaks", 50: "flow_springs",
 		51: "flow_dead_dry", 43: "flow_rot", 41: "flow_humus", 42: "flow_humus_rots", 37: "flow_gas_in", 38: "flow_gas_out"}      # per count: the world's rule that says how fast it goes, x its usual speed
-const ROT_K := 10.0                            # K more: things rot twice as fast (as on Earth)
+
 const OXY_EARTH := 1400000                     # 100 % there: its water holds a good part of the carbon, so life makes less oxygen
 
 var stuff: RefCounted                          # EvoPlanetChemistry
 var volcanoes: Array[Vector2i] = []            # their columns
-var warmth := 0.0                              # K, now
-var boils := false                             # the sea boils: no rain
+var warmth := 0.0                              # K, now: the planet's mean, as its sun and its air make it
+var warm := PackedInt32Array()                 # per place of the air (AIR_CELL), WARM numbers: how warm it is (thousandths of K), (work), as warm at the planet's mean height, (work), is it frozen?, water going up per step (thousandths). As last read
+var spread := 20.0                             # K: the middle row of the map (its equator) warmer than the edges (its poles)
+var high_cold := 0.6                           # K less per m up
+var dry_cools := 3.0                           # K less where 1 unit more of water goes up per step and place than on average
+var boils := false                             # the sea boils everywhere: no rain
 var rot := 1.0                                 # how fast dead matter rots on and in the ground, x this (a world of the lab: its rule rot_speed)
 var wind := Vector2(0.09, 0.23)                # where the air goes, m per step
 var vapour := PackedInt32Array()               # per place of the air (AIR_CELL): units of vapour in it, how much it holds, (work), rain there per column in 4 steps, in thousandths. As last read
 var humus := 0.1                               # part of what rots in the ground that becomes humus instead of gas (rule humus)
 var _flows := PackedInt32Array()               # per count: its speed, in thousandths; and where they are in the book
 var _flow_at := 0
-var ice := false                               # the sea is frozen, for now
+var ice := false                               # everything is frozen, for now
 var heat := 0.25                               # blocks brought up per step
 
 
@@ -89,10 +93,12 @@ func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
 	_make("changed", w.cubes.size() * 4)
 	air = stuff.air.duplicate()
 	air.resize(160)
-	air[59] = 1000                                 # how much carbon gas water holds (1000: as usual); then
-	air[60] = 1000                                 # how well life works, how fast water dries up (1000: as usual), it boils?, how much vapour the air holds (0: no limit)
-	air[61] = 1000
 	warmth = stuff.t
+	var now := _air_says()
+	for k in 5:
+		air[59 + k] = now[k]
+	air[93] = now[5]
+	air[94] = now[6]
 	_buf.air = rd.storage_buffer_create(640, air.to_byte_array())
 	_make("ground", cols * 56)
 	_make("plants", cols * SLOT * 4)
@@ -112,7 +118,9 @@ func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
 	_make("roots", cols / 16 * 64)
 	_make("vapour", cols / 16 * 16)
 	_make("under", cols * 4 + cols / 16 * 8)
-	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen", "top", "sums", "owed", "salt", "roots", "vapour", "under"]
+	warm = _first_warm(w.n / AIR_CELL, stuff.frozen)
+	_buf.warm = rd.storage_buffer_create(warm.size() * 4, warm.to_byte_array())
+	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen", "top", "sums", "owed", "salt", "roots", "vapour", "under", "warm"]
 
 
 ## How fast each step of the cycles goes: a world's rules (FLOWS).
@@ -138,36 +146,75 @@ func _step_more(cl: int) -> void:
 		_go(cl, VOLCANO, v.x, v.y)
 
 
-## The carbon gas in the air says how warm it is. (Of the air as last read.)
+## The carbon gas in the air and the sun say how warm the planet is. (Of the air as last read.) How warm each place is: blow, in the shader.
 func _climate() -> void:
+	var now := _air_says()
+	rd.buffer_update(_buf.air, 59 * 4, 20, now.slice(0, 5).to_byte_array())
+	rd.buffer_update(_buf.air, 93 * 4, 8, now.slice(5).to_byte_array())
+
+
+## For the shader, in thousandths of K: how warm it is, the equator more than the poles, less per block up, less per unit that dries;
+## where water melts (-1: what is frozen stays so) and boils; then units of vapour all of its air holds at USUAL.
+func _air_says() -> PackedInt32Array:
+	if not (stuff.ten and stuff.life):
+		return PackedInt32Array([roundi(stuff.t * 1000.0), 0, 0, 0, -1, 2000000000, roundi(Stuff.HOLDS * stuff.share)])
 	warmth = stuff.warm(air[Stuff.CARBON])
-	var cold: bool = warmth < stuff.melts + (3.0 if ice else 0.0)
-	var boil: bool = warmth > stuff.boils
-	var well: float = stuff.lives(warmth)
-	var takes := clampf(pow(2.0, (stuff.t - warmth) / 20.0), 0.2, 4.0)      # (cold water holds more gas)
-	var dries := 20.0 if boil else minf(exp(0.03 * (warmth - stuff.t)), 3.0)
-	boils = boil
-	rd.buffer_update(_buf.air, 236, 20, PackedInt32Array([roundi(takes * 1000), roundi(well * 1000), roundi(dries * 1000), int(boil), 0 if boil else roundi(Stuff.holds(warmth) * stuff.share)]).to_byte_array())
-	if cold != ice:
-		ice = cold
-		_flag = float(ice)
-		var cl := _begin()
-		for k in ceili(world.high / 8.0):
-			_go(cl, FREEZE, k)
-		rd.compute_list_end()
+	var size: float = world.size if world != null else 1.0
+	return PackedInt32Array([roundi(warmth * 1000.0), roundi(spread * 1000.0), roundi(high_cold * size * 1000.0), roundi(dry_cools * 1000.0),
+			roundi(stuff.melts * 1000.0), roundi(stuff.boils * 1000.0), roundi(Stuff.HOLDS * stuff.share)])
 
 
-## (The columns' step is told how fast things rot, and how much of it becomes humus.)
+## How warm the places are before anything happened there: only the sun counts.
+func _first_warm(side: int, frozen: bool) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	out.resize(side * side * WARM)
+	for k in side * side:
+		var v := roundi((warmth - spread * 0.5 * cos(TAU * (k / side + 0.5) / side)) * 1000.0)
+		out[k * WARM] = v
+		out[k * WARM + 2] = v
+		out[k * WARM + 4] = int(frozen)
+	return out
+
+
+## The places' warmth, as read. Is all of it frozen, or boiling?
+func take_warm(b: PackedByteArray) -> void:
+	warm = b.to_int32_array()
+	var cold := 0
+	var hot := 0
+	for k in range(0, warm.size(), WARM):
+		cold += warm[k + 4]
+		hot += int(warm[k] > stuff.boils * 1000.0)
+	ice = cold == warm.size() / WARM
+	boils = hot == warm.size() / WARM
+
+
+## °C at this column.
+func warm_at(x: int, z: int) -> float:
+	return warm[(x / AIR_CELL + world.n / AIR_CELL * (z / AIR_CELL)) * WARM] * 0.001 - 273.15
+
+
+## The coldest and the warmest place, °C, and which part of the planet is frozen.
+func range_() -> Vector3:
+	var out := Vector3(INF, -INF, 0.0)
+	for k in range(0, warm.size(), WARM):
+		out.x = minf(out.x, warm[k] * 0.001 - 273.15)
+		out.y = maxf(out.y, warm[k] * 0.001 - 273.15)
+		out.z += warm[k + 4]
+	out.z /= maxi(warm.size() / WARM, 1)
+	return out
+
+
+## Does life stand still at this place of the air: frozen, or boiling?
+func still(k: int) -> bool:
+	return warm[k * WARM + 4] > 0 or warm[k * WARM] > stuff.boils * 1000.0
+
+
+## (The columns' step is told how fast things rot at USUAL, and how much of it becomes humus.)
 func _go(cl: int, op: int, a := 0, b := 0, part := 0.0) -> void:
 	if op == COLUMNS:
-		super(cl, op, a, roundi(humus * 1000.0), rot * rot_warm())
+		super(cl, op, a, roundi(humus * 1000.0), rot)
 	else:
 		super(cl, op, a, b, part)
-
-
-## How fast things rot at the warmth there is now, 1 at USUAL: twice as fast for each ROT_K more.
-func rot_warm() -> float:
-	return clampf(pow(2.0, (warmth - Stuff.USUAL) / ROT_K), 0.1, 4.0) if stuff.ten else 1.0
 
 
 func run(count: int, kill := false) -> void:
@@ -302,6 +349,7 @@ func trade_roots(ask_: PackedInt32Array, under: PackedInt32Array, fix: float, me
 	var out := rd.buffer_get_data(_buf.roots).to_int32_array()
 	air = rd.buffer_get_data(_buf.air).to_int32_array()
 	vapour = rd.buffer_get_data(_buf.vapour).to_int32_array()
+	take_warm(rd.buffer_get_data(_buf.warm))
 	return out
 
 
@@ -325,10 +373,12 @@ func restore(d: Dictionary) -> void:
 	tick = d.tick
 	life = d.life
 	ice = d.ice
-	_flag = float(ice or stuff.frozen)
 	volcanoes.assign(d.volcanoes)
 	air = d.air.to_int32_array()
-	warmth = stuff.warm(air[Stuff.CARBON])
+	_climate()
+	if not d.has("warm"):                          # (from before each place had its own)
+		rd.buffer_update(_buf.warm, 0, warm.size() * 4, _first_warm(world.n / AIR_CELL, ice).to_byte_array())
+	take_warm(rd.buffer_get_data(_buf.warm))
 	var none := PackedByteArray()                  # (what came by hand before: counted from now on)
 	none.resize(128)
 	rd.buffer_update(_buf.air, GIVEN * 4, 128, none)
@@ -472,7 +522,7 @@ layout(push_constant, std430) uniform P { int op, n, high, cn, tick, a, b, stron
 layout(set = 0, binding = 0, std430) coherent buffer B0 { uint blk[]; };     // three per block: slots 0-3, 4-7, 8-11
 layout(set = 0, binding = 1, std430) buffer B1 { int changed[]; };
 #define SHARE (float(p.n * p.n) / 65536.0)                 // of the ground of a 256 x 256 planet: as much of the air
-layout(set = 0, binding = 2, std430) coherent buffer B2 { int air[]; };      // 20 slots, 15 numbers; 59-63 the climate; 64-87 given by hand; from COUNT: how often things happened
+layout(set = 0, binding = 2, std430) coherent buffer B2 { int air[]; };      // 20 slots, 15 numbers; 59-63, 93, 94 the climate (_air_says); 64-87 given by hand; 88-92 sums of blow; from COUNT: how often things happened
 layout(set = 0, binding = 3, std430) coherent buffer B3 { int ground[]; };   // per column: dead matter x 12, ground block, water on it
 layout(set = 0, binding = 4, std430) coherent buffer B4 { int pl[]; };
 layout(set = 0, binding = 5, std430) buffer B5 { vec4 shape[]; };            // top (m), crown radius (m), shade, foot (m)
@@ -485,6 +535,7 @@ layout(set = 0, binding = 11, std430) coherent buffer B11 { int sums[]; };     /
 layout(set = 0, binding = 12, std430) buffer B12 { float owed[]; };          // by hand: parts of a block not done yet, or units brought or taken in this stroke, per column
 layout(set = 0, binding = 14, std430) buffer B14 { int roots_[]; };          // per patch of 4 x 4 columns: trade_roots
 layout(set = 0, binding = 16, std430) buffer B16 { int under_[]; };           // trade_roots: water of the dead, per column for the ground, then per patch for the air
+layout(set = 0, binding = 17, std430) coherent buffer B17 { int warm[]; };     // per place of the air, 8 numbers: EvoPlanetRulesGpu.warm
 layout(set = 0, binding = 15, std430) coherent buffer B15 { int sky[]; };      // per place of 4 x 4 columns: EvoPlanetRulesGpu.vapour. All of it together: air[1]
 layout(set = 0, binding = 13, std430) coherent buffer B13 { uint salt[]; };    // per block: what its water has dissolved (slots 20-23), a byte each. It takes no room
 
@@ -511,6 +562,9 @@ const float RAINS = 0.05;                      // part of what is above that whi
 const float LIFT = 8.0;                        // blocks higher: the air is colder and holds half as much
 const float MIX = 0.04;                        // part of a place's air that goes to each side without wind
 const float JOINS = 0.04;                      // a cloud starts this much sooner for each of the four beside it where it rains: showers hold together
+const float ROT_K = 10.0;                      // K more: things rot twice as fast (as on Earth)
+const float LAND_WARMS = 0.04, SEA_WARMS = 0.015;     // part of the way to what the sun makes of it, per step: water is slow
+const float USUAL = 288.0;
 const int PER = 6;                            // living matter per phosphate in a plant
 const ivec3 AROUND[6] = ivec3[](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
 
@@ -531,12 +585,25 @@ float speed(int k) { return float(book[FLOW + k]) * 0.001; }     // how fast mov
 int times(int n, int k) { return book[FLOW + k] == 1000 ? n : some(float(n) * speed(k)); }
 void moved(int k, int n) { if (n != 0) atomicAdd(air[COUNT + k], n); }
 int sum(ivec4 u) { return u.x + u.y + u.z + u.w; }
-U get(int i) { return U(un(blk[i * 3]), un(blk[i * 3 + 1]), un(blk[i * 3 + 2])); }
+// How warm it is, per place of 4 x 4 columns. ice_, temp_: of the place at work (here); of ice_ also: of the block last read or written
+bool ice_ = false;
+float temp_ = 288.0;
+int spot(ivec2 c) { return (c.x / 4 + p.n / 4 * (c.y / 4)) * 8; }
+bool iced(ivec2 c) { return warm[spot(c) + 4] > 0; }
+bool iced(int i) { int q = i >> 12; return iced(ivec2(q % p.cn * 16 + (i & 15), q / p.cn % p.cn * 16 + (i >> 4 & 15))); }
+void here(ivec2 c) { c &= p.n - 1; ice_ = iced(c); temp_ = float(warm[spot(c)]) * 0.001; }
+bool boils_() { return temp_ * 1000.0 > float(air[93]); }
+float dries_() { return boils_() ? 20.0 : min(exp(0.03 * (temp_ - USUAL)), 3.0); }      // how fast water dries up, 1: at USUAL
+float holds_gas() { return clamp(exp2((USUAL - temp_) / 20.0), 0.2, 4.0); }              // (cold water holds more)
+float rots_warm() { return book[SAYS + 4] == 1 ? clamp(exp2((temp_ - USUAL) / ROT_K), 0.1, 4.0) : 1.0; }
+float lives_() { if (air[63] < 0) return 1.0; float lo = float(air[63]) * 0.001, hi = min(lo + 50.0, float(air[93]) * 0.001); return clamp(min((temp_ - lo) / 12.0, (hi - temp_) / 10.0), 0.0, 1.0); }
+
+U get(int i) { ice_ = iced(i); return U(un(blk[i * 3]), un(blk[i * 3 + 1]), un(blk[i * 3 + 2])); }
 int bytes(uint v) { v = (v & 0xFF00FFu) + (v >> 8 & 0xFF00FFu); return int((v & 0xFFFFu) + (v >> 16)); }
 int rawdry(int i) { return bytes(blk[i * 3] & 0xFFFF00FFu) + bytes(blk[i * 3 + 1]) + bytes(blk[i * 3 + 2]); }
 int all(U u) { return sum(u.a) + sum(u.b) + sum(u.c); }
 int dry(U u) { return all(u) - u.a.y; }
-bool solid(U u) { return dry(u) >= 60 || (p.frozen > 0.5 && all(u) >= 60); }
+bool solid(U u) { return dry(u) >= 60 || (ice_ && all(u) >= 60); }
 int cap(U u) { return FULL - dry(u); }                         // the most water it can hold
 int hold(U u) { return int(float(cap(u)) * (u.a.x + (book[SAYS + 7] == 1 ? 3 * u.a.z : 0) > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it, humus best
 bool one_rock() { return book[SAYS + 6] > 0; }                    // (all rock is of one kind for now: EvoPlanetChemistry.ASLEEP)
@@ -561,7 +628,7 @@ uint see(U u) {
 	if (dry(u) >= 60) z += (u.a.w * 4 > w ? 64 : 0) + ((u.b.y + (book[SAYS + 4] == 1 ? u.b.w : 0)) * 5 > w * 2 ? 128 : 0);
 	return pk(ivec4(u.a.x, u.a.y, z, w));
 }
-void write(int i, U u) { blk[i * 3] = pk(u.a); blk[i * 3 + 1] = pk(u.b); blk[i * 3 + 2] = pk(u.c); seen[i] = see(u); }
+void write(int i, U u) { ice_ = iced(i); blk[i * 3] = pk(u.a); blk[i * 3 + 1] = pk(u.b); blk[i * 3 + 2] = pk(u.c); seen[i] = see(u); }
 void put(ivec3 c, int i, U was, U now) {
 	write(i, now);
 	if (look(was) != look(now)) changed[cube(c)] = p.tick;
@@ -621,7 +688,7 @@ float ease(U u) {
 }
 
 void upright() {
-	if (p.frozen > 0.5) return;
+	if (iced(ivec2(gl_GlobalInvocationID.xy))) return;
 	ivec3 lo = ivec3(gl_GlobalInvocationID.x, gl_GlobalInvocationID.z * 2 + p.a, gl_GlobalInvocationID.y);
 	ivec3 hi = lo + ivec3(0, 1, 0);
 	if (hi.y >= p.high) return;
@@ -691,11 +758,11 @@ void upright() {
 }
 
 void side() {
-	if (p.frozen > 0.5) return;
 	ivec3 c = ivec3(gl_GlobalInvocationID.x * 2 + p.b, gl_GlobalInvocationID.z, gl_GlobalInvocationID.y);
 	ivec3 d = c + ivec3(1, 0, 0);
 	if (p.a == 1) { c = c.zyx; d = d.zyx; }
 	d.x &= p.n - 1; d.z &= p.n - 1;
+	if (iced(c.xz) || iced(d.xz)) return;
 	int ia = at(c), ib = at(d);
 	if (rawdry(ia) >= 190 && rawdry(ib) >= 190) return;
 	if (blk[ia * 3] == blk[ib * 3] && blk[ia * 3 + 1] == blk[ib * 3 + 1] && blk[ia * 3 + 2] == blk[ib * 3 + 2]
@@ -747,7 +814,7 @@ int from_air(int e, int t) {
 
 int above(ivec2 c) { return (c.x / 4 + p.n / 4 * (c.y / 4)) * 4; }     // its place of the air
 // t units of water go up from this column.
-void steam(ivec2 c, int t) { if (t > 0) { atomicAdd(air[1], t); atomicAdd(sky[above(c)], t); } }
+void steam(ivec2 c, int t) { if (t > 0) { atomicAdd(air[1], t); atomicAdd(warm[spot(c) + 1], t); atomicAdd(sky[above(c)], t); } }
 // Up to t come down there.
 int falls(ivec2 c, int t) {
 	if (t <= 0) return 0;
@@ -764,7 +831,7 @@ void blow() {
 	int side = p.n / 4, all_ = side * side;
 	ivec2 k = ivec2(gl_GlobalInvocationID.xy);
 	if (k.x >= side || k.y >= side) return;
-	int me = k.x + side * k.y, o = me * 4;
+	int me = k.x + side * k.y, o = me * 4, w_ = me * 8;
 	if (p.b == 0) {
 		int h = 0, sea = 0;                               // (the ground's or the water's top, at four columns)
 		for (int q = 0; q < 4; q++) {
@@ -776,6 +843,9 @@ void blow() {
 		sky[o + 1] = h | sea << 20;
 		atomicAdd(air[88], sky[o]);
 		atomicAdd(air[89], h);
+		int up_ = atomicExchange(warm[w_ + 1], 0) * 1000;                 // (what went up here, over the last 20 steps or so)
+		warm[w_ + 5] += int(float(up_ - warm[w_ + 5]) * 0.05);
+		atomicAdd(air[91], warm[w_ + 5]);
 	} else if (p.b == 1) {
 		start(uint(me), 31u);
 		int v = sky[o], loose = air[1] - air[88];
@@ -783,9 +853,11 @@ void blow() {
 		else if (loose < 0) v -= min(v, some(float(v) * float(-loose) / float(max(air[88], 1))));
 		vec2 w = vec2(float(p.a) * 1e-6, p.part);
 		int had = v, wet = 0;
+		float t0 = float(warm[w_ + 2]), t1 = t0;             // (the wind brings the warmth of where it comes from)
 		for (int d = 0; d < 4; d++) {
 			ivec2 to = d == 0 ? ivec2(1, 0) : (d == 1 ? ivec2(-1, 0) : (d == 2 ? ivec2(0, 1) : ivec2(0, -1)));
 			ivec2 q = (k + to + side) % side;
+			t1 += (float(warm[(q.x + side * q.y) * 8 + 2]) - t0) * (max(-dot(vec2(to), w), 0.0) + MIX);
 			wet += int(sky[(q.x + side * q.y) * 4 + 3] > 0);
 			int t = min(some(float(had) * (max(dot(vec2(to), w), 0.0) + MIX)), v);
 			if (t <= 0) continue;
@@ -794,17 +866,37 @@ void blow() {
 		}
 		sky[o] = v;
 		sky[o + 1] += wet << 16;
-		if (me == 0) { air[90] = air[89]; air[89] = 0; }
+		warm[w_ + 3] = int(t1);
+		if (me == 0) { air[90] = air[89]; air[89] = 0; air[92] = air[91]; air[91] = 0; }
 	} else {
 		int v = sky[o] + sky[o + 2];
 		sky[o + 2] = 0;
 		sky[o] = v;
 		int wet = sky[o + 1] >> 16 & 15, sea = sky[o + 1] >> 20;
 		float up = 0.25 * (float(sky[o + 1] & 65535) - float(air[90]) / float(all_));      // over the planet's mean
-		int hold_ = air[63] > 0 ? max(int(float(air[63]) / float(all_) * clamp(exp2(-up / LIFT), 0.25, 2.0)), 1) : 0;      // (0: no limit, it boils)
+		// How warm it is: the sun (most in the middle of the map), less where much water dries up, less high up
+		float sun = float(air[59]) - 0.5 * float(air[60]) * cos(6.2831853 * (float(k.y) + 0.5) / float(side));
+		float cools = clamp(float(air[62]) * 0.001 * (float(warm[w_ + 5]) - float(air[92]) / float(all_)), -8000.0, 8000.0);
+		float base = float(warm[w_ + 3]);
+		base += (sun - cools - base) * mix(LAND_WARMS, SEA_WARMS, 0.25 * float(sea));
+		warm[w_ + 2] = int(base);
+		warm[w_] = int(base - float(air[61]) * up);
+		here(k * 4);
+		bool cold = air[63] < 0 ? ice_ : warm[w_] < air[63] + (ice_ ? 1000 : 0);
+		if (cold != ice_) {                                   // it froze here, or melted: it looks different
+			warm[w_ + 4] = int(cold);
+			for (int q = 0; q < 16; q++) for (int y = 0; y < p.high; y++) {
+				ivec3 c = ivec3(k.x * 4 + (q & 3), y, k.y * 4 + (q >> 2));
+				int i = at(c);
+				uint v_ = see(get(i));
+				if (v_ != seen[i]) { seen[i] = v_; changed[cube(c)] = p.tick; }
+			}
+			ice_ = cold;
+		}
+		int hold_ = boils_() ? 0 : max(int(float(air[94]) / float(all_) * clamp(exp2((base * 0.001 - USUAL) / 10.0), 0.02, 8.0) * clamp(exp2(-up / LIFT), 0.25, 2.0)), 1);      // (0: no limit, it boils)
 		sky[o + 1] = hold_;
 		float over = float(v) - RAINED * float(hold_);
-		bool rains = hold_ > 0 && p.frozen < 0.5 && (sky[o + 3] > 0 ? over > 0.02 * float(hold_) : float(v) > (CLOUDY + AT_SEA * 0.25 * float(sea) - JOINS * float(wet)) * float(hold_));
+		bool rains = hold_ > 0 && !ice_ && (sky[o + 3] > 0 ? over > 0.02 * float(hold_) : float(v) > (CLOUDY + AT_SEA * 0.25 * float(sea) - JOINS * float(wet)) * float(hold_));
 		sky[o + 3] = rains ? max(int(over * RAINS * speed(RAIN) * 0.25 * 1000.0), 1) : 0;
 		if (me == 0) air[88] = 0;
 	}
@@ -884,7 +976,7 @@ bool fits(int k, inout int V[12]) {
 void trade(inout int V[12], inout ivec4 W, bool ground_, bool open_to_air) {
 	float w = float(V[1]) / float(FULL);
 	if (open_to_air) {
-		float full = min(8.0 * float(max(air[13], 0)) / (3e6 * SHARE) * float(air[59]) / 1000.0 * (ground_ ? 8.0 : 1.0), 250.0) * w;
+		float full = min(8.0 * float(max(air[13], 0)) / (3e6 * SHARE) * holds_gas() * (ground_ ? 8.0 : 1.0), 250.0) * w;
 		int v = some(abs(full - float(W.x)) * 0.2 * speed(full > float(W.x) ? SOAK : FIZZ));
 		if (full > float(W.x)) { v = from_air(13, min(v, 255 - W.x)); W.x += v; atomicAdd(air[COUNT + SOAK], v); }
 		else { v = min(v, W.x); W.x -= v; atomicAdd(air[13], v); atomicAdd(air[COUNT + FIZZ], v); }
@@ -916,14 +1008,15 @@ void columns() {
 	int o = col * G;
 	ground[o + NB] = g;
 	ground[o + NB + 1] = g < p.high - 1 ? get(at(ivec3(c.x, g + 1, c.y))).a.y : 0;
-	if (p.a == 1 || p.frozen > 0.5) return;
+	if (p.a == 1 || iced(c)) return;
+	float rotting = p.part * rots_warm();
 	ivec3 q = ivec3(c.x, y, c.y);
 	int i = at(q);
 	U T = get(i), T0 = T;
 	ivec4 WT = un(salt[i]);
 	// Drying: open water fast, the ground by how wet it is
 	float dr = solid(T) ? 0.25 * float(T.a.y) / float(max(cap(T), 20)) : (T.a.y > 0 ? 1.0 : 0.0);
-	dr *= float(air[61]) / 1000.0;                         // (the warmer, the faster)
+	dr *= dries_();                         // (the warmer, the faster)
 	int up_ = above(c);
 	float full_ = sky[up_ + 1] > 0 ? float(max(sky[up_], 0)) / float(sky[up_ + 1]) : 0.0;     // how full of vapour the air over it is
 	dr *= max(1.0 - full_, 0.0);
@@ -939,8 +1032,8 @@ void columns() {
 		int full = all(T);
 		// In the ground of an Earth all of it rots, slowly where it is dry or soaked: else the air runs out of carbon
 		bool soil = ten && solid(T);
-		float rots = soil ? SOIL_ROTS * p.part * damp(T) : wet;
-		if (soil && plain()) rot_in(V, p.part * damp(T));
+		float rots = soil ? SOIL_ROTS * rotting * damp(T) : wet;
+		if (soil && plain()) rot_in(V, rotting * damp(T));
 		else if (rnd() < 0.0006 * float(soil ? T.a.x : T.a.x - 4) * rots && full + grows(USE) <= FULL) full += grows(USE) * rots_(1, V);
 		if (rnd() < (solid(T) ? 0.0004 : 0.005) * float(T.a.z) * rots && full + grows(ROT) <= FULL) full += grows(ROT) * react(ROT, 1, V, WT);
 		if (rnd() < 0.0003 * float(T.a.w) && full + grows(CRUMBLE) <= FULL) react(CRUMBLE, 1, V);
@@ -997,7 +1090,7 @@ void columns() {
 		if (R.a.x + R.a.z == 0 || !solid(R) || glass(R)) continue;
 		int V[12];
 		open_(R, V);
-		rot_in(V, 10.0 * (k < 8 ? 1.0 : float(g - 8)) * p.part * damp(R) * max(exp2(-float(d)), DEEP_ROTS));
+		rot_in(V, 10.0 * (k < 8 ? 1.0 : float(g - 8)) * rotting * damp(R) * max(exp2(-float(d)), DEEP_ROTS));
 		R = close_(V);
 		if (!same(R, R0)) put(rc, ir, R0, R);
 	}
@@ -1096,8 +1189,8 @@ void columns() {
 	int V[12];
 	open_(D, V);
 	float wet = clamp(float(D.a.y) / float(max(cap(D), 10)), 0.0, 1.0);
-	float rate = min(0.025 * p.part * (0.15 + wet), 1.0);
-	float airy = ten ? min(0.025 * p.part * (ground[o + NB + 1] >= 40 ? SOAKED : damp(D)), 1.0) : rate;     // (under water: hardly)
+	float rate = min(0.025 * rotting * (0.15 + wet), 1.0);
+	float airy = ten ? min(0.025 * rotting * (ground[o + NB + 1] >= 40 ? SOAKED : damp(D)), 1.0) : rate;     // (under water: hardly)
 	rots_(some(float(L[0]) * airy * 0.85 / float(max(-book[USE * NS], 1))), L);
 	react(ROT, some(float(L[2]) * rate * 0.5 / float(max(-book[ROT * NS + 2], 1))), L, WD);
 	if (ten) salt[ig] = pk(WD);
@@ -1200,7 +1293,7 @@ void life() {
 	vec2 BB = built(ivec4(V[0], V[1], V[2], V[3]), m);
 	float B = BB.x;
 	bool dies = g != pl[o + 1] || p.a == 1 || (age > 1000 && rnd() < 0.002);
-	if (p.frozen > 0.5) {                                   // it sleeps under the ice; few last long
+	if (iced(c)) {                                   // it sleeps under the ice; few last long
 		if (!dies && rnd() >= 0.0007) return;
 		dies = true;
 	}
@@ -1222,7 +1315,7 @@ void life() {
 		}
 		float area = 3.1416 * hr.y * hr.y;
 		float light = ground[s * G + NB + 1] > 150 ? 0.0 : exp(-2.5 * over);
-		light *= float(air[60]) / 1000.0;                       // (too cold or too hot)
+		light *= lives_();                       // (too cold or too hot)
 		// The roots: water to breathe out (without it, no light is used), water, living matter and
 		// shell ready to take, ore
 		int far = max(int(ceil(hr.y / p.size)), 1), deep = max(int(roots / p.size), 1);
@@ -1842,23 +1935,14 @@ void hand() {
 	owed[col] = clamp(v, -1.0, 1.0);
 }
 
-// The sea froze, or melted: it looks different.
-void freeze() {
-	for (int y = p.a * 8; y < min(p.a * 8 + 8, p.high); y++) {
-		ivec3 c = ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y);
-		int i = at(c);
-		uint v = see(get(i));
-		if (v != seen[i]) { seen[i] = v; changed[cube(c)] = p.tick; }
-	}
-}
-
 // Steep ground slides: sand when it is more than 1 block higher than the next, soil more than 3. Rock
 // stays, and so does what roots hold.
 void slide() {
-	if (p.frozen > 0.5 || int(gl_GlobalInvocationID.x) >= p.n / 2) return;
+	if (int(gl_GlobalInvocationID.x) >= p.n / 2) return;
 	ivec2 h = ivec2(gl_GlobalInvocationID.x * 2 + p.b, gl_GlobalInvocationID.y), l = h + ivec2(1, 0);
 	if (p.a == 1) { h = h.yx; l = l.yx; }
 	h &= p.n - 1; l &= p.n - 1;
+	if (iced(h) || iced(l)) return;
 	int gh = ground[(h.x + p.n * h.y) * G + NB], gl = ground[(l.x + p.n * l.y) * G + NB];
 	if (abs(gh - gl) < 2) return;
 	if (gh < gl) { ivec2 t = h; h = l; l = t; int k = gh; gh = gl; gl = k; }
@@ -2078,6 +2162,7 @@ void trade_roots() {
 }
 
 void main() {
+	here(ivec2(gl_GlobalInvocationID.xy) * (p.op == 16 ? 4 : 1));
 	switch (p.op) {
 		case 0: upright(); break;
 		case 1: side(); break;
@@ -2092,7 +2177,6 @@ void main() {
 		case 10: peek(); break;
 		case 11: lay(); break;
 		case 12: tally(); break;
-		case 13: freeze(); break;
 		case 14: slide(); break;
 		case 15: hand(); break;
 		case 16: trade_roots(); break;

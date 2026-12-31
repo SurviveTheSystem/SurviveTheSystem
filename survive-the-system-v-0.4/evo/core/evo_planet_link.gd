@@ -86,6 +86,9 @@ func tend(w: EvoWorld, most := 1000) -> void:
 	_gpu.flow(w.rules)
 	_gpu.humus = clampf(float(w.rules.get("humus", 0.1)), 0.0, 0.9)
 	_gpu.wind = Vector2.from_angle(deg_to_rad(float(w.rules.get("wind_to", 70.0)))) * float(w.rules.get("wind_speed", 0.5)) / maxf(float(w.rules.get("planet_rate", 2.0)), 0.01)
+	_gpu.spread = float(w.rules.get("warm_middle", 20.0))
+	_gpu.high_cold = float(w.rules.get("high_cold", 0.6))
+	_gpu.dry_cools = float(w.rules.get("dry_cools", 3.0))
 	_gpu.rot = maxf(float(w.rules.get("rot_speed", 5.0)), 0.0)
 	var n := mini(int(behind), most)
 	behind -= n
@@ -118,7 +121,6 @@ func _trade(w: EvoWorld, secs: float) -> void:
 		_rest.fill(0.0)
 	var ask := PackedInt32Array()
 	ask.resize(n / 4 * R)
-	var ice: bool = _gpu.ice or _gpu.boils
 	var patches := n / 4
 	var sugar := _sugar(w)
 	if fixed.size() != patches:
@@ -128,6 +130,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 	var under := clampf(float(w.rules.get("dead_roots", 0.25)), 0.0, 1.0)
 	for i in n:
 		var have := a[i] * UNIT
+		var ice: bool = _gpu.still(i >> 2)
 		var e := i & 3
 		if not first:
 			var used := _left[i] - have
@@ -178,7 +181,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 	var leaves := float(w.rules.get("flow_leaves", 1.0))
 	var sky: PackedInt32Array = _gpu.vapour       # (as the last trade left it)
 	var known_ := sky.size() == patches * 4
-	var dead_dry := float(w.rules.get("flow_dead_dry", 1.0)) if not _gpu.ice else 0.0
+	var dead_dry := float(w.rules.get("flow_dead_dry", 1.0))
 	var mist := s.mist
 	if _mist.size() != patches:
 		_mist.resize(patches)
@@ -191,7 +194,8 @@ func _trade(w: EvoWorld, secs: float) -> void:
 		var o := c * R
 		var thirsty := clampf(1.0 - float(sky[c * 4]) / sky[c * 4 + 1], 0.0, 1.0) if known_ and sky[c * 4 + 1] > 0 else 1.0      # (the air over them)
 		var dry := most_dry * thirsty
-		drying[c] = thirsty * dead_dry
+		var ice: bool = _gpu.still(c)                # (as the last trade left it)
+		drying[c] = 0.0 if ice else thirsty * dead_dry
 		under_.append(int(mist[c]))
 		mist[c] -= int(mist[c])
 		if mist[c] > 0.0 and mist[c] == _mist[c]:     # (less than a unit, and nothing more comes: into the ground)
@@ -232,7 +236,7 @@ func _trade(w: EvoWorld, secs: float) -> void:
 		due[c] -= did
 		let_out += r[c * R + 10]
 		_damp[c] = float(r[c * R + 14]) / ask[c * R + 14]
-		power[c] = 0.0 if ice else gives * _damp[c]
+		power[c] = 0.0 if _gpu.still(c) else gives * _damp[c]
 	for e in 4:
 		got[e] += sum[e]
 		short[e] = lerpf(short[e], 1.0 - float(sum[e]) / wanted[e] if wanted[e] > 0 else 0.0, 0.2)
