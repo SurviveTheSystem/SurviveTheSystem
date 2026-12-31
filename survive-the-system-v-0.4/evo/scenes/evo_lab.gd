@@ -121,6 +121,7 @@ var _sun := DirectionalLight3D.new()           # follows the world's light (day 
 
 
 func _ready() -> void:
+	runner.gpu_first = true
 	designs = EvoDesigns.all()
 	_build_world_scene()
 	add_child(runner)
@@ -241,8 +242,8 @@ func _process(delta: float) -> void:
 		_status_timer = 0.25
 		var fps := Engine.get_frames_per_second()
 		# Real speed: the steps the shown world actually did (the time budget may cut them)
-		var speed := 0.0 if runner.paused else fps * w.frame_steps * runner.dt
-		var limited := not runner.paused and not runner.fast and w.frame_steps < runner.steps_per_frame
+		var speed := 0.0 if runner.paused else fps * w.steps_shown * runner.dt
+		var limited := not runner.paused and not runner.fast and w.steps_shown < runner.steps_per_frame - 0.1
 		_status.text = "%d FPS  ·  %.1f ms/step  ·  x%.1f%s" % [int(fps), w.step_ms, speed,
 				"  (max for this load)" if limited else ""]
 		_status.tooltip_text = ("Shown world: frames per second, time per step, speed vs real " +

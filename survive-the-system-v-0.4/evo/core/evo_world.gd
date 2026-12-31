@@ -348,6 +348,7 @@ var perf_names := PackedStringArray()
 var perf_ms := PackedFloat64Array()
 var step_ms := 0.0
 var frame_steps := 0                          # steps done in the last frame (EvoRunner budget)
+var steps_shown := 0.0                         # ...smoothed over the last frames
 ## The GPU engine (EvoGpu), or null: the GDScript systems. While it runs, `pop`, the soil
 ## and the scent here are stale: read them through it (pull_agent, pull_grids...).
 var engine: EvoGpu = null

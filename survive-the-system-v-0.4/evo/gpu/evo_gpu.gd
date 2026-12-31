@@ -1208,6 +1208,8 @@ func movers_buffer() -> Array:
 	_movers_asked = Time.get_ticks_msec()
 	var n := _movers_n
 	if not _movers_fresh:
+		if _movers_alive == 0 and not _redo_still:    # (no step since, nothing placed: still none)
+			return [PackedFloat32Array(), 0]
 		n = _draw_now(false, -1)
 	_movers_fresh = false
 	if n <= 0:

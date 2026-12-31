@@ -14,6 +14,8 @@ const Moment := preload("res://evo/core/evo_moment.gd")
 const DRAWS := 6                               # cubes drawn again per frame, at most
 const SHEETS := 4                              # of a cloud
 const NOWHERE := Vector3i(-1, -1, -1)
+const AGAIN := 1500                            # ms: in the main scene a cube is drawn again no sooner (by hand: at once)...
+const AT_ONCE := 3                             # ... and so many at the same time: the time is for the life on it
 const LOOK := 1.0                              # seconds between two looks at what the ground holds
 
 ## A corner of a block of the ground: to the slope between its four blocks (EvoLand.SLOPE)
@@ -103,6 +105,7 @@ var _look := 0.0
 static var style := 0                          # as EvoView.style: how the ground and the water look
 var _slope := -1.0
 var _style := 0
+var _drawn_at := {}                            # cube -> when it was asked for last (ms)
 var _thick := 0.0
 var _task := -1
 var _asked: RefCounted = null                  # the terrain being made
@@ -400,6 +403,7 @@ func _take() -> void:
 	_mat.set_shader_parameter("tops", land.height_tex())
 	_seen.resize(world.cubes.size())
 	_seen.fill(0)
+	_drawn_at.clear()
 	while _drawn.size() > world.cubes.size():      # (a smaller planet)
 		_drawn.pop_back().queue_free()
 	while _drawn.size() < world.cubes.size():
@@ -560,14 +564,20 @@ func _by_hand(i: int) -> bool:
 ## The cubes that changed: those under the brush, then the longest ago first.
 func _fetch(changed: PackedInt32Array) -> void:
 	var list: Array = []
-	var first := Time.get_ticks_msec() < _near_till
+	var now := Time.get_ticks_msec()
+	var first := now < _near_till
 	for i in changed.size():
 		if changed[i] > _seen[i] and not _busy.has(i):
-			list.append([-1 if first and _by_hand(i) else _seen[i], i])
+			var mine_ := first and _by_hand(i)
+			if mine_ or not driven or now - int(_drawn_at.get(i, -AGAIN)) >= AGAIN:
+				list.append([-1 if mine_ else _seen[i], i])
 	list.sort()
 	var mine := gpu
 	for x in list.slice(0, maxi(24 - _busy.size(), 0)):
+		if driven and x[0] > 0 and _busy.size() >= AT_ONCE:   # (its first picture, and what is under the brush: at once)
+			break
 		var i: int = x[1]
+		_drawn_at[i] = now
 		_busy[i] = true
 		_seen[i] = changed[i]
 		gpu.ask_cube(i, func(a: PackedInt32Array):

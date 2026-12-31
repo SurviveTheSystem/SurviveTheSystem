@@ -6,8 +6,9 @@ extends Node
 ##
 ## TIME BUDGET: each frame a world does steps until its share of `budget_ms` is used, or
 ## `steps_per_frame` steps (the speed cap). So the frame rate stays up whatever the load:
-## heavy worlds just run slower (fewer steps per frame), they don't freeze the screen. Only
-## one step longer than the budget makes the frame wait (lower its cost: fewer agents...).
+## heavy worlds just run slower (fewer steps per frame), they don't freeze the screen. The budget
+## shrinks by itself when frames come later than 60 per second (room_ms), and a world whose step costs
+## more than its share saves up for it: it does a step only every second, third... frame.
 ##
 ## Each world lives on its own planet (EvoPlanetView), made here from its ground (EvoWorld.land).
 
@@ -45,12 +46,29 @@ var _planets := {}                             # world -> its planet (EvoPlanetV
 ## Performance: how long the main thread waited for the worlds (smoothed ms per frame).
 ## Above 0, the worlds take longer than a frame: lower the speed or the number of worlds.
 var wait_ms := 0.0
+var gpu_first := false                         # new worlds go on the GPU engine if this computer can (the lab's)
+var room_ms := 12.0                            # what the worlds may take now, at most budget_ms: less while frames are late
+const LATE_MS := 18.0                          # a frame this long is late (60 per second: 16.7)
+const LEAST_MS := 5.0
+var _frame_at := 0                             # when this frame began (us), 0: not known
+var _saved := {}                               # world -> ms of its share not used yet
+var _placed := {}                              # worlds that have had their first engine chosen
 
 
 func _ready() -> void:
 	# Last in the frame: the worlds compute while the frame is drawn; whoever reads a
 	# world next frame calls sync() first (EvoView, graphs, tools)
 	process_priority = 100
+	get_tree().process_frame.connect(_frame_begins)
+
+
+## Late frames: less time for the worlds, at once; then more again, little by little.
+func _frame_begins() -> void:
+	var now := Time.get_ticks_usec()
+	if _frame_at > 0 and not paused and not fast:
+		var late := (now - _frame_at) / 1000.0 > LATE_MS
+		room_ms = clampf(room_ms * 0.9 if late else room_ms + 0.1, minf(LEAST_MS, budget_ms), budget_ms)
+	_frame_at = now
 
 
 ## The life stage whose genes the analysis compares (EvoWorld.ana_stage), in every world.
@@ -92,6 +110,8 @@ func remove_world(w: EvoWorld) -> void:
 		w.engine.stop()
 		w.engine = null
 	worlds.erase(w)
+	_saved.erase(w)
+	_placed.erase(w)
 	w.link = null
 	if _planets.has(w):
 		_planets[w].queue_free()
@@ -123,6 +143,10 @@ func _tend_planets() -> void:
 			add_child(v)
 			w.link = PlanetLink.new(v)
 			v.made.connect(func(): planet_made.emit(w))
+		if gpu_first and not _placed.has(w) and w.link.ready(w):
+			_placed[w] = true
+			if w.engine == null:
+				w.use_gpu(true)                       # (it can't: it stays on the CPU)
 		if w.link.ready(w) and not w.waiting.is_empty():
 			w.link.tend(w)
 			var todo := w.waiting
@@ -143,7 +167,7 @@ func _process(_delta: float) -> void:
 		return
 	# More worlds than threads: some run one after the other, so each gets a smaller share
 	var threads := maxi(OS.get_processor_count() - 1, 1)    # (one is left to the main thread)
-	_world_budget_us = int(budget_ms * 1000.0 * minf(1.0, float(threads) / worlds.size()))
+	_world_budget_us = int(minf(room_ms, budget_ms) * 1000.0 * minf(1.0, float(threads) / worlds.size()))
 	_cap = steps_per_frame
 	_gpu_budget_us = _world_budget_us
 	if fast:
@@ -159,6 +183,8 @@ func _process(_delta: float) -> void:
 	_cpu_worlds.clear()
 	for k in worlds.size():
 		worlds[k].frame_steps = 0
+		if not _saved.has(worlds[k]):
+			_saved[worlds[k]] = 0.0
 		if worlds[k].link == null or not worlds[k].link.ready(worlds[k]):
 			continue
 		if worlds[k].engine == null:
@@ -184,20 +210,30 @@ var _cap := 2                                  # steps per frame at most, this f
 
 
 ## Worker thread: world k steps until its time is used or the speed cap is reached (worlds
-## share nothing: no locks needed). At least one step, so every world always moves on.
+## share nothing: no locks needed). A step is begun only if there is time for it: what a world didn't
+## use it keeps, up to one step, so every world always moves on.
 func _run_world(k: int) -> void:
 	var w := worlds[k]
 	var t0 := Time.get_ticks_usec()
 	var n := 0
 	var budget := _gpu_budget_us if w.engine != null else _world_budget_us
+	var saved: float = _saved[w] + budget
 	while n < _cap:
+		var used := Time.get_ticks_usec() - t0
+		if fast:
+			if n > 0 and used >= budget:
+				break
+		elif saved - used < w.step_ms * (600.0 if n == 0 else 1000.0):   # (the first may borrow a part from the next frames)
+			break
 		if w.engine != null:
 			w.link.tend(w)
+			if not fast and Time.get_ticks_usec() - t0 - used > budget / 2:
+				break                             # (the planet took this frame's time: the step in the next)
 		w.step(dt)
 		n += 1
-		if Time.get_ticks_usec() - t0 >= budget:
-			break
+	_saved[w] = clampf(saved - (Time.get_ticks_usec() - t0), -2.0 * budget, maxf(w.step_ms * 1000.0 - budget, 0.0))
 	w.frame_steps = n
+	w.steps_shown = lerpf(w.steps_shown, n, 0.05)
 
 
 ## Waits for the worlds' steps of this frame (call before reading a world).

@@ -166,6 +166,8 @@ func _saves_row() -> Control:
 			runner.sync()
 		var nm := _save_pick.get_item_text(_save_pick.selected)
 		var e := EvoWorldSave.load_into(world, nm)
+		if e == "" and runner != null and runner.gpu_first:
+			world.use_gpu(true)                       # (saved on the CPU: it goes on the GPU, if this computer can)
 		_save_info.text = ("Loaded %s: t %d s." % [nm, int(world.time)]) + (" " + e if e != "" else "")
 		if view != null:
 			view.redraw_now()
@@ -425,7 +427,7 @@ func _rebuild() -> void:
 			func(v: float): _each(func(w: EvoWorld): w.max_agents = int(v)))
 	if runner != null:
 		_float_row("Frame budget (ms)", runner.budget_ms,
-				"Time all the worlds may take per frame. Lower = smoother screen, slower worlds " +
+				"The most time all the worlds may take per frame; they take less by themselves when the screen falls under 60 FPS. Lower = smoother screen, slower worlds " +
 				"when they are heavy. (16 ms = one frame at 60 FPS; the drawing needs some too)",
 				func(v: float): runner.budget_ms = clampf(v, 1.0, 1000.0))
 		_dt_spin = _float_row("Step length, dt (s)", runner.dt,
