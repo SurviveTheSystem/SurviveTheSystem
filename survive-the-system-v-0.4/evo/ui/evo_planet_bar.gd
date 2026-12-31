@@ -1,9 +1,10 @@
 extends VBoxContainer
 ## The main scene's Terrain tool, its planet as a whole: save it as it is, load another, make a new one, and
-## tune its air. One row of buttons; the one pressed opens its own row above.
+## tune its air and its distance from the sun. One row of buttons; the one pressed opens its own row above.
 
 const Land := preload("res://evo/core/evo_land.gd")
 const Moment := preload("res://evo/core/evo_moment.gd")
+const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const AirBox := preload("res://evo/ui/evo_air_box.gd")
 enum { SAVE, LOAD, NEW, AIR }
 
@@ -18,10 +19,12 @@ var name_ := LineEdit.new()
 var list := OptionButton.new()                 # metadata: [is a saved planet (else a terrain), its name]
 var hills := SpinBox.new()
 var wet := SpinBox.new()
+var sun := HSlider.new()                       # the planet's distance from its sun
 
 var _buttons: Array[Button] = []
 var _rows: Array[Control] = []
 var _warm := Label.new()
+var _sun_at := Label.new()
 var _ask := ConfirmationDialog.new()
 var _then := Callable()
 var _task := -1
@@ -38,10 +41,10 @@ func _ready() -> void:
 		add_child(r)
 		_rows.append(r)
 		var b := Button.new()
-		b.text = ["Save", "Load", "New", "Air"][k]
+		b.text = ["Save", "Load", "New", "Air, sun"][k]
 		b.tooltip_text = ["Saves this planet exactly as it is now: ground, water, air and what they hold (its life: save the world, in Settings)",
 				"Another planet under this world: one you saved, or a terrain of the editor. Its life stays",
-				"A new planet under this world. Its life stays", "The gases of the air: see and change them"][k]
+				"A new planet under this world. Its life stays", "The gases of the air and the distance from the sun: see and change them. Both change the temperature"][k]
 		b.toggle_mode = true
 		b.focus_mode = FOCUS_NONE
 		b.toggled.connect(func(on: bool): open(k if on else -1))
@@ -76,7 +79,26 @@ func _ready() -> void:
 	air.all = false
 	air.columns = 8
 	_rows[AIR].add_child(air)
-	_warm.tooltip_text = "Carbon gas keeps the planet warm: twice as much, a few degrees more"
+	var l_ := Label.new()
+	l_.text = "Sun distance"
+	_rows[AIR].add_child(l_)
+	sun.min_value = Stuff.NEAR
+	sun.max_value = Stuff.FAR
+	sun.step = 0.01
+	sun.value = 1.0
+	sun.custom_minimum_size.x = 90
+	sun.size_flags_vertical = SIZE_SHRINK_CENTER
+	sun.focus_mode = FOCUS_NONE
+	sun.tooltip_text = Stuff.SUN_TIP + ". Water freezes at 0 °C and boils at 100 °C"
+	sun.value_changed.connect(func(x: float):
+		var v := planet()
+		if v != null and v.stuff != null:
+			v.stuff.far = x
+			v.edited += 1)
+	_rows[AIR].add_child(sun)
+	_sun_at.custom_minimum_size.x = 34
+	_rows[AIR].add_child(_sun_at)
+	_warm.tooltip_text = "Carbon gas keeps the planet warm: twice as much, a few degrees more. So does a nearer sun"
 	_warm.mouse_filter = MOUSE_FILTER_PASS
 	_rows[AIR].add_child(_warm)
 	_ask.confirmed.connect(func(): _then.call())
@@ -229,6 +251,8 @@ func edit() -> void:
 		return
 	if not l.planet.is_empty():
 		l.off_planet()
+	if planet() != null:
+		l.sun = planet().stuff.far
 	edit_asked.emit(l)
 
 
@@ -246,7 +270,9 @@ func _process(_d: float) -> void:
 	var v := planet()
 	air.view = v
 	if v != null:
-		_warm.text = "%.0f °C" % (v.gpu.warmth - 273.15)
+		sun.set_value_no_signal(v.stuff.far)       # (another planet: its own)
+		_sun_at.text = "%.2f" % v.stuff.far
+		_warm.text = "%.0f °C" % (v.stuff.warm(v.gpu.air[Stuff.CARBON]) - 273.15)      # (also while it is paused)
 
 
 func _exit_tree() -> void:

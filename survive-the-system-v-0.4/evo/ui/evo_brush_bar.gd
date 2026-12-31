@@ -20,7 +20,9 @@ const FIRST := [1, 0, 2, 4, 4, 5, 3, 7, 8]
 ## What each compound of the ground is (EvoPlanetChemistry's slots)
 const NAMES := ["sugar, wood, dead plants", "water", "humus, old remains of life", "limestone", "rock, sand", "rust", "dark rock", "iron sulfide", "phosphate", "acid", "ammonia, held by the ground", "no element in it"]
 const FORMS_AIR := {12: "oxygen, in the air", 13: "carbon gas, in the air", 14: "nitrogen gas, in the air"}
-const GAS_AT := 20000.0                        # units of a gas per second, x Strength
+const GAS_AT := 120000.0                       # units of a gas per second, x Amount
+const HOLD := 0.5                              # s the mouse stays at one place before more layers come...
+const AGAIN := 0.25                            # ...and between them
 
 ## What each tool does to the elements, while it is used on a running planet
 const DOES := {RAISE: "adds rock (Si, O) from below, the top stays", LOWER: "takes rock (Si, O) from below, the top stays",
@@ -34,7 +36,10 @@ var element := 0                               # of EvoPlanetChemistry.EARTH, fo
 var compound := 1                              # what is added to have it: a slot of EvoPlanetChemistry
 var removing := false
 var radius := HSlider.new()
-var strength := HSlider.new()
+var strength := HSlider.new()                  # (for the ground tools)
+var amount := HSlider.new()                    # (for an element: how full a block gets, 0-1)
+var gradient := HSlider.new()                  # (for an element: 0 as much everywhere, 1 nothing at the edge)
+var layers := 1                                # blocks this stroke puts on each other, so far
 var as_ := OptionButton.new()                  # in which compound it is added
 var out := Button.new()                        # Remove all
 var said := Label.new()                        # what is under the mouse, news
@@ -45,6 +50,9 @@ var _stuff: RefCounted = Stuff.earth(Stuff.USUAL)    # (the names of the compoun
 var _buttons := {}                             # what pick() takes -> its button
 var _way: Array[Button] = []                   # add, remove
 var _only: Array[Control] = []                 # shown for an element only
+var _ground: Array[Control] = []               # ...for the other tools only
+var _at := Vector3.INF                         # where the mouse stays in this stroke, and for how long
+var _still := 0.0
 
 
 func _ready() -> void:
@@ -90,7 +98,9 @@ func _ready() -> void:
 	row.add_child(line)
 	_only.append_array([as_, line])
 	_slider(row, radius, "Radius", 1, 60, 12, "m. Ctrl + wheel changes it too", " m")
-	_slider(row, strength, "Strength", 0.5, 30, 6, "How fast the ground moves (m/s), or an element comes and goes (x 10 units/s)", "")
+	_ground = _slider(row, strength, "Strength", 0.5, 30, 6, "How fast the ground moves (m/s)", "")
+	_only.append_array(_slider(row, amount, "Amount", 0.05, 1, 1, "How full each block gets: 1 = 200 units, 0.5 = 100. One click is one layer; hold still for more layers. (A gas: how fast it comes)", "", 0.05))
+	_only.append_array(_slider(row, gradient, "Gradient", 0, 1, 0, "0: a flat disc, as much everywhere. 1: a hill, less and less towards the edge", "", 0.05))
 	said.add_theme_font_size_override("font_size", 12)
 	said.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	said.clip_text = true
@@ -119,14 +129,14 @@ func _tool_button(row: Control, k: int, t: String, tip: String) -> Button:
 	return b
 
 
-func _slider(row: Control, s: HSlider, t: String, lo: float, hi: float, at: float, tip: String, unit: String) -> void:
+func _slider(row: Control, s: HSlider, t: String, lo: float, hi: float, at: float, tip: String, unit: String, step := 0.5) -> Array[Control]:
 	var l := Label.new()
 	l.text = t
 	l.modulate = EvoTheme.DIM
 	row.add_child(l)
 	s.min_value = lo
 	s.max_value = hi
-	s.step = 0.5
+	s.step = step
 	s.value = at
 	s.focus_mode = FOCUS_NONE
 	s.tooltip_text = tip
@@ -138,6 +148,7 @@ func _slider(row: Control, s: HSlider, t: String, lo: float, hi: float, at: floa
 	n.text = str(at) + unit
 	s.value_changed.connect(func(x): n.text = str(x) + unit)
 	row.add_child(n)
+	return [l, s, n]
 
 
 func formula(s: int) -> String:
@@ -162,6 +173,8 @@ func pick(k: int) -> void:
 		compound = as_.get_selected_id()
 	for c in _only:
 		c.visible = tool == ELEMENT
+	for c in _ground:
+		c.visible = tool != ELEMENT
 	for b in 2:
 		_way[b].set_pressed_no_signal(removing == (b == 1))
 	as_.disabled = removing
@@ -201,7 +214,31 @@ func start(planet: Node3D, p: Vector3) -> bool:
 		return true
 	level = planet.gpu.height_now(p)               # (what is drawn may be a little late)
 	planet.gpu.hand_start()
+	begin()
 	return tool >= ELEMENT or level > 1.0
+
+
+## A new stroke with an element: one layer.
+func begin() -> void:
+	layers = 1
+	_at = Vector3.INF
+	_still = 0.0
+
+
+## Units each column gets, or loses, in this stroke so far, in the middle of the brush; the mouse is at p for d seconds more.
+func units(p: Vector3, d: float) -> float:
+	if _at == Vector3.INF or Vector2(p.x - _at.x, p.z - _at.z).length() > 1.0:
+		_at = p
+		_still = 0.0
+	_still += d
+	if _still >= HOLD:
+		_still -= AGAIN
+		layers += 1
+	return layers * per_block()
+
+
+func per_block() -> float:
+	return roundf(amount.value * Land.FULL)
 
 
 ## The brush at p for d seconds.
@@ -218,12 +255,11 @@ func hand(planet: Node3D, p: Vector3, d: float) -> void:
 			what = LOWER - what
 		planet.hand([StuffGpu.UP, StuffGpu.DOWN, StuffGpu.SMOOTH, StuffGpu.FLATTEN][what], p, r, strength.value * d * (1.0 if what <= LOWER else 0.5), 0, 0, level)
 		return
-	var much := strength.value * 10.0 * d * Land.LAYER       # (as on a terrain)
 	if not takes() and compound >= Stuff.AIRY and compound < Stuff.LOST:
-		planet.hand(StuffGpu.GAS, p, r, strength.value * d * GAS_AT, compound)
+		planet.hand(StuffGpu.GAS, p, r, amount.value * d * GAS_AT, compound)
 		return
 	if not takes():
-		planet.hand(StuffGpu.ADD, p, r, much, compound)
+		planet.hand(StuffGpu.ADD, p, r, units(p, d), compound, int(per_block()), gradient.value)
 		return
 	var mask := 0
 	var with := Land.atoms_in(element)
@@ -233,4 +269,4 @@ func hand(planet: Node3D, p: Vector3, d: float) -> void:
 	for s in range(Stuff.LOST, Stuff.ALL):         # (and what its water has dissolved)
 		if element < Stuff.EARTH_HAS[s].size() and Stuff.EARTH_HAS[s][element] > 0:
 			mask |= 1 << s
-	planet.hand(StuffGpu.TAKE, p, r, much, 0, mask)
+	planet.hand(StuffGpu.TAKE, p, r, units(p, d), 0, mask, gradient.value)

@@ -209,7 +209,7 @@ func tally(then: Callable) -> void:
 		then.call(out))
 
 
-## A new stroke of the brush: no part of a block is owed to any column.
+## A new stroke of the brush: no part of a block is owed to any column, and nothing brought there.
 func hand_start() -> void:
 	rd.buffer_clear(_buf.owed, 0, world.n * world.n * 4)
 
@@ -224,8 +224,8 @@ func height_now(at_: Vector3) -> float:
 
 
 ## Changes the planet by hand, now (also while it is paused). what: UP ... GAS; at: m; much: blocks (UP, DOWN), a part
-## (SMOOTH, FLATTEN), how likely a column is (MIX) or units (ADD, TAKE per column, GAS in all); slot: what is added; mask: the slots TAKE takes, as bits;
-## level: the height FLATTEN wants, m.
+## (SMOOTH, FLATTEN), how likely a column is (MIX) or units (ADD, TAKE per column in the whole stroke, GAS in all); slot: what is added; mask: the slots TAKE takes, as bits, or the
+## units ADD puts in a block (0: 200); level: the height FLATTEN wants, m, or how much less ADD and TAKE do at the edge (0: as much, 1: nothing).
 func hand(what: int, at_: Vector3, radius: float, much: float, slot := 0, mask := 0, level := 0.0) -> void:
 	var b := StreamPeerBuffer.new()
 	for v in [what, slot, mask, maxi(int(radius / 6.0), 1)]:
@@ -413,7 +413,7 @@ layout(set = 0, binding = 8, std430) readonly buffer B8 { int book[]; };     // 
 layout(set = 0, binding = 9, std430) buffer B9 { uint seen[]; };             // what is drawn, as EvoBlocks's blocks
 layout(set = 0, binding = 10, std430) buffer B10 { uint tops[]; };            // per column, for reading: its top block (slots 0-3 of all, 4-7, 8-11), then the water on it
 layout(set = 0, binding = 11, std430) coherent buffer B11 { int sums[]; };     // units, x 24 slots: open water, ground, dead matter, plants, air, given by hand
-layout(set = 0, binding = 12, std430) buffer B12 { float owed[]; };          // by hand: parts of a block not done yet, per column
+layout(set = 0, binding = 12, std430) buffer B12 { float owed[]; };          // by hand: parts of a block not done yet, or units brought or taken in this stroke, per column
 layout(set = 0, binding = 14, std430) buffer B14 { int roots_[]; };          // per patch of 4 x 4 columns: trade_roots
 layout(set = 0, binding = 13, std430) coherent buffer B13 { uint salt[]; };    // per block: what its water has dissolved (slots 20-23), a byte each. It takes no room
 
@@ -1345,7 +1345,7 @@ void tally() {
 		int i = at(ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y));
 		if ((blk[i * 3] | blk[i * 3 + 1] | blk[i * 3 + 2] | salt[i]) == 0u) continue;
 		U u = get(i);
-		int o = solid(u) || dry(u) > u.a.y ? NS : 0;            // (loose stuff with little water in it is ground too, not sea)
+		int o = dry(u) >= 60 || dry(u) > u.a.y ? NS : 0;        // (loose stuff with little water in it is ground too, not sea. Ice is water)
 		ivec4 W = un(salt[i]);
 		for (int s = 0; s < 4; s++) v[o + 20 + s] += W[s];
 		for (int s = 0; s < 4; s++) { v[o + s] += u.a[s]; v[o + 4 + s] += u.b[s]; v[o + 8 + s] += u.c[s]; }
@@ -1527,7 +1527,6 @@ void lift(ivec2 c, bool up, inout int g) {
 	redrawn(c);
 }
 
-// Puts q units of slot s on the column: in the top block while it has room, then on it. Water makes way, upwards.
 // Nitrate, into the water that stands here and in the upper 4 blocks. Dry ground takes none.
 void steep_in(ivec2 c, int g, int q) {
 	for (int y = p.high - 1; y > max(g - 4, 0) && q > 0; y--) {
@@ -1539,15 +1538,18 @@ void steep_in(ivec2 c, int g, int q) {
 	}
 }
 
-void heap(ivec2 c, int g, int s, int q) {
+// Puts q units of slot s on the column, `per` in each block, from a new block on; on: first in the top one, if it is of the same
+// and holds less. (Water: in all the room there is over the ground.) The water that was there makes way, upwards.
+void heap(ivec2 c, int g, int s, int q, int per, bool on) {
 	if (g > p.high - 10) return;
 	int w = 0;
 	for (int y = g; y < p.high && (q > 0 || w > 0); y++) {
 		ivec3 h = ivec3(c.x, y, c.y);
 		int i = at(h);
 		U O = get(i), O0 = O;
-		if (y == g ? (y == 0 || glass(O) || s == 1) : solid(O)) continue;
-		int t = min(q, s == 1 || y == g ? FULL - all(O) : FULL - dry(O));
+		int has = part(O, s);
+		if (y == g ? (y == 0 || !on || s == 1 || glass(O) || has != dry(O) || has >= per) : solid(O)) continue;
+		int t = min(q, s == 1 ? FULL - all(O) : min(FULL - dry(O), max(per - has, 0)));
 		more(O, s, t); q -= t; given(s, t);
 		int over = all(O) - FULL;
 		if (over > 0) { O.a.y -= over; w += over; }
@@ -1644,10 +1646,18 @@ void hand() {
 	if (far >= 1.0) return;
 	start(uint(col), 13u);
 	int g = ground[col * G + NB];
+	if (what == 4 || what == 5) {                            // all this stroke is to bring here, or take, less what it did
+		float slope = clamp(intBitsToFloat(ed[8]), 0.0, 1.0);
+		int goal = int(round(much * (1.0 - slope * smoothstep(0.0, 1.0, far)))), did = int(owed[col]);
+		if (goal <= did) return;
+		owed[col] = float(goal);
+		int per = ed[2] > 0 ? min(ed[2], FULL) : FULL;
+		if (what == 5) take(c, g, ed[2], goal - did);
+		else if (s == 22) steep_in(c, g, goal - did);
+		else heap(c, g, s, goal - did, per, slope > 0.0 || did % per != 0);
+		return;
+	}
 	float w = 1.0 - far * far;
-	if (what == 4 && s == 22) { steep_in(c, g, some(much * w)); return; }
-	if (what == 4) { heap(c, g, s, some(much * w)); return; }
-	if (what == 5) { take(c, g, ed[2], some(much * w)); return; }
 	if (what == 7) { if (rnd() < much * w) mix_up(c, g); return; }
 	w *= w;
 	float by = 0.0;

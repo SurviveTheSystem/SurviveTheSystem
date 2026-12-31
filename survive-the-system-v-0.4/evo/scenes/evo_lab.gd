@@ -603,6 +603,8 @@ func _start_stroke(screen: Vector2) -> void:
 	if not brush.start(v, _on_planet(v, view.world.wrap_pos(hit))):
 		brush.said.text = "Obsidian can't be raised or dug: add an element on it"
 	_stroke = true
+	if brush.tool == BrushBar.ELEMENT:           # (a quick click too)
+		sculpt(view.world.wrap_pos(hit), 0.0)
 
 
 ## Each frame: the Terrain tool's ring, what is under it, and its work while the button is held.

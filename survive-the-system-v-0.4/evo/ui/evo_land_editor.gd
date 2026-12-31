@@ -25,14 +25,13 @@ const THIN := 2.0                              # m of layer: under that, taking 
 const LEAST := 1.0                             # m of layer that always stays
 const LOOSE := 100.0                           # dry units per block: looser ground packs together
 const DEEPEST := 30.0                          # m of layer at most
-const GAS_AT := BrushBar.GAS_AT
 const GASES := {13: "carbon gas: plants eat it, it keeps the planet warm", 12: "what one breathes", 14: "bodies are built from it",
 		1: "water vapour: it becomes rain", 9: "acid gas: it dims the light, and comes down with the rain", 15: "volcano gas: it burns to acid"}
 const Moment := preload("res://evo/core/evo_moment.gd")
 const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
-const NEAR := 0.5
-const FAR := 2.0
-const SUN_TIP := "1: as Earth. Nearer: hotter, farther: colder"
+const NEAR := Stuff.NEAR
+const FAR := Stuff.FAR
+const SUN_TIP := Stuff.SUN_TIP
 const MOST_AIR := 500.0                        # M units
 
 signal used(l: RefCounted)                      # embedded: saved, to be put under the world
@@ -99,6 +98,7 @@ var _count_late := false
 var _count_out := {}
 var total := PackedInt64Array()                # the same, as numbers
 var _mass := PackedFloat32Array()              # a stroke with an element: units in the whole layer, per point and compound
+var _laid := PackedFloat32Array()              # ...units it brought or took there
 var _known := PackedByteArray()                # points whose _mass is filled in
 var _gases := {}                               # slot -> SpinBox
 var _warm := Label.new()
@@ -132,7 +132,6 @@ var _keep_row := HBoxContainer.new()
 var _saving := -1                              # a moment being written (a task)
 var _saved_out := {}
 var _kept := 0                                 # _planet.edited when the last moment was saved
-var _turn := 0                                 # big brushes: which quarter of the points
 var _chem_btn := Button.new()
 var _chem_window: PanelContainer = null        # the chemistry, open: to view, edit, load
 
@@ -693,6 +692,8 @@ func start_stroke(p: Vector3) -> void:
 			if not brush.start(_planet, p):
 				_say(HARD)
 			_stroke = true
+			if tool == ELEMENT:                    # (a quick click too)
+				brush.hand(_planet, p, 0.0)
 		return
 	_keep()
 	_before = land.heights.duplicate()
@@ -704,6 +705,10 @@ func start_stroke(p: Vector3) -> void:
 		_say(HARD)
 	_last = Vector3.INF
 	_stroke = true
+	brush.begin()
+	_laid.clear()
+	if tool == ELEMENT:
+		dab(p, 0.0)
 
 
 func _takes() -> bool:
@@ -713,7 +718,10 @@ func _takes() -> bool:
 ## The brush at p for d seconds.
 func dab(p: Vector3, d: float) -> void:
 	if tool == ELEMENT:
-		dose(p, _strength.value * 10.0 * d, _takes())
+		if not _takes() and compound >= Land.SLOTS:
+			_dissolve(p, brush.amount.value * 60.0 * d)
+		else:
+			dose(p, brush.units(p, d), _takes())
 	else:
 		_shape(p, d)
 	_last = p
@@ -778,14 +786,11 @@ func _shape(p: Vector3, d: float) -> void:
 	land.layer = layer
 
 
-## Adds or takes up to `much` units (at the brush's middle, per block of the layer) of the element. What is
+## Brings what this stroke added or took to `much` units per point (in the brush's middle: EvoBrushBar.units) of the element. What is
 ## added comes on top and is mixed in: the ground rises. What is taken leaves: it sinks, and when the layer
 ## gets thin the rock under it joins in, down to the planet's floor: obsidian. Nothing else changes, so the other elements keep their amounts.
 ## Water first fills what is empty in the ground, then stands on it; it is the first to go.
 func dose(p: Vector3, much: float, take: bool) -> void:
-	if not take and compound >= Land.SLOTS:
-		_dissolve(p, much)
-		return
 	var N: int = land.N
 	var P := N * N * 4
 	const FULL := float(Land.FULL)
@@ -799,6 +804,11 @@ func dose(p: Vector3, much: float, take: bool) -> void:
 		_mass.resize(N * N * Land.SLOTS)
 		_known.resize(N * N)
 		_known.fill(0)
+	if _laid.size() != N * N:
+		_laid.resize(N * N)
+		_laid.fill(0.0)
+	var per := brush.per_block()
+	var slope := brush.gradient.value
 	var a: PackedByteArray = land.units
 	var hs: PackedFloat32Array = land.heights
 	var layer: PackedFloat32Array = land.layer
@@ -816,21 +826,21 @@ func dose(p: Vector3, much: float, take: bool) -> void:
 	var water := with[Stuff.SEA] > 0.0
 	var glass: bool = rock[Stuff.GLASS] > 0          # nothing but obsidian under the layer
 	var salty: bool = not land.nitrate.is_empty() and element < 4 and Stuff.EARTH_HAS[Stuff.NITRATE][element] > 0
-	var big := R > 24                             # (then a quarter of the points at a time, four times as much)
-	_turn += 1
 	var m := PackedFloat32Array()                 # units in the whole layer, per compound
 	m.resize(Land.SLOTS)
 	var u := PackedInt32Array()
 	u.resize(Land.SLOTS)
 	for z in range(cz - R, cz + R + 1):
 		for x in range(cx - R, cx + R + 1):
-			if big and (x + 2 * z + _turn) & 3 != 0:
-				continue
 			var far := Vector2(x * cell - p.x, z * cell - p.z).length() / r
 			if far >= 1.0:
 				continue
-			var q := much * Land.LAYER * (4.0 if big else 1.0) * (1.0 - far * far)
 			var k := posmod(x, N) + posmod(z, N) * N
+			var goal := much * (1.0 - slope * smoothstep(0.0, 1.0, far))
+			var q := goal - _laid[k]
+			if q < 0.01:
+				continue
+			_laid[k] = goal
 			var deep := layer[k]
 			var on := pond[k]
 			var h := hs[k]
@@ -863,7 +873,7 @@ func dose(p: Vector3, much: float, take: bool) -> void:
 				else:
 					if h >= Land.HIGHEST or deep >= DEEPEST:
 						continue
-					var up := maxf(q - free, 0.0) / FULL
+					var up := maxf(q / per, (q - free) / FULL)      # (as on the planet: `per` in each block)
 					m[compound] += q
 					deep += up
 					h += up
@@ -960,7 +970,7 @@ func dose(p: Vector3, much: float, take: bool) -> void:
 func _dissolve(p: Vector3, much: float) -> void:
 	if compound < Stuff.LOST:
 		var air: PackedInt32Array = land.air_units()
-		air[compound] = mini(air[compound] + roundi(much * GAS_AT / 10.0), int(MOST_AIR * 1e6))
+		air[compound] = mini(air[compound] + roundi(much * BrushBar.GAS_AT / 60.0), int(MOST_AIR * 1e6))
 		land.air = air
 		_gases[compound].set_value_no_signal(air[compound] / 1e6)
 		_show_warm()
