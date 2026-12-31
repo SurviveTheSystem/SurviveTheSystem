@@ -6,6 +6,7 @@ extends RefCounted
 ##     a patch asks for what its plants used, more if they ran out
 ##   - what died goes back: carbon and nitrogen lie on the ground and rot, water and rock go into it. Part of a plant's
 ##     carbon (rule dead_roots) was its roots: it goes into the blocks below, the deeper the taller it was
+##     (Without carbon only water dies: it goes into the air, then what is left into the blocks under the body: EvoSoil.mist, under)
 ##   - it learns which places are under water
 ## And the reactions of the living (EvoBody), per patch: what all living there hold as energy is sugar. More of it than at
 ## the last trade: leaves made it, of the air's carbon gas and the ground's water. Less: it was burnt, with the air's oxygen.
@@ -50,6 +51,8 @@ var _damp := PackedFloat32Array()              # per patch: how much of the wate
 var _since := EVERY                            # (the first time at once: the roots' stores are empty)
 var _aim := PackedFloat32Array()               # per patch and element: what its store should hold
 var _left := PackedFloat32Array()              # ...and what it held after the last trade
+var _sunk := PackedFloat32Array()              # ...and of EvoSoil.sunk, not counted yet
+var _mist := PackedFloat32Array()              # per patch: the part of a unit of EvoSoil.mist that waited last time
 var _rest := PackedFloat32Array()              # per patch and element: under a unit of dead matter, that waits for more
 var _gpu: RefCounted = null
 
@@ -82,6 +85,7 @@ func tend(w: EvoWorld, most := 1000) -> void:
 		_trade(w, 0.0)
 	_gpu.flow(w.rules)
 	_gpu.humus = clampf(float(w.rules.get("humus", 0.1)), 0.0, 0.9)
+	_gpu.wind = Vector2.from_angle(deg_to_rad(float(w.rules.get("wind_to", 70.0)))) * float(w.rules.get("wind_speed", 0.5)) / maxf(float(w.rules.get("planet_rate", 2.0)), 0.01)
 	_gpu.rot = maxf(float(w.rules.get("rot_speed", 5.0)), 0.0)
 	var n := mini(int(behind), most)
 	behind -= n
@@ -151,6 +155,9 @@ func _trade(w: EvoWorld, secs: float) -> void:
 				back[1] += int(more)
 			else:
 				l[i] += more / UNIT
+		if e == 1 and not Body.CARBON:            # (what a body lost in one go, or was erased: into the ground, for the roots)
+			a[i] += l[i]
+			l[i] = 0.0
 		var give := int(l[i] * UNIT)
 		if e == 1 and give == 0 and l[i] > 0.0:
 			if l[i] == _rest[i]:                    # (less than a unit, and nothing more comes: it would wait for ever. Into the ground)
@@ -167,17 +174,43 @@ func _trade(w: EvoWorld, secs: float) -> void:
 		l[i] -= give / UNIT
 		back[e] += give
 	# The living's reactions
-	var warm_: float = Stuff.holds(_gpu.warmth) * _gpu.stuff.share
-	var dry := clampf(1.0 - float(_gpu.air[Stuff.SEA]) / maxf(warm_, 1.0), 0.0, 1.0) * float(w.rules.get("transpiration", 4.0))
-	var sips := maxf(dry, 0.0 if Body.CARBON else LEAF_LEAST) * float(w.rules.get("flow_leaves", 1.0))
+	var most_dry := float(w.rules.get("transpiration", 4.0))
+	var leaves := float(w.rules.get("flow_leaves", 1.0))
+	var sky: PackedInt32Array = _gpu.vapour       # (as the last trade left it)
+	var known_ := sky.size() == patches * 4
+	var dead_dry := float(w.rules.get("flow_dead_dry", 1.0)) if not _gpu.ice else 0.0
+	var mist := s.mist
+	if _mist.size() != patches:
+		_mist.resize(patches)
+		_sunk = _mist.duplicate()
+	var sunk := s.sunk
+	var counted := PackedInt32Array()
+	var drying := s.drying
+	var under_ := s.under.duplicate()             # per column, then per patch what goes into the air
 	for c in patches:
 		var o := c * R
+		var thirsty := clampf(1.0 - float(sky[c * 4]) / sky[c * 4 + 1], 0.0, 1.0) if known_ and sky[c * 4 + 1] > 0 else 1.0      # (the air over them)
+		var dry := most_dry * thirsty
+		drying[c] = thirsty * dead_dry
+		under_.append(int(mist[c]))
+		mist[c] -= int(mist[c])
+		if mist[c] > 0.0 and mist[c] == _mist[c]:     # (less than a unit, and nothing more comes: into the ground)
+			a[c * 4 + 1] += mist[c]
+			sunk[c] += mist[c]
+			mist[c] = 0.0
+		_mist[c] = mist[c]
+		_sunk[c] += sunk[c]
+		sunk[c] = 0.0
+		counted.append(int(_sunk[c]))
+		_sunk[c] -= int(_sunk[c])
+		var sips := maxf(dry, 0.0 if Body.CARBON else LEAF_LEAST) * leaves
 		ask[o + 8] = 0 if ice and due[c] > 0.0 else int(due[c])
 		ask[o + 9] = 0 if ice else int(s.made[c] * sips + randf())
 		ask[o + 10] = maxi(int(s.made[c]), 0) if Body.CARBON else 0
 		ask[o + 14] = maxi(ceili(s.made[c] / maxf(_damp[c], 0.02) * (sips + (LEAF_LEAST if Body.CARBON else 0.0))), SIP)
 		ask[o + 11] = int(s.made[c] > 0.0)        # (leaves work here: they feed what fixes nitrogen)
-	var r: PackedInt32Array = _gpu.trade_roots(ask, secs * float(w.rules.get("nitrogen_fixing", 0.0)) * UNIT, secs * float(w.rules.get("root_weathering", 0.0)) * UNIT)
+	under_.append_array(counted)
+	var r: PackedInt32Array = _gpu.trade_roots(ask, under_, secs * float(w.rules.get("nitrogen_fixing", 0.0)) * UNIT, secs * float(w.rules.get("root_weathering", 0.0)) * UNIT)
 	view.air_at = _gpu.steps
 	var wet := s.wet
 	var power := s.power
@@ -206,6 +239,10 @@ func _trade(w: EvoWorld, secs: float) -> void:
 	_left = a.duplicate()
 	s.amount = a
 	s.litter = l
+	s.mist = mist
+	s.sunk = sunk
+	s.drying = drying
+	s.under.fill(0)
 	s.wet = wet
 	s.power = power
 	s.price = price

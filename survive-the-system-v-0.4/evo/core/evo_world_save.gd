@@ -66,7 +66,7 @@ static func save(w: EvoWorld, save_name: String) -> String:
 			"sow_time": w.sow_time, "lin_base": w.lin_base, "lin_stats": w.lin_stats,
 			"deaths": w.deaths, "births": w.births, "pop": pd,
 			"clades": [w.clade_parent, w.clade_born, w.clade_line, w.clade_found], "soil": w.soil.amount,
-			"litter": w.soil.litter, "wet": w.soil.wet,
+			"litter": w.soil.litter, "wet": w.soil.wet, "mist": w.soil.mist, "under": w.soil.under,
 			"scent": w.scent.field, "stats": st,
 			"land": w.land.to_dict() if w.land != null else {}}
 	if w.link != null and w.link.ready(w):
@@ -227,6 +227,9 @@ static func load_into(w: EvoWorld, save_name: String) -> String:
 		w.soil.amount = d["soil"]
 		w.soil.litter = d["litter"]
 		w.soil.wet = d["wet"]
+		if d.has("under"):
+			w.soil.mist = d["mist"]
+			w.soil.under = d["under"]
 		if not EvoPopulation.Body.uses(2):
 			for o in range(2, w.soil.amount.size(), EvoRegistry.ELEMENTS):
 				w.soil.amount[o] = 0.0

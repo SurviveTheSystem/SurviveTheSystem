@@ -32,10 +32,12 @@ const TRADE := 16
 const MOIST := 17
 const TIDY := 18
 const WHOLE := 19
+const WIND := 20
+const AIR_CELL := 4                            # columns a side of a place of the air (as EvoSoil's patches)
 const GIVEN := 64                              # in `air`: units put in (less those taken out) by hand, per slot, from here
 enum { UP, DOWN, SMOOTH, FLATTEN, ADD, TAKE, GAS, MIX }      # what a hand does
 const PARTS := 6                               # of a tally: open water, ground, dead matter, plants, air; and what came by hand
-const KEPT := ["blocks", "salt", "seen", "air", "ground", "plants"]      # what a moment is made of
+const KEPT := ["blocks", "salt", "seen", "air", "ground", "plants", "vapour"]      # what a moment is made of
 const COUNTS := 100                            # in `air`: how often each reaction was done, from here, and each move (RAIN ... SAND in the shader)
 const COUNTED := 56
 const FLOWS := {32: "flow_rain", 53: "flow_rain", 45: "flow_ground_dries", 46: "flow_sea_dries", 47: "flow_leaves", 48: "flow_roots", 49: "flow_soaks", 50: "flow_springs",
@@ -48,6 +50,8 @@ var volcanoes: Array[Vector2i] = []            # their columns
 var warmth := 0.0                              # K, now
 var boils := false                             # the sea boils: no rain
 var rot := 1.0                                 # how fast dead matter rots on and in the ground, x this (a world of the lab: its rule rot_speed)
+var wind := Vector2(0.09, 0.23)                # where the air goes, m per step
+var vapour := PackedInt32Array()               # per place of the air (AIR_CELL): units of vapour in it, how much it holds, (work), rain there per column in 4 steps, in thousandths. As last read
 var humus := 0.1                               # part of what rots in the ground that becomes humus instead of gas (rule humus)
 var _flows := PackedInt32Array()               # per count: its speed, in thousandths; and where they are in the book
 var _flow_at := 0
@@ -76,7 +80,7 @@ func _init(w: RefCounted, bytes: PackedByteArray, mm: RID, s: RefCounted) -> voi
 
 
 func _code() -> String:
-	return STUFF.replace("//CLOUDS", CLOUDS)
+	return STUFF
 
 
 func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
@@ -106,7 +110,9 @@ func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
 	_make("salt", bytes.size())
 	_make("owed", cols * 4)
 	_make("roots", cols / 16 * 64)
-	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen", "top", "sums", "owed", "salt", "roots"]
+	_make("vapour", cols / 16 * 16)
+	_make("under", cols * 4 + cols / 16 * 8)
+	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen", "top", "sums", "owed", "salt", "roots", "vapour", "under"]
 
 
 ## How fast each step of the cycles goes: a world's rules (FLOWS).
@@ -121,6 +127,9 @@ func flow(rules: Dictionary) -> void:
 
 ## (After each step's rain: a volcano, each in turn.)
 func _step_more(cl: int) -> void:
+	var w := (wind / AIR_CELL).clampf(-0.45, 0.45)      # (part of a place's air that goes to the next one)
+	for k in 3:
+		_go(cl, WIND, roundi(w.x * 1e6), k, w.y)
 	if stuff.ten:
 		_go(cl, SLIDE, tick >> 1 & 1, tick & 1)
 	var rest := maxi(roundi(1.0 / stuff.share), 1)   # (a small planet: as much of them per m2)
@@ -281,15 +290,18 @@ func hand(what: int, at_: Vector3, radius: float, much: float, slot := 0, mask :
 ## only there nitrogen is fixed); carbon of dead roots, how deep they went (tenths of a block). Returns for each what it got, 4 not
 ## used, which columns are under water (bits), sugar made, water let out, nitrogen fixed. fix: units of nitrogen per column that may come from the air,
 ## melt: units of rock roots may dissolve themselves.
+## under: water the dead leave in the ground, per column, then what they let into the air, per patch, and what of them the roots there have already (to be counted).
 ## (Waits for the card. Reads the air too.)
-func trade_roots(ask_: PackedInt32Array, fix: float, melt: float) -> PackedInt32Array:
+func trade_roots(ask_: PackedInt32Array, under: PackedInt32Array, fix: float, melt: float) -> PackedInt32Array:
 	rd.buffer_update(_buf.roots, 0, ask_.size() * 4, ask_.to_byte_array())
+	rd.buffer_update(_buf.under, 0, under.size() * 4, under.to_byte_array())
 	var cl := _begin()
 	_go(cl, COLUMNS, 1)
 	_go(cl, TRADE, int(melt * 1000.0), 0, fix)
 	rd.compute_list_end()
 	var out := rd.buffer_get_data(_buf.roots).to_int32_array()
 	air = rd.buffer_get_data(_buf.air).to_int32_array()
+	vapour = rd.buffer_get_data(_buf.vapour).to_int32_array()
 	return out
 
 
@@ -305,8 +317,10 @@ func keep() -> Dictionary:
 
 ## Goes on from keep().
 func restore(d: Dictionary) -> void:
+	rd.buffer_clear(_buf.vapour, 0, world.n * world.n)   # (from before the air had places: spread evenly)
 	for k in KEPT:
-		rd.buffer_update(_buf[k], 0, d[k].size(), d[k])
+		if d.has(k):
+			rd.buffer_update(_buf[k], 0, d[k].size(), d[k])
 	steps = d.steps
 	tick = d.tick
 	life = d.life
@@ -451,14 +465,6 @@ func totals() -> PackedInt64Array:
 	return stuff.atoms(units())
 
 
-## Where the clouds are, and how thick (0: none). w: place, 0 to 2 pi each way. Rain falls under them; drawn by EvoPlanetView.
-const CLOUDS := """
-float cloud_at(vec2 w, float step_) {
-	float t = step_ * 0.004;
-	return max(0.0, sin(w.x * 2.0 + t) + sin(w.y * 3.0 - t * 1.3) + sin(w.x + w.y * 2.0 + t * 0.7) - 0.6);
-}
-"""
-
 const STUFF := """
 #version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -478,6 +484,8 @@ layout(set = 0, binding = 10, std430) buffer B10 { uint tops[]; };            //
 layout(set = 0, binding = 11, std430) coherent buffer B11 { int sums[]; };     // units, x 24 slots: open water, ground, dead matter, plants, air, given by hand
 layout(set = 0, binding = 12, std430) buffer B12 { float owed[]; };          // by hand: parts of a block not done yet, or units brought or taken in this stroke, per column
 layout(set = 0, binding = 14, std430) buffer B14 { int roots_[]; };          // per patch of 4 x 4 columns: trade_roots
+layout(set = 0, binding = 16, std430) buffer B16 { int under_[]; };           // trade_roots: water of the dead, per column for the ground, then per patch for the air
+layout(set = 0, binding = 15, std430) coherent buffer B15 { int sky[]; };      // per place of 4 x 4 columns: EvoPlanetRulesGpu.vapour. All of it together: air[1]
 layout(set = 0, binding = 13, std430) coherent buffer B13 { uint salt[]; };    // per block: what its water has dissolved (slots 20-23), a byte each. It takes no room
 
 const int FULL = 200;
@@ -496,10 +504,15 @@ const float SOIL_ROTS = 10.0;                  // how much faster things rot in 
 const float HUMUS_ROTS = 0.1;                  // humus rots this much as fast as fresh dead matter
 const float SOAKED = 0.25;                     // where no air gets in, things rot this much as fast
 const float DEEP_ROTS = 0.02;                  // the slowest: deep in the ground, x that of its top
+const float CLOUDY = 0.85;                     // a cloud starts to rain when the air is this full
+const float AT_SEA = 0.12;                     // ...and this much more over water: land is warmer, the air rises there
+const float RAINED = 0.7;                      // ...and stops when it is down to this
+const float RAINS = 0.05;                      // part of what is above that which falls per step
+const float LIFT = 8.0;                        // blocks higher: the air is colder and holds half as much
+const float MIX = 0.04;                        // part of a place's air that goes to each side without wind
+const float JOINS = 0.04;                      // a cloud starts this much sooner for each of the four beside it where it rains: showers hold together
 const int PER = 6;                            // living matter per phosphate in a plant
 const ivec3 AROUND[6] = ivec3[](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
-
-//CLOUDS
 
 uint seed;
 float rnd() {
@@ -732,6 +745,71 @@ int from_air(int e, int t) {
 	return 0;
 }
 
+int above(ivec2 c) { return (c.x / 4 + p.n / 4 * (c.y / 4)) * 4; }     // its place of the air
+// t units of water go up from this column.
+void steam(ivec2 c, int t) { if (t > 0) { atomicAdd(air[1], t); atomicAdd(sky[above(c)], t); } }
+// Up to t come down there.
+int falls(ivec2 c, int t) {
+	if (t <= 0) return 0;
+	int o = above(c), had = atomicAdd(sky[o], -t), got = clamp(had, 0, t);
+	if (got < t) atomicAdd(sky[o], t - got);
+	int real = from_air(1, got);
+	if (real < got) atomicAdd(sky[o], got - real);
+	return real;
+}
+
+// The air goes with the wind, and rains where it is too full. b 0: counts it; 1: moves it; 2: what each place holds, and does it rain?
+// (What rose from no known place, or is gone from the whole, is shared by all: the places together are always air[1].)
+void blow() {
+	int side = p.n / 4, all_ = side * side;
+	ivec2 k = ivec2(gl_GlobalInvocationID.xy);
+	if (k.x >= side || k.y >= side) return;
+	int me = k.x + side * k.y, o = me * 4;
+	if (p.b == 0) {
+		int h = 0, sea = 0;                               // (the ground's or the water's top, at four columns)
+		for (int q = 0; q < 4; q++) {
+			ivec3 c = ivec3(k.x * 4 + (q & 1) * 2 + (q >> 1), p.high - 1, k.y * 4 + (q >> 1) * 2 + 1 - (q & 1));
+			while (c.y > 0 && seen[at(c)] == 0u) c.y--;
+			h += c.y;
+			sea += int(ground[(c.x + p.n * c.z) * G + NB + 1] >= 40);
+		}
+		sky[o + 1] = h | sea << 20;
+		atomicAdd(air[88], sky[o]);
+		atomicAdd(air[89], h);
+	} else if (p.b == 1) {
+		start(uint(me), 31u);
+		int v = sky[o], loose = air[1] - air[88];
+		if (loose > 0) v += loose / all_ + int((me + p.tick * 7) % all_ < loose % all_);
+		else if (loose < 0) v -= min(v, some(float(v) * float(-loose) / float(max(air[88], 1))));
+		vec2 w = vec2(float(p.a) * 1e-6, p.part);
+		int had = v, wet = 0;
+		for (int d = 0; d < 4; d++) {
+			ivec2 to = d == 0 ? ivec2(1, 0) : (d == 1 ? ivec2(-1, 0) : (d == 2 ? ivec2(0, 1) : ivec2(0, -1)));
+			ivec2 q = (k + to + side) % side;
+			wet += int(sky[(q.x + side * q.y) * 4 + 3] > 0);
+			int t = min(some(float(had) * (max(dot(vec2(to), w), 0.0) + MIX)), v);
+			if (t <= 0) continue;
+			atomicAdd(sky[(q.x + side * q.y) * 4 + 2], t);
+			v -= t;
+		}
+		sky[o] = v;
+		sky[o + 1] += wet << 16;
+		if (me == 0) { air[90] = air[89]; air[89] = 0; }
+	} else {
+		int v = sky[o] + sky[o + 2];
+		sky[o + 2] = 0;
+		sky[o] = v;
+		int wet = sky[o + 1] >> 16 & 15, sea = sky[o + 1] >> 20;
+		float up = 0.25 * (float(sky[o + 1] & 65535) - float(air[90]) / float(all_));      // over the planet's mean
+		int hold_ = air[63] > 0 ? max(int(float(air[63]) / float(all_) * clamp(exp2(-up / LIFT), 0.25, 2.0)), 1) : 0;      // (0: no limit, it boils)
+		sky[o + 1] = hold_;
+		float over = float(v) - RAINED * float(hold_);
+		bool rains = hold_ > 0 && p.frozen < 0.5 && (sky[o + 3] > 0 ? over > 0.02 * float(hold_) : float(v) > (CLOUDY + AT_SEA * 0.25 * float(sea) - JOINS * float(wet)) * float(hold_));
+		sky[o + 3] = rains ? max(int(over * RAINS * speed(RAIN) * 0.25 * 1000.0), 1) : 0;
+		if (me == 0) air[88] = 0;
+	}
+}
+
 float energy(int k) { return intBitsToFloat(book[ENERGY + k]); }    // in stores, > 0: given
 
 // Reaction k, n times or as often as V (the slots of blocks) and W (what is dissolved) allow; gases from and
@@ -797,7 +875,7 @@ void shed(ivec3 c) {
 
 // Room for reaction k in a block: if it needs some, water dries up from it.
 bool fits(int k, inout int V[12]) {
-	for (int t = 0; t < 8 && count(V) + grows(k) > FULL && V[1] > 0; t++) { V[1]--; atomicAdd(air[1], 1); moved(DRY_G, 1); }
+	for (int t = 0; t < 8 && count(V) + grows(k) > FULL && V[1] > 0; t++) { V[1]--; steam(ivec2(gl_GlobalInvocationID.xy), 1); moved(DRY_G, 1); }
 	return count(V) + grows(k) <= FULL;
 }
 
@@ -846,11 +924,12 @@ void columns() {
 	// Drying: open water fast, the ground by how wet it is
 	float dr = solid(T) ? 0.25 * float(T.a.y) / float(max(cap(T), 20)) : (T.a.y > 0 ? 1.0 : 0.0);
 	dr *= float(air[61]) / 1000.0;                         // (the warmer, the faster)
-	float full_ = air[63] > 0 ? float(max(air[1], 0)) / float(air[63]) : 0.0;     // how full of vapour the air is
+	int up_ = above(c);
+	float full_ = sky[up_ + 1] > 0 ? float(max(sky[up_], 0)) / float(sky[up_ + 1]) : 0.0;     // how full of vapour the air over it is
 	dr *= max(1.0 - full_, 0.0);
 	int dries = solid(T) ? DRY_G : DRY_W;
 	int e = min(some(dr * speed(dries)), T.a.y);
-	if (e > 0) { T.a.y -= e; atomicAdd(air[1], e); moved(dries, e); }
+	if (e > 0) { T.a.y -= e; steam(c, e); moved(dries, e); }
 	// What lived and lies in the ground, or in the sea, reacts slowly
 	bool ten = book[SAYS + 4] == 1;
 	if (T.a.x + T.a.z + T.a.w > 0 || ten) {
@@ -966,12 +1045,9 @@ void columns() {
 			if (!same(M, M0)) put(mud, im, M0, M);
 		}
 	}
-	// Rain: in showers that wander, more on high ground
-	vec2 w = vec2(c) * 6.2831853 / float(p.n);
-	float cloud = cloud_at(w, float(p.tick));
-	float soon = air[63] > 0 ? 8.0 : 1.0;                  // (air with a limit: vapour comes down sooner, so as much rain with less of it)
-	float rain = float(max(air[1], 0)) * soon * max(full_, 1.0) * 0.012 / float(p.n * p.n) * 4.0 * cloud * (0.4 + 2.0 * float(g) / float(p.high));
-	int r = air[62] == 1 ? 0 : from_air(1, min(some(rain * speed(RAIN)), int(40.0 * max(speed(RAIN), 1.0))));     // (no rain while water boils)
+	// Rain, where the air over it is too full (blow): as much on each column there. No chance in it
+	float rain = float(sky[up_ + 3]) * 0.001, turn = float(p.tick >> 2 & 1023);
+	int r = rain > 0.0 ? falls(c, int(floor((turn + 1.0) * rain) - floor(turn * rain))) : 0;
 	if (r > 0) {
 		ivec3 k = q;                                          // (into the ground's own block. When it is full: no more, it falls elsewhere. Only rock and obsidian, which hold none, get it on them)
 		int in_ = 0;
@@ -988,18 +1064,18 @@ void columns() {
 			put(to, ik, K0, K);
 			if (solid(K0)) moved(RAIN_G, t);
 		}
-		if (in_ < r) atomicAdd(air[1], r - in_);
+		steam(c, r - in_);
 		if (in_ > 0) {
 			atomicAdd(air[COUNT + RAIN], in_);
 			if (ten && air[ACID] > 0) {                          // acid rain: it takes its part of the acid in the air
-				int v = from_air(ACID, some(float(air[ACID]) * float(in_) / (float(max(air[1], 0)) * soon + 100000.0 * SHARE)));
+				int v = from_air(ACID, some(float(air[ACID]) * float(in_) / (float(max(air[1], 0)) + 100000.0 * SHARE)));
 				int ik = at(k);
 				U K = get(ik);
 				int go = min(v, FULL - all(K));
 				if (go > 0) { more(K, ACID, go); write(ik, K); }
 				if (go < v) atomicAdd(air[ACID], v - go);
 			}
-			if (ten && cloud > 1.0 && rnd() < 0.001) {            // lightning: it joins nitrogen and oxygen
+			if (ten && rnd() < 0.001) {            // lightning: it joins nitrogen and oxygen
 				int ik = at(k), V[12];
 				U K = get(ik);
 				open_(K, V);
@@ -1026,12 +1102,12 @@ void columns() {
 	react(ROT, some(float(L[2]) * rate * 0.5 / float(max(-book[ROT * NS + 2], 1))), L, WD);
 	if (ten) salt[ig] = pk(WD);
 	for (int k = 0; k < NB; k++) {
-		if (k == 1) { int v = min(some(float(L[1]) * rate * 2.0 * speed(DEAD_DRY)), L[1]); L[1] -= v; atomicAdd(air[1], v); moved(DEAD_DRY, v); continue; }
+		if (k == 1) { int v = min(some(float(L[1]) * rate * 2.0 * speed(DEAD_DRY)), L[1]); L[1] -= v; steam(c, v); moved(DEAD_DRY, v); continue; }
 		int v = min(some(float(L[k]) * rate * (k == 0 ? 0.15 : (k == 2 ? 0.5 : 1.0))), L[k]);
 		int room = FULL;
 		for (int s = 0; s < NB; s++) room -= V[s];
 		int out_ = clamp(v - room, 0, V[1]);                  // (soaked ground: it takes the place of water)
-		V[1] -= out_; atomicAdd(air[1], out_); moved(DRY_G, out_);
+		V[1] -= out_; steam(c, out_); moved(DRY_G, out_);
 		v = min(v, room + out_);
 		L[k] -= v; V[k] += v;
 	}
@@ -1867,6 +1943,19 @@ void volcano() {
 // thirst: water the leaves could use (what they take is `damp`); it comes back as the water within the roots' reach, up to that.
 // ask < 0, of water: the roots have too much ready, it goes back into the ground. drank: what went into bodies, to be counted.
 // cycles count them: carbon is caught as in its own plants, nitrogen comes from ammonia first, then from nitrate.
+// t units of water go into the ground of this column; what finds no room there lies on it.
+void sink(ivec2 c, int t) {
+	moved(DROP, t);
+	for (int y = max(ground[(c.x + p.n * c.y) * G + NB], 0); y < p.high && t > 0; y++) {
+		ivec3 b = ivec3(c.x, y, c.y);
+		int i = at(b);
+		U u = get(i), u0 = u;
+		int v = min(t, FULL - all(u));
+		if (v > 0) { u.a.y += v; t -= v; put(b, i, u0, u); }
+	}
+	steam(c, t);
+}
+
 void trade_roots() {
 	int side = p.n / 4;
 	ivec2 k = ivec2(gl_GlobalInvocationID.xy);
@@ -1878,11 +1967,15 @@ void trade_roots() {
 	for (int e = 0; e < 4; e++) { ask[e] = roots_[o + e]; give[e] = roots_[o + 4 + e]; roots_[o + e] = 0; roots_[o + 4 + e] = 0; }
 	int first = int(rnd() * 16.0) & 15, land = 0;
 	if (give[2] > 1) atomicAdd(air[COUNT + ROT], give[2] / 2);
+	int mist = under_[p.n * p.n + k.x + side * k.y];
+	steam(k * 4, mist); moved(DEAD_DRY, mist);
+	moved(DROP, under_[p.n * p.n + side * side + k.x + side * k.y]);
 	for (int q = 0; q < 16; q++) {                          // what died: spread over the patch
 		int h = (first + q) & 15, left = 16 - q;
 		ivec2 c = k * 4 + ivec2(h & 3, h >> 2);
 		int col = c.x + p.n * c.y;
 		if (ground[col * G + NB + 1] >= 40) wet |= 1 << h; else land++;
+		if (under_[col] > 0) sink(c, under_[col]);
 		int v = (give[0] + left - 1) / left; to_dead(col, 0, v); give[0] -= v;
 		v = (deep + left - 1) / left; deep -= v;             // (dead roots: in the ground, down to where they reached)
 		ivec3 rc = ivec3(c.x, ground[col * G + NB] - int(rnd() * reach), c.y);
@@ -1891,7 +1984,7 @@ void trade_roots() {
 			U u = get(i), u0 = u;
 			if (solid(u) && !glass(u) && dry(u) + v <= 190) {
 				int over = max(all(u) + v - FULL, 0);         // (it takes the place of water)
-				u.a.y -= over; u.a.x += v; atomicAdd(air[1], over); moved(DRY_G, over);
+				u.a.y -= over; u.a.x += v; steam(c, over); moved(DRY_G, over);
 				put(rc, i, u0, u);
 				atomicAdd(air[COUNT + DIES], v);
 				v = 0;
@@ -1962,7 +2055,7 @@ void trade_roots() {
 		t = min(min(sugar, part), V[1] - keep);
 		if (t > 0) { t = react(LIGHT, t, V); V[0] -= t; made += t; sugar -= t; }      // (the leaves have it)
 		t = min(min(damp, part), V[1] - keep);
-		if (t > 0) { V[1] -= t; atomicAdd(air[1], t); moved(LEAF, t); wetted += t; damp -= t; }
+		if (t > 0) { V[1] -= t; steam(c, t); moved(LEAF, t); wetted += t; damp -= t; }
 		t = min(min(ask[0], part), V[1] - keep);
 		if (t > 0) { t = react(LIGHT, t, V); V[0] -= t; got[0] += t; ask[0] -= t; }
 		if (ask[2] >= 4 && fix > 0 && V[1] - keep >= 6) {    // what lives on the roots takes it from the air, for sugar: the plants
@@ -2006,6 +2099,7 @@ void main() {
 		case 17: moisten(); break;
 		case 18: tidy(); break;
 		case 19: whole(); break;
+		case 20: blow(); break;
 	}
 }
 """

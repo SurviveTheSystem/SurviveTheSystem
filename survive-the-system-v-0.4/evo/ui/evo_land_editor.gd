@@ -1100,7 +1100,7 @@ func _run_bar() -> Control:
 		_run_state())
 	row.add_child(_edit_on)
 	_clouds_on.text = "Clouds"
-	_clouds_on.tooltip_text = "Where it rains. The more vapour in the air, the thicker they are"
+	_clouds_on.tooltip_text = "The water in the air: thick where it is full, dark where it rains. The wind carries them"
 	_clouds_on.button_pressed = true
 	_clouds_on.focus_mode = FOCUS_NONE
 	_clouds_on.toggled.connect(func(on: bool):

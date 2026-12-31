@@ -97,7 +97,7 @@ func tell(g: Dictionary) -> String:
 	var lies := 0
 	for v in g.dead:
 		lies += v
-	if top and lies > 0:
+	if top and lies > 0 and EvoGenome.Body.CARBON:
 		out.append("Dead matter lying on it: %d" % lies)
 	var names: Array = weights.keys()
 	names.sort_custom(func(a, b): return weights[a] > weights[b])

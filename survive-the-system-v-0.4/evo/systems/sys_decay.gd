@@ -1,6 +1,8 @@
 extends EvoSystem
 ## Corpses decay: each step they give a part of their elements back to the soil under
 ## them. Fully gone: the slot is freed. (Later: scavengers eat them first.)
+## Without carbon (EvoBody.CARBON) bodies are water: it goes into the air above, the drier the air the faster. After
+## decay_time the body is gone, and the water left in it goes into the ground under it, over the room it still takes.
 
 ## A corpse lighter than this goes to the soil whole and disappears (same on the GPU)
 const GONE := 0.02
@@ -29,6 +31,22 @@ func tick(w: EvoWorld, dt: float) -> void:
 			continue
 		var c := soil.cell_at(pos[i])
 		var gone := biomass[i] < GONE
+		if not EvoPopulation.Body.CARBON:
+			p.stage_t[i] += dt * S
+			var v := elem[i * N + 1]
+			var up := v if gone else v * clampf(f * soil.drying[c], 0.0, 1.0)
+			soil.mist[c] += up
+			v -= up
+			biomass[i] = v
+			size[i] = minf(size[i], EvoPopulation.size_of(v))
+			if gone or p.stage_t[i] >= float(w.rules.get("decay_time", 30.0)):
+				soil.sink(pos[i], w.body_of(i).z, v)
+				elem[i * N + 1] = 0.0
+				biomass[i] = 0.0
+				p.free_slot(i)
+			else:
+				elem[i * N + 1] = v
+			continue
 		var left := 0.0
 		for k in N:
 			var v := elem[i * N + k]

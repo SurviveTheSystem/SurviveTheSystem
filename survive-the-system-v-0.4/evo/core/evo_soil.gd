@@ -27,6 +27,10 @@ var moved := PackedFloat32Array()              # ...sugar that came out of food,
 var power := PackedFloat32Array()              # ...what leaves make here, x this (EvoPlanetLink)
 var price := PackedFloat32Array()              # ...sugar a unit of the nitrogen ready here costs (what lives on the roots fixed part of it)
 var deep := PackedFloat32Array()               # ...carbon that died since the last trade x how deep its roots went (m)
+var mist := PackedFloat32Array()               # without carbon (EvoBody.CARBON): ...water of the dead that went into the air since the last trade
+var drying := PackedFloat32Array()             # ...how fast the dead dry up here, x rule decay_rate: 1 in dry air, 0 in air full of water (EvoPlanetLink)
+var sunk := PackedFloat32Array()               # ...of what the dead left, the parts of a unit that went to the roots' store there, since then (a count: it is in `amount`)
+var under := PackedInt32Array()                # per column (16 per patch, 4 W a row): whole units of water that the dead left in the ground there, since then
 var breath := 1.0                              # what bodies spend, x this (EvoBody.breath)
 var light := 1.0                               # 0..1 (day / night)
 var plenty := false                            # no planet, all there ever is to take (the designer's bench)
@@ -46,6 +50,12 @@ func setup(world_size: Vector2) -> void:
 	power = made.duplicate()
 	price = made.duplicate()
 	deep = made.duplicate()
+	mist = made.duplicate()
+	drying = made.duplicate()
+	sunk = made.duplicate()
+	drying.fill(1.0)
+	under = PackedInt32Array()
+	under.resize(W * H * 16)
 	power.fill(1.0)
 	breath = 1.0
 	if plenty:
@@ -105,4 +115,27 @@ func totals() -> PackedFloat32Array:
 		for e in N:
 			t[e] += amount[c * N + e] + litter[c * N + e]
 		t[0] += moved[c]
+		t[1] += mist[c]
+	for v in under:
+		t[1] += v
 	return t
+
+
+## A dead body is gone, with v of water left: whole units go into the ground of the columns it covers (r: how far, m), as much
+## in each; the rest (under a unit) is for the roots there.
+func sink(p: Vector3, r: float, v: float) -> void:
+	var n := int(v)
+	amount[cell_at(p) * N + 1] += v - n
+	sunk[cell_at(p)] += v - n
+	if n == 0:
+		return
+	var to := PackedInt32Array()
+	var side := cell / 4.0
+	var at := Vector2(p.x, p.z) / side
+	r /= side
+	for z in range(floori(at.y - r), floori(at.y + r) + 1):
+		for x in range(floori(at.x - r), floori(at.x + r) + 1):
+			if (Vector2(x + 0.5, z + 0.5) - at).length() <= r or (x == floori(at.x) and z == floori(at.y)):
+				to.append(posmod(x, W * 4) + W * 4 * posmod(z, H * 4))
+	for k in to.size():
+		under[to[k]] += n / to.size() + int(k < n % to.size())

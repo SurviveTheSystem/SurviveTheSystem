@@ -501,6 +501,7 @@ func _write_params(w: EvoWorld, dt: float) -> void:
 	p[63] = float(r.get("element_cap", 50.0))
 	p[52] = float(r.get("stage_mutation", 0.02))
 	p[69] = w.soil.breath
+	p[70] = float(r.get("decay_time", 30.0))
 	for k in _pert.size():                        # the perturbation being run (perturb())
 		p[40 + k] = _pert[k]
 	p[50] = w.control.x                           # (EvoPlay)
@@ -852,14 +853,18 @@ func _soil_bytes(w: EvoWorld) -> PackedByteArray:
 	out.append_array(s.wet)
 	var c := s.wet.size()
 	var more := PackedInt32Array()
-	more.resize(6 * c)
+	more.resize(9 * c)
 	for k in c:
 		more[k] = roundi(s.made[k] * SF)
 		more[c + k] = roundi(s.moved[k] * SF)
 		more[2 * c + k] = roundi(s.power[k] * 1000.0)
 		more[4 * c + k] = roundi(s.price[k] * 1000.0)
 		more[5 * c + k] = roundi(s.deep[k] * SF)
+		more[6 * c + k] = roundi(s.mist[k] * ss)
+		more[7 * c + k] = roundi(s.drying[k] * 1000.0)
+		more[8 * c + k] = roundi(s.sunk[k] * ss)
 	out.append_array(more)
+	out.append_array(s.under)
 	return out.to_byte_array()
 
 
@@ -890,13 +895,20 @@ func pull_soil(w: EvoWorld) -> void:
 	var made := w.soil.made
 	var moved := w.soil.moved
 	var deep := w.soil.deep
+	var mist := w.soil.mist
+	var sunk := w.soil.sunk
 	for k in c:
 		made[k] = soil[2 * n + c + k] / SF
 		moved[k] = soil[2 * n + 2 * c + k] / SF
 		deep[k] = soil[2 * n + 6 * c + k] / SF
+		mist[k] = soil[2 * n + 7 * c + k] * inv
+		sunk[k] = soil[2 * n + 9 * c + k] * inv
 	w.soil.made = made
 	w.soil.moved = moved
 	w.soil.deep = deep
+	w.soil.mist = mist
+	w.soil.sunk = sunk
+	w.soil.under = soil.slice(2 * n + 10 * c, 2 * n + 26 * c)
 
 
 ## What all living hold as energy, per patch.
@@ -1337,6 +1349,9 @@ func _soil_totals() -> PackedFloat32Array:
 	var moved := 0.0                              # (sugar on its way between bodies and stores: EvoSoil.moved)
 	for c in cells:
 		moved += soil[cells * (2 * N + 2) + c]
+		t[1] += soil[cells * (2 * N + 7) + c] / ss
+	for k in range(cells * (2 * N + 10), soil.size()):
+		t[1] += soil[k]
 	t[0] += moved / SF
 	return t
 

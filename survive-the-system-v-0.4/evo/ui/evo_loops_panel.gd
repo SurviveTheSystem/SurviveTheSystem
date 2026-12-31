@@ -4,6 +4,7 @@ extends PanelContainer
 ## Also in the terrain editor, on its running planet (EvoTrackPanel).
 
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
+const Body := preload("res://evo/core/evo_body.gd")
 const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
 const UP := -1                                 # as a count: water that goes up (rain + what the air gained)
 ## Counts of EvoPlanetRulesGpu that are no reactions
@@ -69,11 +70,31 @@ static var LOOPS := _awake()                   # EVERY, without the places and s
 signal picked(k: int)                           # another cycle
 signal map(e: int)                              # full: colour the ground by this element, -1: no
 
-const PLACES := ["Air", "Open water", "Ground", "Dead matter", "Living things"]
-const FROM := [4, 0, 1, 2, 3]                  # per place: its part of EvoPlanetRulesGpu.tally
-const PLACE_TIPS := ["The gases, and what floats in the air", "Seas, puddles and rain on the ground, with all that is in it", "The blocks: rock, loose sand, and the water in them with what it has dissolved. Also the water roots have ready",
+static var PLACES := ["Air", "Open water", "Ground", "Dead matter", "Living things"] if Body.CARBON else ["Air", "Open water", "Ground", "Living things"]
+static var FROM := [4, 0, 1, 2, 3] if Body.CARBON else [4, 0, 1, 3]                  # per place: its part of EvoPlanetRulesGpu.tally
+static var PLACE_TIPS := _tips()
+const TIPS := ["The gases, and what floats in the air", "Seas, puddles and rain on the ground, with all that is in it", "The blocks: rock, loose sand, and the water in them with what it has dissolved. Also the water roots have ready",
 		"What lived: corpses, dead plants on the ground, in it and in water, and humus. Sugar added by hand too", "Plants and animals that live, their seeds, and the sugar they hold",
 		"Part of the open water and the ground above: it travels with the water"]
+
+static func _tips() -> Array:
+	var t := TIPS.duplicate()
+	if not Body.CARBON:
+		t.remove_at(3)
+		t[3] = "Plants and animals, their seeds, and dead ones until they are gone"
+	return t
+
+
+## A tally (EvoPlanetRulesGpu) without a place for dead matter, while nothing but water dies: what lies there is the ground's.
+static func folded(parts: Array) -> Array:
+	if Body.CARBON:
+		return parts
+	var out: Array = parts.map(func(u): return u.duplicate())
+	for s in out[1].size():
+		out[1][s] += out[2][s]
+		out[2][s] = 0
+	return out
+
 
 var full := false                              # also: where the element is, and its map (the terrain editor's panel has its own)
 var per_second := 0.0                          # planet's steps in a second of the world, if known
@@ -116,6 +137,18 @@ static func _awake() -> Array:
 	var out: Array = []
 	for k in EVERY.size():
 		var l: Array = EVERY[k].duplicate(true)
+		if not Body.CARBON and k < 2:                # (only water dies: dead bodies are still with the living until they are gone)
+			if k == 0:
+				l[3][2][2] = 0.5
+				for m in l[4]:
+					if m[0] == 4:
+						m[0] = 3
+						m[2] = "dead plants dry up"
+					elif m[1] == 4:
+						m[1] = 2
+						m[2] = "...the rest sinks in"
+			l[3] = l[3].filter(func(q): return not q[0] in ["Dead matter", "Humus"])      # (the last ones: the others keep their numbers)
+			l[4] = l[4].filter(func(m): return m[0] < l[3].size() and m[1] < l[3].size())
 		out.append(l)
 		if asleep(k):                                # (shown in grey, whole)
 			continue
@@ -257,6 +290,12 @@ func _build_where(v: Control) -> void:
 ## time: the world's (s), for the graph.
 func take(at: int, parts: Array, living: Array, time := -1.0) -> void:
 	var row: Array = []
+	parts = folded(parts)
+	if not Body.CARBON and living.size() == 4:     # (what died, until it is gone: with the living)
+		living = living.map(func(u): return u.duplicate())
+		for s in living[1].size():
+			living[2][s] += living[1][s]
+			living[1][s] = 0
 	held = parts
 	amounts = PackedInt64Array()
 	amounts.resize(Stuff.ALL)

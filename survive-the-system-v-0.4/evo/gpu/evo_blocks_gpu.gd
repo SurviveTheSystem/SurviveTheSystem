@@ -118,7 +118,7 @@ func _go(cl: int, op: int, a := 0, b := 0, part := 0.0) -> void:
 	match op:
 		UPRIGHT: rd.compute_list_dispatch(cl, g, g, world.high / 2)
 		SIDE: rd.compute_list_dispatch(cl, g / 2, g, world.high)
-		16: rd.compute_list_dispatch(cl, ceili(g / 4.0), ceili(g / 4.0), 1)
+		16, 20: rd.compute_list_dispatch(cl, ceili(g / 4.0), ceili(g / 4.0), 1)
 		EDIT, CLEAR, 9: rd.compute_list_dispatch(cl, 1, 1, 1)
 		_: rd.compute_list_dispatch(cl, g, g, 1)
 	rd.compute_list_add_barrier(cl)

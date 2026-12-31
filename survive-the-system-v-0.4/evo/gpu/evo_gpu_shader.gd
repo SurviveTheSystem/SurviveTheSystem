@@ -192,6 +192,7 @@ layout(push_constant, std430) uniform PC {
 #define P_ECAP 18
 #define P_BITE_RATE 19
 #define P_SUGAR 20                               // rule sugar_energy: energy in a unit of sugar (EvoBody)
+#define P_DTIME 70                               // rule decay_time (s): without carbon, a dead body is gone after this
 #define P_BREATH 69                              // what bodies spend, x this (little oxygen in the air)
 #define P_SCENT_SCALE 21
 #define P_MUT_SCALE 22
@@ -406,6 +407,7 @@ void kill_h(int i, int h) {
 	sai(i, I_STATE, CORPSE);
 	saf(i, F_BIOMASS, af(i, F_BIOMASS) + af(i, F_STOCK));   // its stock goes with its body (EvoPopulation.die)
 	saf(i, F_STOCK, 0.0);
+	saf(i, F_STAGET, 0.0);                                  // (from now on: since when it is dead)
 	set_vec(i, F_VEL, vec3(0.0));
 	vec3 p = pos_of(i);
 	p.y = 0.0;
@@ -1754,11 +1756,50 @@ void free_slot(int i) {
 	sai(i, I_STATE, FREE);
 	FREEL[atomicAdd(HDR[H_FREE_N], 1)] = i;
 }
+// Without carbon (EvoBody.CARBON), as sys_decay: its water goes into the air (sugar_at 6, in soil units), the drier the faster (7);
+// after decay_time what is left goes into the ground of the columns under it (after 8, a count of the rest: whole units, 16 per patch).
+void dry_up(int i, float f) {
+	int c = soil_cell(pos_of(i));
+	vec4 el = elem_of(i);
+	float t = af(i, F_STAGET) + P[P_DT] * float(max(PI[PI_DECAY_EVERY], 1)), w = el.y;
+	saf(i, F_STAGET, t);
+	bool gone = w < CORPSE_GONE;
+	int u = int(floor((gone ? w : w * clamp(f * float(SOIL[sugar_at(c, 7)]) * 0.001, 0.0, 1.0)) * P[P_SS]));
+	if (u > 0) { atomicAdd(SOIL[sugar_at(c, 6)], u); w = max(w - float(u) / P[P_SS], 0.0); }
+	saf(i, F_BIOMASS, w);
+	saf(i, F_SIZE, min(af(i, F_SIZE), size_of(w)));
+	if (gone || t >= P[P_DTIME]) {
+		int n = int(floor(w)), wide = PI[PI_SOIL_W] * 4, high = PI[PI_SOIL_H] * 4;
+		int rest = int(floor((w - float(n)) * P[P_SS]));
+		if (rest > 0) { atomicAdd(SOIL[c * NE + 1], rest); atomicAdd(SOIL[sugar_at(c, 8)], rest); }      // (under a unit: for the roots there)
+		if (n > 0) {
+			float side = P[P_SOIL_CELL] * 0.25, r = body_of(i * G, af(i, F_SIZE)).z / side;
+			vec2 at = pos_of(i).xz / side;
+			ivec2 me = ivec2(floor(at)), a = ivec2(floor(at - r)), b = ivec2(floor(at + r));
+			for (int pass_ = 0, m = 0; pass_ < 2; pass_++) {
+				int k = 0;
+				for (int z = a.y; z <= b.y; z++) for (int x = a.x; x <= b.x; x++) {
+					if (length(vec2(x, z) + 0.5 - at) > r && ivec2(x, z) != me) continue;
+					int v = pass_ == 0 ? 0 : n / m + int(k < n % m);
+					if (v > 0) atomicAdd(SOIL[sugar_at(0, 9) + (x + wide) % wide + wide * ((z + high) % high)], v);
+					k++;
+				}
+				m = k;
+			}
+		}
+		w = 0.0;
+		saf(i, F_BIOMASS, 0.0);
+		free_slot(i);
+	}
+	el.y = w;
+	set_elem(i, el);
+}
 void k_decay(int i) {
 	if (i >= count() || ai(i, I_STATE) != CORPSE) return;
 	int S = max(PI[PI_DECAY_EVERY], 1);
 	if (i % S != PI[PI_TICK] % S) return;
 	float f = clamp(P[P_DECAY] * P[P_DT] * float(S), 0.0, 1.0);
+	if (WATERY) { dry_up(i, f); return; }
 	int c = soil_cell(pos_of(i));
 	bool gone = af(i, F_BIOMASS) < CORPSE_GONE;
 	vec4 el = elem_of(i);

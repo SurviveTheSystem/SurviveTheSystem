@@ -120,5 +120,6 @@ vec4 body_mix(float high, float photo, float moves) {
 	return t.x * %s + t.y * %s + t.z * %s + t.w * %s;
 }
 vec3 body_tint(vec4 t) { return t.x * %s + t.y * %s + t.z * %s + t.w * %s; }
+const bool WATERY = %s;                       // bodies are only water: dead ones dry up (EvoBody.CARBON off)
 float sugar_part(vec4 comp) { return %s; }
-""" % ([WOOD_H] + Array(rows) + Array(hues) + ["comp.x" if CARBON else "%.4f" % SUGAR_PART])
+""" % ([WOOD_H] + Array(rows) + Array(hues) + ["false" if CARBON else "true", "comp.x" if CARBON else "%.4f" % SUGAR_PART])

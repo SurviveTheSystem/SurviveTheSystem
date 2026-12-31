@@ -1278,6 +1278,8 @@ func _build_layer_menu(row: Control) -> void:
 	top.add_radio_check_item("None", 0)
 	top.set_item_checked(0, true)
 	for g in EvoOverlay.GROUPS:
+		if g == "Dead matter" and not EvoGenome.Body.CARBON:      # (there is none for now)
+			continue
 		var pop := PopupMenu.new()
 		for k in EvoOverlay.LAYERS.size():
 			if EvoOverlay.LAYERS[k][3] == g:

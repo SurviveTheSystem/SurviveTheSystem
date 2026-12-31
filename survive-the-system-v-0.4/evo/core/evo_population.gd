@@ -157,6 +157,7 @@ func die(i: int) -> void:
 	state[i] = CORPSE
 	biomass[i] += stock[i]                        # its stock goes with its body: back to the soil as it decays, or eaten
 	stock[i] = 0.0
+	stage_t[i] = 0.0                              # (from now on: since when it is dead)
 	vel[i] = Vector3.ZERO
 	var q := pos[i]
 	q.y = 0.0

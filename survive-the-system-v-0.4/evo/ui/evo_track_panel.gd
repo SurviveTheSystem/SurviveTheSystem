@@ -7,8 +7,8 @@ const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const Loops := preload("res://evo/ui/evo_loops_panel.gd")
 const MatterPanel := preload("res://evo/ui/evo_matter_panel.gd")
 const AirBox := preload("res://evo/ui/evo_air_box.gd")
-const PLACES := ["Air", "Water", "Ground", "Dead matter", "Plants"]
-const FROM := [4, 0, 1, 2, 3]                  # per place: its part of EvoPlanetRulesGpu.tally
+static var PLACES := ["Air", "Water", "Ground", "Dead matter", "Plants"] if Loops.Body.CARBON else ["Air", "Water", "Ground", "Plants"]
+static var FROM := [4, 0, 1, 2, 3] if Loops.Body.CARBON else [4, 0, 1, 3]                  # per place: its part of EvoPlanetRulesGpu.tally
 const TIPS := ["The gases, and what floats in the air", "Sea, rivers and rain on the ground, with what is in it", "The blocks, with the water in them", "What lies on the ground and rots", "What lives"]
 const WORKS := "Does it work?"
 const EVERY := 1.0                             # seconds between two counts
@@ -195,6 +195,7 @@ func _take(at: int, parts: Array) -> void:
 	var all := PackedInt64Array()
 	all.resize(Stuff.ALL)
 	var row: Array = []
+	parts = Loops.folded(parts)
 	for p in FROM:
 		row.append(_gpu.stuff.atoms(parts[p]))
 		for s in Stuff.ALL:

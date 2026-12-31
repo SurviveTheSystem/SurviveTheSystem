@@ -30,10 +30,13 @@ const RULE_INFO := {
 	"uptake_rate": "Most elements its roots take from the soil per second: this x its roots gene x its mass",
 	"grow_cost": "Energy burnt per unit of mass built, besides the sugar the body is made of",
 	"child_energy": "Energy the parent gives each offspring per unit of its mass (the parent pays it all). What the young can't hold (energy_cap) is kept as its seed reserve, used only when it runs short: a bigger value lets seedlings survive longer in shade or darkness. 0 (default): off, children start with no energy and cost only their body (grow_cost): plants live on light from the start, but ANIMALS STARVE AT BIRTH: set 6 for a world with animals. 6: none kept (under the cap)",
-	"decay_rate": "Part of a corpse returned to the soil per second",
+	"decay_rate": "Part of a dead body's water that goes into the air per second, in dry air. Slower in moist air, none where the air is full",
+	"decay_time": "Seconds until a dead body is gone. The water it still holds then goes into the tiles under it, as many as it still covers",
 	"max_speed": "Speed at mobility 1",
 	"fly_height": "Cruising height at flight 1",
 	"planet_rate": "Steps of the planet (rain, rivers, rot) per second of the world. More: dead matter rots sooner, and the world runs slower on your computer",
+	"wind_speed": "Wind (m per second): it carries the water in the air. Faster: rain falls further from the lakes. 0: the air hardly moves",
+	"wind_to": "Where the wind goes, in degrees: 0 right on the map, 90 down, 180 left, 270 up. Rain falls where it climbs a hill; behind the hill it is dry",
 	"rot_speed": "Rot speed: how fast dead matter rots on and in the ground, at 15 °C on damp ground. Twice as fast for each 10 °C more; slow where it is dry, soaked or deep. Higher: less of it lies around, and the air keeps more carbon gas, so the planet is warmer. Too low: it piles up. 0: nothing rots there",
 	"humus": "Part of what rots in the ground that becomes humus instead of carbon gas. Humus rots 10 x slower and helps the ground hold water: more of it stores more carbon and leaves less in the air. 0: none is made",
 	"dead_roots": "Part of a dead plant's carbon that was its roots. It goes into the ground below it, down to 0.3 x its height, and rots slower there. The rest falls on the ground. 0: all of it",
@@ -380,10 +383,12 @@ func _rebuild() -> void:
 	var shown := LIGHT_SOIL_RULES.duplicate()
 	shown.append_array(["defence_cost", "root_weathering"])   # (no defence, no rock in bodies for now)
 	shown.append_array(EvoPlanetRulesGpu.FLOWS.values())      # (in the Cycles panel)
+	if not EvoGenome.Body.CARBON:                  # (nothing rots: bodies are only water)
+		shown.append_array(["rot_speed", "humus", "dead_roots"])
 	for grp in RULE_GROUPS:
 		_section(grp[0], grp[1])
 		for key in grp[2]:
-			if world.rules.has(key):
+			if world.rules.has(key) and not key in shown:
 				var s := _float_row(String(key).capitalize(), float(world.rules[key]), RULE_INFO.get(key, ""), _set_rule.bind(key))
 				if key in ["nitrogen_fixing", "fixing_cost"] and not EvoGenome.Body.uses(2):     # (asleep)
 					s.editable = false
@@ -561,9 +566,9 @@ const RULE_GROUPS := [
 	["Body upkeep", "What a body costs to keep, every second.",
 			["upkeep_base", "sugar_energy"]],
 	["The planet", "How fast it turns, and how its life feeds on it.",
-			["planet_rate", "rot_speed", "humus", "dead_roots", "nitrogen_fixing", "fixing_cost", "transpiration"]],
+			["planet_rate", "wind_speed", "wind_to", "rot_speed", "humus", "dead_roots", "nitrogen_fixing", "fixing_cost", "transpiration"]],
 	["Growth", "Building a body from the ground and the air, and dead bodies going back.",
-			["grow_rate", "grow_cost", "uptake_rate", "decay_rate"]],
+			["grow_rate", "grow_cost", "uptake_rate", "decay_rate", "decay_time"]],
 	["Energy and offspring", "What a body holds, what each offspring gets, where it lands and sprouts, how it varies.",
 			["energy_cap", "element_cap", "seed_keep", "child_energy", "seed_reach", "germ_window", "mutation_scale", "linked_mutation", "stage_mutation"]],
 	["Animals", "Moving, flying, eating, smelling.",

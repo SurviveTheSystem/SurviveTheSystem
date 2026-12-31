@@ -295,10 +295,13 @@ var rules := {
 	"uptake_rate": 0.5,       # max element uptake per second per unit of leaf
 	"grow_cost": 0.4,         # energy burnt per unit of mass built, besides the sugar it is made of
 	"child_energy": 0.0,      # energy given to offspring per unit of their mass (above its energy_cap: its seed reserve). 0: off, a child starts with none (plants live on light at once; animals starve at birth: they need some, 6)
-	"decay_rate": 0.05,       # part of a corpse returned to the soil per second
+	"decay_rate": 0.1,        # part of a dead body that goes back per second: its water into the air, as fast in dry air, slower in moist air
+	"decay_time": 30.0,       # seconds until a dead body is gone: the water it still holds goes into the ground under it
 	"max_speed": 8.0,
 	"fly_height": 12.0,
 	"planet_rate": 2.0,       # steps of the planet (rain, rot, rivers...) per second of the world
+	"wind_speed": 0.5,        # m per second: how fast the wind carries the air's water
+	"wind_to": 70.0,          # where the wind goes, in degrees: 0 along x (right on the map), 90 along z (down), 180 left, 270 up
 	"rot_speed": 5.0,         # how fast dead matter rots on and in the ground, and goes into it, x this (1: as on a planet without the lab's life)
 	"humus": 0.1,             # part of what rots in the ground that becomes humus: it rots 10 x slower and helps the ground hold water
 	"dead_roots": 0.25,       # part of a dead plant's carbon that was its roots: it goes into the ground below, the deeper the taller it was
@@ -448,8 +451,9 @@ func put_on(l: RefCounted) -> int:
 	var cut := 0
 	if l.N / 4 != soil.W:
 		cut = reshape(Vector2(l.N, l.N), scent.cell, grid_movers.cell, grid_still.cell, -1.0, l.N / 4)
-	for a in [soil.amount, soil.litter, soil.made, soil.moved, soil.deep]:      # (what lay ready was the other planet's)
+	for a in [soil.amount, soil.litter, soil.made, soil.moved, soil.deep, soil.mist]:      # (what lay ready was the other planet's)
 		a.fill(0.0)
+	soil.under.fill(0)
 	if engine != null:
 		engine.push_soil(self)
 	land = l
@@ -1517,6 +1521,10 @@ func matter_parts() -> Array:
 			out[0][e] += soil.amount[c * N + e]
 			out[1][e] += soil.litter[c * N + e]
 		out[2][0] += soil.moved[c]
+		out[1][1] += soil.mist[c]
+	if soil.under.count(0) < soil.under.size():
+		for v in soil.under:
+			out[1][1] += v
 	out.append(PackedFloat32Array([0.0, 0.0, 0.0, 0.0]))
 	if link != null:
 		for c in link.held.size():

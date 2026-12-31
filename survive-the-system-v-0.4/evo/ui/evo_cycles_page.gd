@@ -431,13 +431,13 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"Plants that grow fast, more roots.",
 					"No water within reach, or no energy to grow. " + ice_too)
 		Loops.DROP:
-			return _why(LIFE, "A plant dies: the water of its body lies on the ground, little by little.",
-					"Old age, too little light or water, many plants close together.",
-					"Nothing dies.")
+			return _why(LIFE, "A dead plant is gone after a while (rule decay_time, 30 s): the water it still holds goes into the tiles under it, as many as it still covers.",
+					"Many plants that die, moist air: they dry slowly, and more is left.",
+					"Nothing dies, or the air is so dry that nothing is left.")
 		Loops.DEAD_DRY:
-			return _why(DECAY, "The water of what died goes into the air.",
-					"More dead matter, wetter ground.",
-					"Nothing dead. " + ice_too)
+			return _why(DECAY, "A plant is dead: its water goes into the air above it.",
+					"Dry air: up to 10 % per second (rule decay_rate).",
+					"Nothing dead, or the air there is full of water. " + ice_too)
 		Loops.SOAK_IN:
 			return _why(WATER, "Open water lies on ground, or beside it, that has room for it.",
 					"More open water, dry ground with much room (sand, not solid rock).",
@@ -447,9 +447,9 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"Wetter ground, more slopes.",
 					"The ground can still hold its water. " + ice_too)
 		Loops.RAIN, Loops.RAIN_G:
-			return _why(WATER, "A cloud passes over, and there is vapour in the air. The rain fills the ground block, or the lake, it falls on.",
-					"More vapour, thicker cloud, higher ground.",
-					"No vapour, ground that is already full of water, or the sea boils (above %.0f °C). %s" % [s.boils - 273.15, ice_too])
+			return _why(WATER, "The air there is 85 % full of vapour (97 % over water): a cloud. It rains until the air is down to 70 %. The rain fills the ground block, or the lake, it falls on.",
+					"Wind from a lake or a forest, a slope the wind climbs (high air is colder and holds less: half for each 8 m), a colder planet.",
+					"Dry air: far from water, or behind a hill. Also ground that is already full of water, or the sea boils (above %.0f °C). %s" % [s.boils - 273.15, ice_too])
 		Loops.ROOTS:
 			return _why(LIFE, "A plant grows: it needs 1 phosphate for 6 living matter.",
 					"Longer roots, more phosphate in the ground. From hard rock it is slow.",

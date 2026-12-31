@@ -48,12 +48,13 @@ const LITTER := """
 const SKY := """
 shader_type spatial;
 render_mode unshaded, cull_disabled, shadows_disabled, depth_draw_never;
+uniform sampler2D air : filter_linear, repeat_enable, hint_default_black;      // per place of the air: how full, does it rain
+uniform vec2 drift = vec2(0.0);                // how far the wind has carried them, m
 uniform float tick = 0.0;
-uniform float thick = 0.0;                     // how much vapour there is to rain, 0..1
+uniform float thick = 0.0;                     // 0: none (the sea is frozen, or boils)
 uniform float wide = 256.0;
 instance uniform float up = 0.0;               // this sheet's place in the cloud, 0..1
 varying vec2 spot;
-//CLOUDS
 float hash(vec2 p) { p = mod(p, 64.0); return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float noise(vec2 p) {
 	vec2 c = floor(p), f = smoothstep(0.0, 1.0, fract(p));
@@ -61,12 +62,13 @@ float noise(vec2 p) {
 }
 void vertex() { spot = UV * wide; }
 void fragment() {
-	float c = cloud_at((floor(spot / 2.0) * 2.0 + 1.0) / wide * TAU, tick);
-	vec2 q = floor(spot / 2.0) * 0.25;                       // (blocks of 2 m, as the ground is in blocks)
+	vec2 full = textureLod(air, (floor(spot / 2.0) * 2.0 + 1.0) / wide, 0.0).rg;
+	float c = max(smoothstep(0.75, 1.0, full.r) * 1.6, 0.75 * smoothstep(0.0, 0.25, full.g) + 0.5 * min(full.g, 1.0));      // (the cloud is the water in the air; where it rains there is always one)
+	vec2 q = floor((spot - drift) / 2.0) * 0.25;                       // (blocks of 2 m, as the ground is in blocks)
 	float puff = noise(q + tick * 0.01) * 0.65 + noise(q * 2.0 - tick * 0.02) * 0.35;
 	float in_ = c * (0.6 + 0.8 * puff) - 0.15 - up * 1.1;
 	if (in_ <= 0.0) discard;
-	ALBEDO = mix(vec3(0.62, 0.67, 0.74), vec3(1.0), 0.35 + 0.65 * up);
+	ALBEDO = mix(vec3(0.62, 0.67, 0.74), vec3(1.0), 0.35 + 0.65 * up) * mix(1.0, 0.6, clamp(full.g, 0.0, 1.0));      // (dark: it rains)
 	ALPHA = clamp(in_ * 3.0, 0.0, 1.0) * 0.42 * thick;
 }
 """
@@ -122,6 +124,9 @@ var _slope := -1.0
 var _style := 0
 var _drawn_at := {}                            # cube -> when it was asked for last (ms)
 var _thick := 0.0
+var _air: ImageTexture = null                  # for the clouds
+var _drift := Vector2.ZERO
+var _drift_at := 0.0
 var _task := -1
 var _asked: RefCounted = null                  # the terrain being made
 var _next := {}
@@ -148,7 +153,7 @@ func _ready() -> void:
 	_plants.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_plants)
 	_puffs.shader = Shader.new()
-	_puffs.shader.code = SKY.replace("//CLOUDS", StuffGpu.CLOUDS)
+	_puffs.shader.code = SKY
 	for k in SHEETS:
 		var s := MeshInstance3D.new()
 		s.mesh = PlaneMesh.new()
@@ -556,14 +561,18 @@ func _process(d: float) -> void:
 				land.units = units
 				land.over = over
 				land.carried = carried
-				if lying != land.lying or _litter == null:
+				if EvoGenome.Body.CARBON and (lying != land.lying or _litter == null):      # (only water dies for now: nothing lies there)
 					land.lying = lying
 					_show_litter())
 	if clouds:                                     # (no rain from a frozen or a boiling sea: no clouds)
-		var rains := 0.0 if gpu.ice or gpu.boils else clampf(gpu.air[Stuff.SEA] / (Stuff.holds(gpu.warmth) * stuff.share) * 2.0, 0.0, 1.0)
-		_thick = lerpf(_thick, rains, minf(d * 3.0, 1.0))
+		_thick = lerpf(_thick, 0.0 if gpu.ice or gpu.boils else 1.0, minf(d * 3.0, 1.0))
 		_puffs.set_shader_parameter("thick", _thick)
-		_puffs.set_shader_parameter("tick", gpu.tick + (0.0 if paused else _behind))
+		var now: float = gpu.tick + (0.0 if paused else _behind)
+		_drift += gpu.wind * clampf(now - _drift_at, 0.0, 1000.0)
+		_drift = Vector2(fposmod(_drift.x, 512.0), fposmod(_drift.y, 512.0))      # (the puffs repeat every 512 m)
+		_drift_at = now
+		_puffs.set_shader_parameter("drift", _drift)
+		_puffs.set_shader_parameter("tick", now)
 	_wait -= d
 	if _wait > 0.0:
 		return
@@ -572,6 +581,10 @@ func _process(d: float) -> void:
 	gpu.ask("changed", func(b: PackedByteArray):
 		if gpu == mine:
 			_changed = b.to_int32_array())
+	gpu.ask("vapour", func(b: PackedByteArray):
+		mine.vapour = b.to_int32_array()
+		if gpu == mine and clouds:
+			_show_air())
 	if driven:
 		return
 	var at: int = gpu.steps
@@ -579,6 +592,22 @@ func _process(d: float) -> void:
 		mine.air = b.to_int32_array()
 		if gpu == mine:
 			air_at = at)
+
+
+func _show_air() -> void:
+	var side: int = world.n / StuffGpu.AIR_CELL
+	var v: PackedInt32Array = gpu.vapour
+	var a := PackedFloat32Array()
+	a.resize(side * side * 2)
+	for k in side * side:
+		a[k * 2] = float(v[k * 4]) / maxi(v[k * 4 + 1], 1)
+		a[k * 2 + 1] = v[k * 4 + 3] * 0.01             # (1: 10 units on 100 columns in 4 steps, or more)
+	var img := Image.create_from_data(side, side, false, Image.FORMAT_RGF, a.to_byte_array())
+	if _air != null and _air.get_width() == side:
+		_air.update(img)
+		return
+	_air = ImageTexture.create_from_image(img)
+	_puffs.set_shader_parameter("air", _air)
 
 
 func _show_litter() -> void:

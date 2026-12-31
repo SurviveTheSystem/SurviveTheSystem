@@ -36,7 +36,7 @@ var lines := false:                            # draw the cell borders
 ## label, kind, argument, group (the lab's layer menus). Kinds: soil (element, -1 = all),
 ## soil_mix, scent (channel, -1 = every element), smell (the inspected agent's food smell),
 ## count (what), light, canopy, carried (what the planet's water has dissolved: EvoLand.carried, -1 = all), earth (one of the nine elements in the ground: EvoLand.units),
-## dead (dead matter that isn't humus, humus)
+## air (how full of vapour, rain), dead (dead matter that isn't humus, humus)
 const LAYERS := [
 	["Off", "", 0, ""],
 	["Roots: all together", "soil", -1, "Roots"],
@@ -61,9 +61,12 @@ const LAYERS := [
 	["Dead matter", "dead", 0, "Dead matter"], ["Humus", "dead", 1, "Dead matter"],
 	["In water: all that is dissolved", "carried", -1, "Dissolved in water"], ["In water: carbon gas", "carried", 0, "Dissolved in water"],
 	["In water: nitrate (nitrogen)", "carried", 2, "Dissolved in water"], ["In water: silica (rock)", "carried", 3, "Dissolved in water"],
+	["Air: how full of water", "air", 0, "Air"], ["Air: rain now", "air", 1, "Air"],
 ]
 ## Whether layer k is of an element that isn't used for now.
 static func asleep(k: int) -> bool:
+	if LAYERS[k][1] == "dead" and not EvoGenome.Body.CARBON:
+		return true                               # (only water dies: no dead matter)
 	if LAYERS[k][1] in ["soil", "scent"] and LAYERS[k][2] in [2, 3] and not EvoGenome.Body.uses(LAYERS[k][2]):
 		return true                               # (no nitrogen and no rock in bodies for now)
 	if LAYERS[k][1] == "carried" and LAYERS[k][2] == 3 and not EvoPlanetChemistry.ROCK_CYCLE:
@@ -77,7 +80,7 @@ static func asleep(k: int) -> bool:
 	return LAYERS[k][1] == "earth" and EvoPlanetChemistry.ASLEEP.has(LAYERS[k][2])
 
 
-const GROUPS := ["Elements", "Dead matter", "Dissolved in water", "Roots", "Scent", "Life", "Light"]
+const GROUPS := ["Elements", "Air", "Dead matter", "Dissolved in water", "Roots", "Scent", "Life", "Light"]
 
 ## Filled by the last redraw: the values (one per cell), the grid, the scale.
 var values := PackedFloat32Array()
@@ -384,6 +387,20 @@ func _compute() -> void:
 				values = gpu.density(arg, W, H, cell)
 			else:
 				values = _density(arg)
+			_upload(values, Image.FORMAT_RF)
+			_scale(values, 1, weights)
+		"air":
+			var g: RefCounted = world.link.view.gpu if world.link != null and world.link.ready(world) else null
+			if g == null or g.vapour.is_empty():
+				note = "The planet isn't ready"
+				_mesh.visible = false
+				return
+			var v: PackedInt32Array = g.vapour
+			_grid(world.land.N / g.AIR_CELL, world.land.N / g.AIR_CELL, world.size.x / (world.land.N / g.AIR_CELL))
+			unit = "% full (rain starts at 85, over water at 97; stops at 70)" if arg == 0 else "units of rain per block in 100 steps"
+			values.resize(W * H)
+			for c in W * H:
+				values[c] = 100.0 * v[c * 4] / maxi(v[c * 4 + 1], 1) if arg == 0 else v[c * 4 + 3] * 0.025
 			_upload(values, Image.FORMAT_RF)
 			_scale(values, 1, weights)
 		"light", "canopy":                        # crowns per cell: the shader does the rest
