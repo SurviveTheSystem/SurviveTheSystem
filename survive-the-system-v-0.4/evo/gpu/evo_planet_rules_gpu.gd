@@ -57,6 +57,8 @@ var warmth := 0.0                              # K, now: bare dry ground in the 
 var warm := PackedInt32Array()                 # per place of the air (AIR_CELL), WARM numbers: how warm it is (thousandths of K), (work), (not used), (work), is it frozen?, water going up per step (thousandths). As last read
 var shade_cools := 8.0                         # K less where it is quite dark under the leaves
 var dry_cools := 3.0                           # K less for each unit of water that goes up per step and place
+var rises := 0.05                              # m per step: how much faster the air's water goes up than down
+var high_cools := 20.0                         # K less in the air at the top of the world: there it holds less water (only that)
 var deep_cools := 4.0                          # K less deep in the ground (EvoWorld.rules)
 var boils := false                             # the sea boils everywhere: no rain
 var rot := 1.0                                 # how fast dead matter rots on and in the ground, x this (a world of the lab: its rule rot_speed)
@@ -106,6 +108,7 @@ func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
 		air[59 + k] = now[k]
 	air[93] = now[5]
 	air[94] = now[6]
+	air[95] = now[7]
 	_buf.air = rd.storage_buffer_create(640, air.to_byte_array())
 	_make("ground", cols * 56)
 	_make("plants", cols * SLOT * 4)
@@ -146,7 +149,7 @@ func flow(rules: Dictionary) -> void:
 ## (After each step's rain: a volcano, each in turn.)
 func _step_more(cl: int) -> void:
 	for axis in 3:                                 # (x, z, up and down; one tile far, then two: gas goes faster than water)
-		_go(cl, DRIFT, axis + 4 * _now, 1 + (tick & 1), [wind.x, wind.y, 0.0][axis])
+		_go(cl, DRIFT, axis + 4 * _now, 1 + (tick & 1), [wind.x, wind.y, rises][axis])
 		_now = 1 - _now
 	_go(cl, CLOUD, _now)
 	_go(cl, ADD_UP)
@@ -165,17 +168,17 @@ func _step_more(cl: int) -> void:
 func _climate() -> void:
 	var now := _air_says()
 	rd.buffer_update(_buf.air, 59 * 4, 20, now.slice(0, 5).to_byte_array())
-	rd.buffer_update(_buf.air, 93 * 4, 8, now.slice(5).to_byte_array())
+	rd.buffer_update(_buf.air, 93 * 4, 12, now.slice(5).to_byte_array())
 
 
 ## For the shader, in thousandths of K: how warm it is, less in the dark under leaves, less deep in the ground, less per unit that dries;
-## where water melts (-1: what is frozen stays so) and boils; then thousandths of a unit of water a tile of air holds at USUAL.
+## where water melts (-1: what is frozen stays so) and boils; then thousandths of a unit of water a tile of air holds at USUAL; how much colder the air is at the top of the world.
 func _air_says() -> PackedInt32Array:
 	if not (stuff.ten and stuff.life):
-		return PackedInt32Array([roundi(stuff.t * 1000.0), 0, 0, 0, -1, 2000000000, roundi(Stuff.AIR_HOLDS * 1000.0)])
+		return PackedInt32Array([roundi(stuff.t * 1000.0), 0, 0, 0, -1, 2000000000, roundi(Stuff.AIR_HOLDS * 1000.0), roundi(high_cools * 1000.0)])
 	warmth = stuff.warm(air[Stuff.CARBON])
 	return PackedInt32Array([roundi(warmth * 1000.0), roundi(shade_cools * 1000.0), roundi(deep_cools * 1000.0), roundi(dry_cools * 1000.0),
-			roundi(stuff.melts * 1000.0), roundi(stuff.boils * 1000.0), roundi(Stuff.AIR_HOLDS * 1000.0)])
+			roundi(stuff.melts * 1000.0), roundi(stuff.boils * 1000.0), roundi(Stuff.AIR_HOLDS * 1000.0), roundi(high_cools * 1000.0)])
 
 
 ## How warm the places are before anything happened there: as bare ground.
@@ -562,7 +565,7 @@ layout(push_constant, std430) uniform P { int op, n, high, cn, tick, a, b, stron
 layout(set = 0, binding = 0, std430) coherent buffer B0 { uint blk[]; };     // three per block: slots 0-3, 4-7, 8-11
 layout(set = 0, binding = 1, std430) buffer B1 { int changed[]; };
 #define SHARE (float(p.n * p.n) / 65536.0)                 // of the ground of a 256 x 256 planet: as much of the air
-layout(set = 0, binding = 2, std430) coherent buffer B2 { int air[]; };      // 20 slots, 15 numbers; 59-63, 93, 94 the climate (_air_says); 64-87 given by hand; 88-90 sums of blow; from COUNT: how often things happened
+layout(set = 0, binding = 2, std430) coherent buffer B2 { int air[]; };      // 20 slots, 15 numbers; 59-63, 93-95 the climate (_air_says); 64-87 given by hand; 88-90 sums of blow; from COUNT: how often things happened
 layout(set = 0, binding = 3, std430) coherent buffer B3 { int ground[]; };   // per column: dead matter x 12, ground block, water on it
 layout(set = 0, binding = 4, std430) coherent buffer B4 { int pl[]; };
 layout(set = 0, binding = 5, std430) buffer B5 { vec4 shape[]; };            // top (m), crown radius (m), shade, foot (m)
@@ -603,7 +606,8 @@ const float DRIES = 0.5;                       // part of what the lowest tile o
 const float CLOUDY = 0.8;                      // a tile of air this full is cloud
 const float CHARGED = 8.0;                     // a cloud of this many full tiles, one over the other, starts to rain...
 const float EMPTIED = 0.5;                     // ...its tiles until they are only this full...
-const float USED_UP = 3.0;                     // ...and it stops when fewer (full) tiles than these are fuller than that
+const float USED_UP = 3.0;                     // ...and it stops when fewer (full) tiles than these are still a little fuller than that (ENDS)
+const float ENDS = 0.6;
 const float RAINS = 0.15;                      // part of a cloud's water that falls per step
 const float ROT_K = 10.0;                      // K more: things rot twice as fast (as on Earth)
 const float AIR_WARMS = 0.1;                   // part of the way to what the sun makes of it, per step
@@ -870,11 +874,13 @@ int falls(ivec2 c) {
 
 int tile(ivec3 c) { return c.x + p.n * (c.z + p.n * c.y); }
 bool airy(ivec3 c) { return seen[at(c)] == 0u; }
-// How much water a tile of air holds here, in thousandths: twice as much for each 10 K more
+// How much water a tile of air holds here at height 0, in thousandths: twice as much for each 10 K more
 float holds(ivec2 c) {
 	float t = float(warm[spot(c)]);
 	return t > float(air[93]) ? 1e6 : float(air[94]) * clamp(exp2((t * 0.001 - USUAL) / 10.0), 0.02, 8.0);
 }
+// ...and y tiles up, x that: the higher, the colder
+float thin(int y) { return exp2(-float(air[95]) * 1e-4 * float(y) / float(p.high)); }
 // How much of w goes from tile i to one beside it. (Both tiles work it out, and find the same.)
 int goes(int w, float part_, int i) {
 	if (w < 8) return 0;
@@ -923,7 +929,8 @@ void cloud() {
 	float most = holds(c);
 	// (Water of the air that is in no tile, put there by hand: shared by all. Or there is too much in the tiles)
 	float share_ = float(air[90]) * 1000.0 / float(p.n * p.n);
-	int more_ = some(abs(share_)), n = p.high - low, total = 0, thick = 0, rest = 0;
+	int more_ = some(abs(share_)), n = p.high - low, total = 0;
+	float thick = 0.0, rest = 0.0;                           // (in full tiles)
 	if (share_ < 0.0) { int t = min(more_, foot[o + 1]); foot[o + 1] -= t; more_ -= t; }
 	else if (n == 0) { foot[o] += more_; more_ = 0; }
 	for (int y = low; y < p.high; y++) {
@@ -934,24 +941,25 @@ void cloud() {
 			more_ -= t;
 			mist[i] = w;
 		}
-		if (float(w) > CLOUDY * most) thick += w;
-		if (float(w) > EMPTIED * most) rest += w;
+		float full = float(w) / (most * thin(y));
+		if (full > CLOUDY) thick += full;
+		if (full > ENDS) rest += full;
 	}
-	bool rains = !ice_ && most < 1e6 && speed(RAIN) > 0.0 && (foot[o + 2] > 0 ? float(rest) > USED_UP * most : float(thick) > CHARGED * most);
+	bool rains = !ice_ && most < 1e6 && speed(RAIN) > 0.0 && (foot[o + 2] > 0 ? rest > USED_UP : thick > CHARGED);
 	int fell = 0;
 	if (rains) for (int y = low; y < p.high; y++) {
 		int i = here_ + tile(ivec3(c.x, y, c.y)), w = mist[i];
-		if (float(w) <= EMPTIED * most) continue;
+		if (float(w) <= EMPTIED * most * thin(y)) continue;
 		int t = min(some(float(w) * RAINS * speed(RAIN)), w);
 		mist[i] = w - t; fell += t;
 	}
 	foot[o + 1] += fell;
 	foot[o + 2] = rains ? max(fell, 1) : 0;
-	foot[o + 3] = int(100.0 * float(thick) / most);
+	foot[o + 3] = int(100.0 * thick);
 	if (n > 0) {
 		int i = here_ + tile(ivec3(c.x, low, c.y)), w = mist[i], up = foot[o];
 		if (up > 0) { int t = min(max(up / 16, 20), up); foot[o] -= t; w += t; }      // (what leaves let out, and the dead)
-		float room = most - float(w);
+		float room = most * thin(low) - float(w);
 		ivec3 q = ivec3(c.x, low - 1, c.y);
 		int j = at(q);
 		U T = get(j);
@@ -998,7 +1006,7 @@ void puff() {
 			ivec3 c = ivec3(k.x * 4 + (q & 3), l * 4 + (q >> 4), k.y * 4 + (q >> 2 & 3));
 			if (airy(c)) { w += float(mist[here_ + tile(c)]); n++; }
 		}
-		float full = n == 0 ? 0.0 : w / (float(n) * most);
+		float full = n == 0 ? 0.0 : w / (float(n) * most * thin(l * 4 + 2));
 		uint v = full > CLOUDY ? uint(clamp(float(sky[(k.x + side * k.y) * 4 + 2]) / CHARGED, 1.0, 100.0)) | (rains ? 128u : 0u) : 0u;
 		int i = k.x + side * (k.y + side * l), sh = (i & 3) * 8;
 		atomicAnd(puffs[i >> 2], ~(255u << sh));
@@ -1042,14 +1050,16 @@ void blow() {
 			}
 		}
 		int fell = 0, thick = 0, near = 0;
+		float can = 0.0, most = holds(k * 4);
 		for (int q = 0; q < 16; q++) {
 			ivec2 c = k * 4 + ivec2(q & 3, q >> 2);
 			int f = (c.x + p.n * c.y) * 4, low = clamp(ground[(c.x + p.n * c.y) * G + NB] + 1, 1, p.high - 1);
 			while (low < p.high - 1 && !airy(ivec3(c.x, low, c.y))) low++;
 			fell += foot[f + 2]; thick += foot[f + 3];
 			near += mist[p.a * p.n * p.n * p.high + tile(ivec3(c.x, low, c.y))];
+			can += most * thin(low);
 		}
-		sky[o] = near; sky[o + 1] = max(int(16.0 * holds(k * 4)), 1); sky[o + 2] = thick / 16; sky[o + 3] = fell > 0 ? max(fell / 4, 1) : 0;
+		sky[o] = near; sky[o + 1] = max(int(can), 1); sky[o + 2] = thick / 16; sky[o + 3] = fell > 0 ? max(fell / 4, 1) : 0;
 	}
 }
 

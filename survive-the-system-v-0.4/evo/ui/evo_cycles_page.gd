@@ -448,7 +448,7 @@ static func why(k: int, s: RefCounted) -> Dictionary:
 					"The ground can still hold its water. " + ice_too)
 		Loops.RAIN, Loops.RAIN_G:
 			return _why(WATER, "The cloud is charged: about 8 full tiles of air, one over the other (a tile is cloud when it is over 80 % full). It rains until the cloud is used up. The rain fills the ground block, or the lake, it falls on.",
-					"Open water or wet ground below, leaves that let water out, a colder place (shade, water: cold air holds less), a cloud the wind brings.",
+					"Open water or wet ground below, leaves that let water out, colder air: high up, over shade or water (cold air holds less), a cloud the wind brings.",
 					"Dry air, or warm air: it can hold more. Also ground that is already full of water, or the sea boils (above %.0f °C). %s" % [s.boils - 273.15, ice_too])
 		Loops.ROOTS:
 			return _why(LIFE, "A plant grows: it needs 1 phosphate for 6 living matter.",

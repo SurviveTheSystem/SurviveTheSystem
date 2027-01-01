@@ -304,6 +304,8 @@ var rules := {
 	"wind_to": 70.0,          # where the wind goes, in degrees: 0 along x (right on the map), 90 along z (down), 180 left, 270 up
 	"shade_cools": 8.0,       # °C colder where no sun comes through the leaves (half as dark: half of it)
 	"dry_cools": 3.0,         # °C colder for each unit of water that goes into the air per step on 4 x 4 m (8 at most)
+	"air_rises": 0.1,         # m per second: moist air is light, its water goes up this much faster than down
+	"high_cools": 20.0,       # °C colder in the air at the top of the world (64 m) than at 0 m: cold air holds less water, so clouds form high
 	"deep_cools": 4.0,        # °C colder deep in the ground than bare ground in the sun
 	"rot_speed": 5.0,         # how fast dead matter rots on and in the ground, and goes into it, x this (1: as on a planet without the lab's life)
 	"humus": 0.1,             # part of what rots in the ground that becomes humus: it rots 10 x slower and helps the ground hold water
