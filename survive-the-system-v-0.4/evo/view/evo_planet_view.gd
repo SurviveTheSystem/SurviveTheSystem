@@ -13,6 +13,8 @@ const Screen := preload("res://evo/ui/evo_living_planet_screen.gd")      # (its 
 const Moment := preload("res://evo/core/evo_moment.gd")
 const DRAWS := 6                               # cubes drawn again per frame, at most
 const SHEETS := 4                              # of a cloud
+const CLOUDS_AT := Blocks.HIGH - 4.0           # m: the lowest of them, near the top of the world (64 m)
+const AT_SEA := 0.12                           # over water it rains only when the air is this much fuller (as AT_SEA of the planet's rules): so its clouds show later too
 const NOWHERE := Vector3i(-1, -1, -1)
 const AGAIN := 1500                            # ms: in the main scene a cube is drawn again no sooner (by hand: at once)...
 const AT_ONCE := 3                             # ... and so many at the same time: the time is for the life on it
@@ -63,7 +65,7 @@ float noise(vec2 p) {
 void vertex() { spot = UV * wide; }
 void fragment() {
 	vec2 full = textureLod(air, (floor(spot / 2.0) * 2.0 + 1.0) / wide, 0.0).rg;
-	float c = max(smoothstep(0.75, 1.0, full.r) * 1.6, 0.75 * smoothstep(0.0, 0.25, full.g) + 0.5 * min(full.g, 1.0));      // (the cloud is the water in the air; where it rains there is always one)
+	float c = max(smoothstep(0.75, 1.0, full.r) * 1.6, 0.75 * smoothstep(0.0, 0.25, full.g) + 0.5 * min(full.g, 1.0));      // (the cloud is the water in the air; where it rains there is always one. Over water: less AT_SEA)
 	vec2 q = floor((spot - drift) / 2.0) * 0.25;                       // (blocks of 2 m, as the ground is in blocks)
 	float puff = noise(q + tick * 0.01) * 0.65 + noise(q * 2.0 - tick * 0.02) * 0.35;
 	float in_ = c * (0.6 + 0.8 * puff) - 0.15 - up * 1.1;
@@ -425,10 +427,7 @@ func _take() -> void:
 	elif gpu != null and alive > 0.0:
 		gpu.sow(alive)
 	_look = 0.0
-	var top_ := 0.0
-	for h in _next.tops:
-		top_ = maxf(top_, h)
-	_sky.position.y = minf(top_ + 10.0, Blocks.HIGH + 4.0)
+	_sky.position.y = CLOUDS_AT
 	land.sea = world.sea
 	land.has_sea = world.sea > 0.0
 	land.refresh()
@@ -600,8 +599,15 @@ func _show_air() -> void:
 	var v: PackedInt32Array = gpu.vapour
 	var a := PackedFloat32Array()
 	a.resize(side * side * 2)
+	var know: bool = land.over.size() == world.n * world.n * 4
 	for k in side * side:
-		a[k * 2] = float(v[k * 4]) / maxi(v[k * 4 + 1], 1)
+		var sea := 0                               # (how many of four columns there are water, as the planet's rules look)
+		if know:
+			for q in 4:
+				var x := k % side * StuffGpu.AIR_CELL + (q & 1) * 2 + (q >> 1)
+				var z := k / side * StuffGpu.AIR_CELL + (q >> 1) * 2 + 1 - (q & 1)
+				sea += int(land.over[(z * world.n + x) * 4] >= 40)
+		a[k * 2] = float(v[k * 4]) / maxi(v[k * 4 + 1], 1) - AT_SEA * 0.25 * sea
 		a[k * 2 + 1] = v[k * 4 + 3] * 0.01             # (1: 10 units on 100 columns in 4 steps, or more)
 	var img := Image.create_from_data(side, side, false, Image.FORMAT_RGF, a.to_byte_array())
 	if _air != null and _air.get_width() == side:

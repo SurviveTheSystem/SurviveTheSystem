@@ -561,10 +561,10 @@ const float DEEP_ROTS = 0.02;                  // the slowest: deep in the groun
 const float CLOUDY = 0.85;                     // a cloud starts to rain when the air is this full
 const float AT_SEA = 0.12;                     // ...and this much more over water: land is warmer, the air rises there
 const float RAINED = 0.7;                      // ...and stops when it is down to this
-const float RAINS = 0.05;                      // part of what is above that which falls per step
+const float RAINS = 0.03;                      // a shower: part of what the air can hold that falls per step, as strong until it stops (weaker near the end, it would never stop: the wind brings more)
 const float LIFT = 8.0;                        // blocks higher: the air is colder and holds half as much
 const float MIX = 0.04;                        // part of a place's air that goes to each side without wind
-const float JOINS = 0.04;                      // a cloud starts this much sooner for each of the four beside it where it rains: showers hold together
+const float JOINS = 0.02;                      // a cloud starts this much sooner for each of the four beside it where it rains: showers hold together
 const float ROT_K = 10.0;                      // K more: things rot twice as fast (as on Earth)
 const float LAND_WARMS = 0.15, SEA_WARMS = 0.05;     // part of the way to what the sun makes of it, per step: water is slow
 const float USUAL = 288.0;
@@ -898,8 +898,8 @@ void blow() {
 		int hold_ = boils_() ? 0 : max(int(float(air[94]) / float(all_) * clamp(exp2((base * 0.001 - USUAL) / 10.0), 0.02, 8.0) * clamp(exp2(-up / LIFT), 0.25, 2.0)), 1);      // (0: no limit, it boils)
 		sky[o + 1] = hold_;
 		float over = float(v) - RAINED * float(hold_);
-		bool rains = hold_ > 0 && !ice_ && (sky[o + 3] > 0 ? over > 0.02 * float(hold_) : float(v) > (CLOUDY + AT_SEA * 0.25 * float(sea) - JOINS * float(wet)) * float(hold_));
-		sky[o + 3] = rains ? max(int(over * RAINS * speed(RAIN) * 0.25 * 1000.0), 1) : 0;
+		bool rains = hold_ > 0 && !ice_ && (sky[o + 3] > 0 ? over > 0.0 : float(v) > (CLOUDY + AT_SEA * 0.25 * float(sea) - JOINS * float(wet)) * float(hold_));
+		sky[o + 3] = rains ? max(int(float(hold_) * RAINS * speed(RAIN) * 0.25 * 1000.0), 1) : 0;
 		if (me == 0) air[88] = 0;
 	}
 }
