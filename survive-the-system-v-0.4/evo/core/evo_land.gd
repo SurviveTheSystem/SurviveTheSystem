@@ -10,7 +10,7 @@ extends RefCounted
 
 const Stuff := preload("res://evo/core/evo_planet_chemistry.gd")
 const DIR := "user://terrains"
-const VERSION := 4                            # (1: a material per point, instead of units; 2: no layer, pond or air; 3: 0 m was the usual ground, the obsidian at -30)
+const VERSION := 5                            # (1: a material per point, instead of units; 2: no layer, pond or air; 3: 0 m was the usual ground, the obsidian at -30; 4: 200 units in a block)
 const LAYER := 4.0                             # m: how deep the ground holds `units`, where nothing was added or taken; rock is below
 const FILM := 1.0                              # m: water less deep than this doesn't spread over dry ground
 const LOWEST := 0.0                            # m: the top of the obsidian, the same in every world. Bare, a point's layer is 1 m of it, under 0
@@ -20,8 +20,8 @@ const TOP := 64.0
 const OLD_FLOOR := -31.0                       # version 3's
 const CREST := 15.0
 const SLOTS := 12                              # compounds a block can hold
-const FULL := 200
-const SOLID := 60
+const FULL := 100
+const SOLID := 30
 const OLD := [0, 1, 2, 3, 5, 5]                # version 1's materials (soil, rich soil, sand, rock, water, ice) in EvoPlanetChemistry.EARTH_GROUND
 
 ## How far a planet's blocks are drawn as slopes: 0 steps, 1 slopes. Only a look: the blocks stay as they are.
@@ -292,9 +292,9 @@ static func _left(u: PackedInt32Array, deep: float, this: PackedInt32Array, wet_
 	var left := dry(v)
 	if left == dry(u):
 		return [v, deep, 0.0]
-	if left * deep < 100.0:                        # (nearly nothing: 1 m of the rock stays)
+	if left * deep < 50.0:                        # (nearly nothing: 1 m of the rock stays)
 		return [kinds[3].duplicate(), 1.0, deep - 1.0]
-	var now := maxf(minf(deep - (dry(u) - left) * deep / FULL, left * deep / 100.0), 1.0)
+	var now := maxf(minf(deep - (dry(u) - left) * deep / FULL, left * deep / 50.0), 1.0)
 	var all := 0
 	var most := 0
 	for s in SLOTS:
@@ -508,7 +508,7 @@ static func dry(u: PackedInt32Array) -> int:
 func kind_of(k: int) -> int:
 	var u := at(k)
 	var d := dry(u)
-	return 2 if d < SOLID or u[Stuff.ROCK] * 4 > d * 3 else (3 if d >= 190 else 0)
+	return 2 if d < SOLID or u[Stuff.ROCK] * 4 > d * 3 else (3 if d >= 95 else 0)
 
 
 ## Atoms of element e (as in EvoPlanetChemistry.EARTH) in one unit of each compound.
@@ -567,7 +567,7 @@ func salt_at(k: int) -> int:
 ## The most nitrate point k can hold: 255 units per block with water. 0: it is dry.
 func salt_most(k: int) -> int:
 	var on := 0.0 if pond.is_empty() else pond[k]
-	var in_ := layer_at(k) if at(k)[Stuff.SEA] >= 10 and not bare(k) else 0.0
+	var in_ := layer_at(k) if at(k)[Stuff.SEA] >= 5 and not bare(k) else 0.0
 	return 255 * (int(on) + int(in_)) if on + in_ >= 1.0 else 0
 
 
@@ -790,7 +790,7 @@ func to_dict() -> Dictionary:
 
 ## Fills this terrain from to_dict() data. Returns "" or what is wrong with it.
 func from_dict(d: Variant) -> String:
-	if not d is Dictionary or not int(d.get("version", 0)) in [1, 2, 3, VERSION] or not int(d.get("n", 0)) in [128, 256]:
+	if not d is Dictionary or not int(d.get("version", 0)) in [1, 2, 3, 4, VERSION] or not int(d.get("n", 0)) in [128, 256]:
 		return "not a terrain file (or another version)"
 	if int(d.n) != N:
 		_init(int(d.n))
@@ -831,14 +831,16 @@ func from_dict(d: Variant) -> String:
 		_fill(k)
 	else:
 		units = k.duplicate()
+		if int(d.version) < 5:
+			_halve()
 		_only_awake()
 	planet = d.get("planet", {}).duplicate(true)
 	has_sea = bool(d.get("has_sea", true))
 	sea = float(d.get("sea", -1.0))
 	if has_sea and planet.is_empty():
-		_drown(sea, _old_flat() if int(d.version) < VERSION else 1.0)
+		_drown(sea, _old_flat() if int(d.version) < 4 else 1.0)
 		has_sea = false
-	if int(d.version) < VERSION:
+	if int(d.version) < 4:
 		_on_floor()
 	wet()
 	var c = d.get("chem", {})                     # (version 1 may have another chemistry: left out)
@@ -849,6 +851,17 @@ func from_dict(d: Variant) -> String:
 	if _height_tex != null:
 		refresh()
 	return ""
+
+
+## Units from when a block held 200: half of each (what one is short of, the next one gets).
+func _halve() -> void:
+	for k in N * N:
+		var rest := 0
+		for s in SLOTS:
+			var p := place(k, s)
+			var v := units[p] + rest
+			units[p] = v >> 1
+			rest = v & 1
 
 
 static func names() -> PackedStringArray:

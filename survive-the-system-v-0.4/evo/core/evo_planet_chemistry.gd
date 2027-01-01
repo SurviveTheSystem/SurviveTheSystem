@@ -79,16 +79,16 @@ const EARTH_DOES := [{13: -1, 1: -1, 0: 1, 12: 1}, {0: -1, 12: -1, 13: 1, 1: 1},
 		{10: -1, 12: -2, 22: 1, 1: 1}, {10: -2, 0: -4, 12: -1, 2: 2, 1: 2}]
 ## Units per block at the start (slots 0-8: store, sea, living matter, shell, rock, ore, dark rock,
 ## sulfide, phosphate): soil, rich soil, sand, rock, ore; then the sea
-const EARTH_GROUND := [[0, 25, 0, 0, 90, 20, 44, 0, 1], [0, 35, 0, 0, 80, 20, 43, 0, 2], [0, 8, 0, 6, 126, 6, 10, 5, 0],
-		[0, 2, 0, 0, 120, 11, 60, 6, 1], [0, 2, 0, 0, 38, 120, 0, 40, 0], [0, 200]]
+const EARTH_GROUND := [[0, 12, 0, 0, 45, 10, 22, 0, 1], [0, 17, 0, 0, 40, 10, 21, 0, 1], [0, 4, 0, 3, 63, 3, 5, 2, 0],
+		[0, 1, 0, 0, 60, 6, 30, 3, 0], [0, 1, 0, 0, 19, 60, 0, 20, 0], [0, 100]]
 const MUCH := 3000000                          # units in the air at the start: what life takes
 const LITTLE := 300000                         # what life must make: the gas one breathes
-const VAPOUR := 500000
+const VAPOUR := 200000
 const USUAL_AIR := {1: VAPOUR, 12: LITTLE, 13: MUCH, 14: MUCH}      # an Earth's, per slot
 const CARBON := 13                             # its gas that keeps the warmth in
 const USUAL := 288.0                           # K: an Earth, 15 °C
 const WOOD := 9.0                              # how strong the store makes a plant: it is its wood, not loose sugar
-const HOLDS := 800000.0                        # units of vapour its air holds at most, at USUAL
+const AIR_HOLDS := 0.1                         # units of water a tile of air (1 m3) holds at most, at USUAL
 const HOLDS_K := 10.0                          # K more: it holds twice as much
 const SETTLES := 800000                        # units of carbon gas left in the air once life has taken its part: with these it is as warm as it says
 const WARMTH := 3.0                            # K more for twice as much of it
@@ -470,7 +470,7 @@ func ground() -> Array:
 					break
 			out.append(u)
 		return out
-	for x in [[120, 35, 25], [100, 45, 35], [148, 3, 8], [198, 0, 2], [38, 160, 2], [0, 0, 200]]:
+	for x in [[60, 17, 13], [50, 22, 18], [74, 2, 4], [99, 0, 1], [19, 80, 1], [0, 0, 100]]:
 		var u := PackedInt32Array()
 		u.resize(AIRY)
 		u[ROCK] = x[0]
@@ -498,9 +498,9 @@ func seen(u: PackedInt32Array) -> int:
 	return Blocks.pack(u[STORE], u[SEA], z + (64 if u[SHELL] * 4 > w else 0) + (128 if (u[ORE] + (u[SULFIDE] if ten else 0)) * 5 > w * 2 else 0), w)
 
 
-## Units of vapour the air holds at temperature k. The nearer to it, the slower water dries.
+## Units of water a tile of air holds at temperature k. The nearer to it, the slower water dries.
 static func holds(k: float) -> float:
-	return HOLDS * pow(2.0, (k - USUAL) / HOLDS_K)
+	return AIR_HOLDS * pow(2.0, (k - USUAL) / HOLDS_K)
 
 
 ## All that for the shader: see `book` there.

@@ -44,16 +44,16 @@ void fragment() {
 	float dry = max(u.r + u.b + u.a, 1.0);
 	vec3 c;
 	if (look == 0) {
-		vec3 stone = mix(vec3(0.72, 0.62, 0.46), vec3(0.42, 0.42, 0.44), smoothstep(160.0, 185.0, u.a));   // loose: sand, dense: rock
+		vec3 stone = mix(vec3(0.72, 0.62, 0.46), vec3(0.42, 0.42, 0.44), smoothstep(80.0, 92.0, u.a));   // loose: sand, dense: rock
 		if (ore) stone = vec3(0.55, 0.22, 0.14);
 		if (shell) stone = mix(stone, shell_ink, 0.6);
 		c = (u.a * stone + u.r * vec3(0.07, 0.05, 0.04) + u.b * vec3(0.09, 0.06, 0.035)) / dry;
-		c *= 1.0 - 0.45 * u.g / max(200.0 - dry, 20.0);          // wet: darker
+		c *= 1.0 - 0.45 * u.g / max(100.0 - dry, 10.0);          // wet: darker
 		if (u.a > 254.0 && u.r < 1.0) c = vec3(0.07, 0.06, 0.09);      // obsidian
 		if (ice) c = vec3(0.80, 0.90, 0.96);
 		//LITTER
 	} else {
-		float v = ice ? (look == 1 ? 1.0 : 0.0) : (look == 1 ? u.g / 100.0 : look == 2 ? u.r / 60.0 : look == 3 ? u.b / 30.0 : shell ? 1.0 : 0.0);
+		float v = ice ? (look == 1 ? 1.0 : 0.0) : (look == 1 ? u.g / 50.0 : look == 2 ? u.r / 30.0 : look == 3 ? u.b / 15.0 : shell ? 1.0 : 0.0);
 		c = mix(vec3(0.05, 0.14, 0.25), vec3(0.72, 0.83, 0.96), clamp(v, 0.0, 1.0));
 	}
 	vec3 f = abs(fract(spot / side) - 0.5);              // a thin darker line around each block
@@ -226,7 +226,7 @@ func _take_world() -> void:
 
 func _dig_time(p: Vector3i) -> float:
 	var b: int = world.at(p.x, p.y, p.z)
-	return 0.15 + 1.1 * clampf((b >> 24 & 255) / 200.0, 0.0, 1.0)
+	return 0.15 + 1.1 * clampf((b >> 24 & 255) / float(Blocks.FULL), 0.0, 1.0)
 
 
 ## By what there is most of in it.

@@ -118,8 +118,8 @@ func _go(cl: int, op: int, a := 0, b := 0, part := 0.0) -> void:
 	match op:
 		UPRIGHT: rd.compute_list_dispatch(cl, g, g, world.high / 2)
 		SIDE: rd.compute_list_dispatch(cl, g / 2, g, world.high)
-		16, 20: rd.compute_list_dispatch(cl, ceili(g / 4.0), ceili(g / 4.0), 1)
-		EDIT, CLEAR, 9: rd.compute_list_dispatch(cl, 1, 1, 1)
+		16, 20, 24: rd.compute_list_dispatch(cl, ceili(g / 4.0), ceili(g / 4.0), 1)
+		EDIT, CLEAR, 9, 23: rd.compute_list_dispatch(cl, 1, 1, 1)
 		_: rd.compute_list_dispatch(cl, g, g, 1)
 	rd.compute_list_add_barrier(cl)
 
@@ -285,7 +285,7 @@ layout(set = 0, binding = 5, std430) buffer B5 { vec4 shape[]; };            // 
 layout(set = 0, binding = 6, std430) buffer B6 { int ed[]; };
 layout(set = 0, binding = 7, std430) buffer B7 { float mm[]; };
 
-const int FULL = 200;
+const int FULL = 100;
 const int S = 24;                             // a plant: 0 state (0 none, 1 lives, 2 new, 3 gone), 1 ground block, 2 age,
                                               // 4 elements x 4, 8 energy, 9 mix x 4, 13 adult (units), 14 slender, 15 roots (m), 16 seed (units), 17 kin colour
 const ivec3 AROUND[6] = ivec3[](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
@@ -302,12 +302,12 @@ int some(float v) { return int(floor(v + rnd())); }          // a whole number, 
 ivec4 un(uint b) { return ivec4(b & 255u, b >> 8 & 255u, b >> 16 & 255u, b >> 24); }
 uint pk(ivec4 u) { return uint(u.x) | uint(u.y) << 8 | uint(u.z) << 16 | uint(u.w) << 24; }
 int sum(ivec4 u) { return u.x + u.y + u.z + u.w; }
-bool solid(ivec4 u) { return u.x + u.z + u.w >= 60; }
+bool solid(ivec4 u) { return u.x + u.z + u.w >= 30; }
 int cap(ivec4 u) { return FULL - u.x - u.z - u.w; }           // the most water it can hold
-int hold(ivec4 u) { return int(float(cap(u)) * (u.x > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it
+int hold(ivec4 u) { return int(float(cap(u)) * (u.x > 5 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it
 int cube(ivec3 c) { return (c.x >> 4) + p.cn * ((c.z >> 4) + p.cn * (c.y >> 4)); }
 int at(ivec3 c) { return cube(c) * 4096 + (c.x & 15) + 16 * ((c.z & 15) + 16 * (c.y & 15)); }
-int look(ivec4 u) { return solid(u) ? 100 + u.y / 24 + 10 * (u.x / 32) : (u.y < 12 ? 0 : 1 + u.y / 20); }
+int look(ivec4 u) { return solid(u) ? 100 + u.y / 12 + 10 * (u.x / 16) : (u.y < 6 ? 0 : 1 + u.y / 10); }
 void put(ivec3 c, int i, ivec4 was, ivec4 now) {
 	blk[i] = pk(now);
 	if (look(was) != look(now)) changed[cube(c)] = p.tick;
@@ -333,7 +333,7 @@ void upright() {
 	if (va == 0u) return;
 	uint vb = blk[ib];
 	ivec4 A = un(va), B = un(vb);
-	if (A.w >= 190 && B.w >= 190) return;
+	if (A.w >= 95 && B.w >= 95) return;
 	start(uint(ia), 1u);
 	ivec4 A0 = A, B0 = B;
 	bool sa = solid(A), sb = solid(B);
@@ -343,15 +343,15 @@ void upright() {
 			for (int k = 0; k < 4; k++) { int q = min(A[k], FULL - sum(B)); A[k] -= q; B[k] += q; }
 		} else {
 			carry(A, B, min(A.y, sb ? min(room, 3) : room));
-			if (sb && A.y > 20 && B.z > 0 && rnd() < 0.0002 * float(B.z) && sum(A) < FULL) { B.z--; A.z++; }
+			if (sb && A.y > 10 && B.z > 0 && rnd() < 0.0002 * float(B.z) && sum(A) < FULL) { B.z--; A.z++; }
 		}
 	} else if (sb) {
 		int t = A.y > hold(A) ? min(min(A.y - hold(A), room), 2) : 0;
 		if (t > 0) {
 			A.y -= t; B.y += t;
 			if (A.z > 0 && sum(B) < FULL && rnd() < 0.0005 * float(A.z)) { A.z--; B.z++; }
-		} else if (B.y > A.y + 6 && sum(A) < FULL && rnd() < 0.03) { B.y--; A.y++; }
-		if (B.w >= 190 && A.y > 5 && sum(A) < FULL && rnd() < 2e-6) { B.w--; A.w++; }     // rock wears
+		} else if (B.y > A.y + 3 && sum(A) < FULL && rnd() < 0.03) { B.y--; A.y++; }
+		if (B.w >= 95 && A.y > 2 && sum(A) < FULL && rnd() < 2e-6) { B.w--; A.w++; }     // rock wears
 	} else if (A.y > hold(A) && room > 0) { A.y--; B.y++; }
 	if (A != A0) put(hi, ia, A0, A);
 	if (B != B0) put(lo, ib, B0, B);
@@ -366,7 +366,7 @@ void side() {
 	uint va = blk[ia], vb = blk[ib];
 	if (va == vb) return;
 	ivec4 A = un(va), B = un(vb);
-	if (A.w >= 190 && B.w >= 190) return;
+	if (A.w >= 95 && B.w >= 95) return;
 	ivec4 A0 = A, B0 = B;
 	bool sa = solid(A), sb = solid(B);
 	start(uint(ia), 2u + uint(p.a));
@@ -382,7 +382,7 @@ void side() {
 	} else if (rnd() < 0.2) {
 		if (sb) { ivec4 t = A; A = B; B = t; }                // A: the ground, B: open
 		if (B.y > 0 && sum(A) < FULL && A.y < cap(A) - 2) carry(B, A, 1);
-		else if (A.y >= cap(A) - 2 && A.y > max(B.y, 4) && sum(B) < FULL) { A.y--; B.y++; }     // a spring
+		else if (A.y >= cap(A) - 2 && A.y > max(B.y, 2) && sum(B) < FULL) { A.y--; B.y++; }     // a spring
 		if (sb) { ivec4 t = A; A = B; B = t; }
 	}
 	if (A != A0) put(c, ia, A0, A);
@@ -415,20 +415,20 @@ void columns() {
 	int i = at(q);
 	ivec4 T = un(blk[i]), T0 = T;
 	// Drying: open water fast, the ground by how wet it is
-	float dry = solid(T) ? 0.25 * float(T.y) / float(max(cap(T), 20)) : (T.y > 0 ? 1.0 : 0.0);
+	float dry = solid(T) ? 0.25 * float(T.y) / float(max(cap(T), 10)) : (T.y > 0 ? 1.0 : 0.0);
 	int e = min(some(dry), T.y);
 	if (e > 0) {
 		T.y -= e; atomicAdd(air[1], e);
 		if (!solid(T) && T.z > 0 && rnd() < 0.05) { T.z--; atomicAdd(air[2], 1); }       // the sea gives some back
 	}
-	if (solid(T) && T.w > 40 && T.w < 190 && T.z > 0 && T.x > 25 && rnd() < 0.0005 * float(T.x - 25) * float(T.y) / 40.0) { T.x--; atomicAdd(air[0], 1); }
+	if (solid(T) && T.w > 20 && T.w < 95 && T.z > 0 && T.x > 12 && rnd() < 0.0005 * float(T.x - 12) * float(T.y) / 20.0) { T.x--; atomicAdd(air[0], 1); }
 	if (T != T0) put(q, i, T0, T);
 	// Rain: in showers that wander, more on high ground
 	vec2 w = vec2(c) * 6.2831853 / float(p.n);
 	float t = float(p.tick) * 0.004;
 	float cloud = max(0.0, sin(w.x * 2.0 + t) + sin(w.y * 3.0 - t * 1.3) + sin(w.x + w.y * 2.0 + t * 0.7) - 0.6);
 	float rain = float(max(air[1], 0)) * 0.012 / float(p.n * p.n) * 4.0 * cloud * (0.4 + 2.0 * float(g) / float(p.high));
-	int r = from_air(1, min(some(rain), 40));
+	int r = from_air(1, min(some(rain), 20));
 	if (r > 0) {
 		ivec3 k = solid(T) ? q + ivec3(0, 1, 0) : q;
 		int ik = at(k);
@@ -467,7 +467,7 @@ void columns() {
 
 float pf(int s, int k) { return intBitsToFloat(pl[s * S + k]); }
 void sf(int s, int k, float v) { pl[s * S + k] = floatBitsToInt(v); }
-float M3() { return p.size * p.size * p.size / 200.0; }                     // m3 per unit
+float M3() { return p.size * p.size * p.size / float(FULL); }                     // m3 per unit
 
 // A plant's height, crown radius (m) from what is built.
 vec2 body(float B, vec4 mix_, float slender) {
@@ -487,8 +487,8 @@ int from_ground(int i, int e, int want) {
 		uint old = blk[i];
 		ivec4 u = un(old);
 		if (!solid(u)) return 0;
-		int have = e == 1 ? u.y - cap(u) / 10 : min(u[e], u.x + u.z + u.w - 100);
-		if (e == 3 && u.w >= 190) have = rnd() < 0.05 ? 1 : 0;
+		int have = e == 1 ? u.y - cap(u) / 10 : min(u[e], u.x + u.z + u.w - 50);
+		if (e == 3 && u.w >= 95) have = rnd() < 0.05 ? 1 : 0;
 		int t = min(want, have);
 		if (t <= 0) return 0;
 		u[e] -= t;
@@ -530,7 +530,7 @@ void life() {
 			over += lap * t.z * smoothstep(-0.2, 0.2, (t.x - top) / max(hr.x, 0.1));
 		}
 		float area = 3.1416 * hr.y * hr.y;
-		float light = ground[s * 6 + 5] > 150 ? 0.0 : exp(-2.5 * over);
+		float light = ground[s * 6 + 5] > 75 ? 0.0 : exp(-2.5 * over);
 		// Water: drunk and breathed out; without it, no light is used
 		int far = max(int(ceil(hr.y / p.size)), 1), deep = max(int(roots / p.size), 1);
 		int goal = int(min(B * 1.06 + 3.0, adult * 1.15 + seed_));
@@ -552,9 +552,9 @@ void life() {
 		}
 		atomicAdd(air[1], drunk);
 		float fed = thirst == 0 ? 1.0 : float(drunk) / float(thirst);
-		float got = 0.7 / (M3() * 200.0) * area * act * light * fed;
+		float got = 0.7 / (M3() * float(FULL)) * area * act * light * fed;
 		if (purse - work > 1.0 && want.x > 0) {
-			int t = from_air(0, min(min(want.x, int((purse - work) / 0.8)), some(area * act * light * 3.0 / (M3() * 200.0) * min(float(max(air[0], 0)) / 2e6, 1.5))));
+			int t = from_air(0, min(min(want.x, int((purse - work) / 0.8)), some(area * act * light * 3.0 / (M3() * float(FULL)) * min(float(max(air[0], 0)) / 2e6, 1.5))));
 			E.x += t; work += float(t) * 0.8;
 		}
 		energy = min(energy + got - work - B * (0.001 + 0.003 * act) - 0.002 * roots * sqrt(B), B * 1.5 + 10.0);
@@ -573,7 +573,7 @@ void life() {
 			float a = rnd() * 6.2831853, r = rnd() < 0.05 ? 40.0 * rnd() : hr.y + (hr.x * 1.5 + 2.0) * rnd();
 			ivec2 q = (c + ivec2(round(vec2(cos(a), sin(a)) * r / p.size))) & (p.n - 1);
 			int to = q.x + p.n * q.y, ot = to * S;
-			bool ok = ground[to * 6 + 5] < 40 && ground[to * 6 + 4] > 0 && atomicCompSwap(pl[ot], 0, 2) == 0;
+			bool ok = ground[to * 6 + 5] < 20 && ground[to * 6 + 4] > 0 && atomicCompSwap(pl[ot], 0, 2) == 0;
 			if (ok) {
 				for (int k = 0; k < 4; k++) pl[ot + 4 + k] = child[k];
 				vec4 n = m;
@@ -652,9 +652,9 @@ void sow() {
 	int s = c.x + p.n * c.y, o = s * S;
 	start(uint(s), 7u);
 	int g = ground[s * 6 + 4];
-	if (pl[o] != 0 || ground[s * 6 + 5] > 20 || rnd() > p.part) return;
+	if (pl[o] != 0 || ground[s * 6 + 5] > 10 || rnd() > p.part) return;
 	int i = at(ivec3(c.x, g, c.y));
-	if (un(blk[i]).w >= 190) return;
+	if (un(blk[i]).w >= 95) return;
 	vec4 m = vec4(0.45, 0.35, 0.15, 0.05) + vec4(rnd(), rnd(), rnd() * 0.5, rnd() * 0.3) * 0.15;
 	m /= m.x + m.y + m.z + m.w;
 	ivec4 E = ivec4(ceil(m * 14.0));

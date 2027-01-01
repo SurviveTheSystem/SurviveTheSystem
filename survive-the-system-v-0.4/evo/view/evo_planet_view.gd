@@ -12,9 +12,7 @@ const StuffGpu := preload("res://evo/gpu/evo_planet_rules_gpu.gd")
 const Screen := preload("res://evo/ui/evo_living_planet_screen.gd")      # (its colours of blocks and water)
 const Moment := preload("res://evo/core/evo_moment.gd")
 const DRAWS := 6                               # cubes drawn again per frame, at most
-const SHEETS := 4                              # of a cloud
-const CLOUDS_AT := Blocks.HIGH - 4.0           # m: the lowest of them, near the top of the world (64 m)
-const AT_SEA := 0.12                           # over water it rains only when the air is this much fuller (as AT_SEA of the planet's rules): so its clouds show later too
+const PUFF := 4                                # m: a block of cloud, 4 x 4 x 4 tiles of air
 const NOWHERE := Vector3i(-1, -1, -1)
 const AGAIN := 1500                            # ms: in the main scene a cube is drawn again no sooner (by hand: at once)...
 const AT_ONCE := 3                             # ... and so many at the same time: the time is for the life on it
@@ -49,29 +47,30 @@ const LITTER := """
 """
 const SKY := """
 shader_type spatial;
-render_mode unshaded, cull_disabled, shadows_disabled, depth_draw_never;
-uniform sampler2D air : filter_linear, repeat_enable, hint_default_black;      // per place of the air: how full, does it rain
-uniform vec2 drift = vec2(0.0);                // how far the wind has carried them, m
-uniform float tick = 0.0;
+render_mode unshaded, cull_back, shadows_disabled, depth_draw_never;
+uniform sampler2D air : filter_nearest, repeat_disable, hint_default_black;      // EvoPlanetRulesGpu.ask_clouds: a layer under the other
+uniform int side = 32;                         // boxes along the map
 uniform float thick = 0.0;                     // 0: none (the sea is frozen, or boils)
-uniform float wide = 256.0;
-instance uniform float up = 0.0;               // this sheet's place in the cloud, 0..1
-varying vec2 spot;
-float hash(vec2 p) { p = mod(p, 64.0); return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-float noise(vec2 p) {
-	vec2 c = floor(p), f = smoothstep(0.0, 1.0, fract(p));
-	return mix(mix(hash(c), hash(c + vec2(1.0, 0.0)), f.x), mix(hash(c + vec2(0.0, 1.0)), hash(c + 1.0), f.x), f.y);
+varying float full;                            // how charged: 0: thin mist, 1: it starts to rain
+varying float rain;
+float at_(ivec3 c) {
+	c.xz = (c.xz + side) % side;
+	if (c.y < 0 || c.y >= textureSize(air, 0).y / side) return 0.0;
+	return texelFetch(air, ivec2(c.x, c.z + side * c.y), 0).r * 255.0;
 }
-void vertex() { spot = UV * wide; }
+float much(float v) { return (v >= 128.0 ? v - 128.0 : v) / 100.0; }
+void vertex() {
+	ivec3 c = ivec3(INSTANCE_ID % side, INSTANCE_ID / side / side, INSTANCE_ID / side % side);
+	float v = at_(c);
+	rain = v >= 128.0 ? 1.0 : 0.0;
+	full = clamp(much(v), 0.0, 1.0);
+	// (no cloud here, or this side touches the next one: nothing to see)
+	if (v < 0.5 || at_(c + ivec3(round(NORMAL))) > 0.5) VERTEX = vec3(0.0);
+	COLOR.rgb = mix(vec3(0.72, 0.76, 0.82), vec3(1.0), 0.5 + 0.5 * NORMAL.y);
+}
 void fragment() {
-	vec2 full = textureLod(air, (floor(spot / 2.0) * 2.0 + 1.0) / wide, 0.0).rg;
-	float c = max(smoothstep(0.75, 1.0, full.r) * 1.6, 0.75 * smoothstep(0.0, 0.25, full.g) + 0.5 * min(full.g, 1.0));      // (the cloud is the water in the air; where it rains there is always one. Over water: less AT_SEA)
-	vec2 q = floor((spot - drift) / 2.0) * 0.25;                       // (blocks of 2 m, as the ground is in blocks)
-	float puff = noise(q + tick * 0.01) * 0.65 + noise(q * 2.0 - tick * 0.02) * 0.35;
-	float in_ = c * (0.6 + 0.8 * puff) - 0.15 - up * 1.1;
-	if (in_ <= 0.0) discard;
-	ALBEDO = mix(vec3(0.62, 0.67, 0.74), vec3(1.0), 0.35 + 0.65 * up) * mix(1.0, 0.6, clamp(full.g, 0.0, 1.0));      // (dark: it rains)
-	ALPHA = clamp(in_ * 3.0, 0.0, 1.0) * 0.42 * thick;
+	ALBEDO = COLOR.rgb * mix(1.0, 0.6, rain);      // (dark: it rains)
+	ALPHA = thick * mix(0.0, 0.7, max(smoothstep(0.25, 1.0, full), rain));
 }
 """
 
@@ -87,14 +86,14 @@ var driven := false                             # a world's time runs it (EvoPla
 var alive := 0.0                               # part of the ground sown with simple plants, once made
 var own_chemistry := false                     # made of its terrain's chemistry; off: always plain Earth
 var stuff: RefCounted = null                   # EvoPlanetChemistry
-var clouds := false:                           # drawn: where it rains
+var clouds := false:                           # drawn: the tiles of air full of water
 	set(v):
 		clouds = v
 		_sky.visible = v
 var edited := 0                                # changes made by hand
 var air_at := 0                                # the step of what gpu.air says
 
-var _sky := Node3D.new()                        # the clouds: sheets, one above the other
+var _sky := MultiMeshInstance3D.new()          # the clouds: a box per PUFF x PUFF x PUFF tiles of air, those that are none shrink to nothing
 var _puffs := ShaderMaterial.new()
 var _ring := MeshInstance3D.new()              # the brush
 var _from := {}                                # the moment it goes on from ({}: a new planet)
@@ -127,8 +126,6 @@ var _style := 0
 var _drawn_at := {}                            # cube -> when it was asked for last (ms)
 var _thick := 0.0
 var _air: ImageTexture = null                  # for the clouds
-var _drift := Vector2.ZERO
-var _drift_at := 0.0
 var _task := -1
 var _asked: RefCounted = null                  # the terrain being made
 var _next := {}
@@ -156,14 +153,9 @@ func _ready() -> void:
 	add_child(_plants)
 	_puffs.shader = Shader.new()
 	_puffs.shader.code = SKY
-	for k in SHEETS:
-		var s := MeshInstance3D.new()
-		s.mesh = PlaneMesh.new()
-		s.material_override = _puffs
-		s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		s.set_instance_shader_parameter("up", k / float(SHEETS))
-		_puffs.render_priority = 1
-		_sky.add_child(s)
+	_puffs.render_priority = 1
+	_sky.material_override = _puffs
+	_sky.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_sky.visible = clouds
 	add_child(_sky)
 	_span(Blocks.WIDE)
@@ -209,7 +201,7 @@ func see(on: bool) -> void:
 ## All of it as it is now (EvoMoment saves it).
 func moment() -> Dictionary:
 	var d: Dictionary = gpu.keep()
-	d.merge({"planet": land.planet.duplicate(true), "name": land.name, "sea": world.sea, "far": stuff.far, "sky": _sky.position.y})
+	d.merge({"planet": land.planet.duplicate(true), "name": land.name, "sea": world.sea, "far": stuff.far})
 	return d
 
 
@@ -427,7 +419,6 @@ func _take() -> void:
 	elif gpu != null and alive > 0.0:
 		gpu.sow(alive)
 	_look = 0.0
-	_sky.position.y = CLOUDS_AT
 	land.sea = world.sea
 	land.has_sea = world.sea > 0.0
 	land.refresh()
@@ -455,11 +446,18 @@ func _take() -> void:
 ## Its clouds and plants, for a planet this wide (m).
 func _span(wide: float) -> void:
 	_plants.custom_aabb = AABB(Vector3.ZERO, Vector3(wide, Blocks.HIGH * 2.0, wide))
-	_puffs.set_shader_parameter("wide", wide)
-	for k in _sky.get_child_count():
-		var s: MeshInstance3D = _sky.get_child(k)
-		(s.mesh as PlaneMesh).size = Vector2(wide, wide)
-		s.position = Vector3(wide * 0.5, k * 1.5, wide * 0.5)
+	var side := int(wide) / PUFF
+	_puffs.set_shader_parameter("side", side)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE * PUFF
+	mm.mesh = box
+	mm.custom_aabb = AABB(Vector3.ZERO, Vector3(wide, Blocks.HIGH, wide))
+	mm.instance_count = side * side * int(Blocks.HIGH) / PUFF
+	for k in mm.instance_count:
+		mm.set_instance_transform(k, Transform3D(Basis.IDENTITY, (Vector3(k % side, k / side / side, k / side % side) + Vector3.ONE * 0.5) * PUFF))
+	_sky.multimesh = mm
 
 
 ## Lets go of the planet.
@@ -566,12 +564,6 @@ func _process(d: float) -> void:
 	if clouds:                                     # (no rain from a frozen or a boiling sea: no clouds)
 		_thick = lerpf(_thick, 0.0 if gpu.ice or gpu.boils else 1.0, minf(d * 3.0, 1.0))
 		_puffs.set_shader_parameter("thick", _thick)
-		var now: float = gpu.tick + (0.0 if paused else _behind)
-		_drift += gpu.wind * clampf(now - _drift_at, 0.0, 1000.0)
-		_drift = Vector2(fposmod(_drift.x, 512.0), fposmod(_drift.y, 512.0))      # (the puffs repeat every 512 m)
-		_drift_at = now
-		_puffs.set_shader_parameter("drift", _drift)
-		_puffs.set_shader_parameter("tick", now)
 	_wait -= d
 	if _wait > 0.0:
 		return
@@ -582,9 +574,11 @@ func _process(d: float) -> void:
 			_changed = b.to_int32_array())
 	gpu.ask("warm", func(b: PackedByteArray): mine.take_warm(b))
 	gpu.ask("vapour", func(b: PackedByteArray):
-		mine.vapour = b.to_int32_array()
-		if gpu == mine and clouds:
-			_show_air())
+		mine.vapour = b.to_int32_array())
+	if clouds:
+		gpu.ask_clouds(func(b: PackedByteArray):
+			if gpu == mine:
+				_show_air(b))
 	if driven:
 		return
 	var at: int = gpu.steps
@@ -594,22 +588,9 @@ func _process(d: float) -> void:
 			air_at = at)
 
 
-func _show_air() -> void:
-	var side: int = world.n / StuffGpu.AIR_CELL
-	var v: PackedInt32Array = gpu.vapour
-	var a := PackedFloat32Array()
-	a.resize(side * side * 2)
-	var know: bool = land.over.size() == world.n * world.n * 4
-	for k in side * side:
-		var sea := 0                               # (how many of four columns there are water, as the planet's rules look)
-		if know:
-			for q in 4:
-				var x := k % side * StuffGpu.AIR_CELL + (q & 1) * 2 + (q >> 1)
-				var z := k / side * StuffGpu.AIR_CELL + (q >> 1) * 2 + 1 - (q & 1)
-				sea += int(land.over[(z * world.n + x) * 4] >= 40)
-		a[k * 2] = float(v[k * 4]) / maxi(v[k * 4 + 1], 1) - AT_SEA * 0.25 * sea
-		a[k * 2 + 1] = v[k * 4 + 3] * 0.01             # (1: 10 units on 100 columns in 4 steps, or more)
-	var img := Image.create_from_data(side, side, false, Image.FORMAT_RGF, a.to_byte_array())
+func _show_air(b: PackedByteArray) -> void:
+	var side: int = world.n / PUFF
+	var img := Image.create_from_data(side, b.size() / side, false, Image.FORMAT_R8, b)
 	if _air != null and _air.get_width() == side:
 		_air.update(img)
 		return

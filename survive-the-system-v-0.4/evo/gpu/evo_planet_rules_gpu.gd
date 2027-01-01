@@ -32,13 +32,18 @@ const MOIST := 17
 const TIDY := 18
 const WHOLE := 19
 const WIND := 20
+const DRIFT := 21                             # the air's water, tile by tile: it spreads and goes with the wind
+const CLOUD := 22                             # ...it dries up into it, and rains out of it
+const ADD_UP := 23
+const HALVE := 25
+const PUFFS := 24
 const WARM := 8                                # numbers per place in `warm`
 const DEEP_HALF := 2.0                         # blocks down: half of what the sun, shade and water do is left (as in the shader)
 const AIR_CELL := 4                            # columns a side of a place of the air (as EvoSoil's patches)
 const GIVEN := 64                              # in `air`: units put in (less those taken out) by hand, per slot, from here
 enum { UP, DOWN, SMOOTH, FLATTEN, ADD, TAKE, GAS, MIX }      # what a hand does
 const PARTS := 6                               # of a tally: open water, ground, dead matter, plants, air; and what came by hand
-const KEPT := ["blocks", "salt", "seen", "air", "ground", "plants", "vapour", "warm"]      # what a moment is made of
+const KEPT := ["blocks", "salt", "seen", "air", "ground", "plants", "vapour", "warm", "foot"]      # (and `mist`) what a moment is made of
 const COUNTS := 100                            # in `air`: how often each reaction was done, from here, and each move (RAIN ... SAND in the shader)
 const COUNTED := 56
 const FLOWS := {32: "flow_rain", 53: "flow_rain", 45: "flow_ground_dries", 46: "flow_sea_dries", 47: "flow_leaves", 48: "flow_roots", 49: "flow_soaks", 50: "flow_springs",
@@ -56,7 +61,8 @@ var deep_cools := 4.0                          # K less deep in the ground (EvoW
 var boils := false                             # the sea boils everywhere: no rain
 var rot := 1.0                                 # how fast dead matter rots on and in the ground, x this (a world of the lab: its rule rot_speed)
 var wind := Vector2(0.09, 0.23)                # where the air goes, m per step
-var vapour := PackedInt32Array()               # per place of the air (AIR_CELL): units of vapour in it, how much it holds, (work), rain there per column in 4 steps, in thousandths. As last read
+var vapour := PackedInt32Array()               # per place of the air (AIR_CELL), its 16 lowest tiles of air: water in them, how much they hold (thousandths of a unit); tiles of cloud over it (x 100), rain there per column in 4 steps, in thousandths. As last read
+var _now := 0                                  # which half of `mist` is the air now
 var humus := 0.1                               # part of what rots in the ground that becomes humus instead of gas (rule humus)
 var _flows := PackedInt32Array()               # per count: its speed, in thousandths; and where they are in the book
 var _flow_at := 0
@@ -118,10 +124,13 @@ func _buffers(w: RefCounted, bytes: PackedByteArray) -> Array:
 	_make("owed", cols * 4)
 	_make("roots", cols / 16 * 64)
 	_make("vapour", cols / 16 * 16)
+	_make("mist", cols * int(w.high) * 8)          # per tile of air: thousandths of a unit of water in it; twice (now, and the next)
+	_make("foot", cols * 16)
+	_make("puffs", cols / 16 * ceili(w.high / 16.0) * 4)
 	_make("under", cols * 4 + cols / 16 * 12)
 	warm = _first_warm(w.n / AIR_CELL, stuff.frozen)
 	_buf.warm = rd.storage_buffer_create(warm.size() * 4, warm.to_byte_array())
-	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen", "top", "sums", "owed", "salt", "roots", "vapour", "under", "warm"]
+	return ["blocks", "changed", "air", "ground", "plants", "shape", "edits", "drawn", "book", "seen", "top", "sums", "owed", "salt", "roots", "vapour", "under", "warm", "mist", "foot", "puffs"]
 
 
 ## How fast each step of the cycles goes: a world's rules (FLOWS).
@@ -136,9 +145,14 @@ func flow(rules: Dictionary) -> void:
 
 ## (After each step's rain: a volcano, each in turn.)
 func _step_more(cl: int) -> void:
-	var w := (wind / AIR_CELL).clampf(-0.45, 0.45)      # (part of a place's air that goes to the next one)
+	for axis in 3:                                 # (x, z, up and down; one tile far, then two: gas goes faster than water)
+		_go(cl, DRIFT, axis + 4 * _now, 1 + (tick & 1), [wind.x, wind.y, 0.0][axis])
+		_now = 1 - _now
+	_go(cl, CLOUD, _now)
+	_go(cl, ADD_UP)
+	var w := (wind / AIR_CELL).clampf(-0.45, 0.45)      # (its warmth: part of a place's air that goes to the next one)
 	for k in 3:
-		_go(cl, WIND, roundi(w.x * 1e6), k, w.y)
+		_go(cl, WIND, _now if k == 2 else roundi(w.x * 1e6), k, w.y)
 	if stuff.ten:
 		_go(cl, SLIDE, tick >> 1 & 1, tick & 1)
 	var rest := maxi(roundi(1.0 / stuff.share), 1)   # (a small planet: as much of them per m2)
@@ -155,13 +169,13 @@ func _climate() -> void:
 
 
 ## For the shader, in thousandths of K: how warm it is, less in the dark under leaves, less deep in the ground, less per unit that dries;
-## where water melts (-1: what is frozen stays so) and boils; then units of vapour all of its air holds at USUAL.
+## where water melts (-1: what is frozen stays so) and boils; then thousandths of a unit of water a tile of air holds at USUAL.
 func _air_says() -> PackedInt32Array:
 	if not (stuff.ten and stuff.life):
-		return PackedInt32Array([roundi(stuff.t * 1000.0), 0, 0, 0, -1, 2000000000, roundi(Stuff.HOLDS * stuff.share)])
+		return PackedInt32Array([roundi(stuff.t * 1000.0), 0, 0, 0, -1, 2000000000, roundi(Stuff.AIR_HOLDS * 1000.0)])
 	warmth = stuff.warm(air[Stuff.CARBON])
 	return PackedInt32Array([roundi(warmth * 1000.0), roundi(shade_cools * 1000.0), roundi(deep_cools * 1000.0), roundi(dry_cools * 1000.0),
-			roundi(stuff.melts * 1000.0), roundi(stuff.boils * 1000.0), roundi(Stuff.HOLDS * stuff.share)])
+			roundi(stuff.melts * 1000.0), roundi(stuff.boils * 1000.0), roundi(Stuff.AIR_HOLDS * 1000.0)])
 
 
 ## How warm the places are before anything happened there: as bare ground.
@@ -205,6 +219,19 @@ func range_() -> Vector3:
 		out.z += warm[k + 4]
 	out.z /= maxi(warm.size() / WARM, 1)
 	return out
+
+
+## The clouds as they are now (then: called with a byte per 4 x 4 x 4 tiles of air, x first, then z, then up: 0: no cloud; else how
+## charged it is, 100: it starts to rain; + 128: it rains from there). Nothing if the last such question isn't back.
+func ask_clouds(then: Callable) -> void:
+	if _asked.has("puffs"):
+		return
+	var cl := rd.compute_list_begin()
+	rd.compute_list_bind_compute_pipeline(cl, _pipe)
+	rd.compute_list_bind_uniform_set(cl, _set, 0)
+	_go(cl, PUFFS, _now)
+	rd.compute_list_end()
+	ask("puffs", then)
 
 
 ## Does life stand still at this place of the air: frozen, or boiling?
@@ -321,7 +348,7 @@ func height_now(at_: Vector3) -> float:
 
 ## Changes the planet by hand, now (also while it is paused). what: UP ... GAS; at: m; much: blocks (UP, DOWN), a part
 ## (SMOOTH, FLATTEN), how likely a column is (MIX) or units (ADD, TAKE per column in the whole stroke, GAS in all); slot: what is added; mask: the slots TAKE takes, as bits, or the
-## units ADD puts in a block (0: 200); level: the height FLATTEN wants, m, or how much less ADD and TAKE do at the edge (0: as much, 1: nothing).
+## units ADD puts in a block (0: as much as it can hold); level: the height FLATTEN wants, m, or how much less ADD and TAKE do at the edge (0: as much, 1: nothing).
 func hand(what: int, at_: Vector3, radius: float, much: float, slot := 0, mask := 0, level := 0.0) -> void:
 	var b := StreamPeerBuffer.new()
 	for v in [what, slot, mask, maxi(int(radius / 6.0), 1)]:
@@ -360,15 +387,23 @@ func trade_roots(ask_: PackedInt32Array, under: PackedInt32Array, fix: float, me
 
 ## All of the planet as it is now, to go on from later. (Waits for the card: about 0.1 s.)
 func keep() -> Dictionary:
-	var d := {"humus": true, "steps": steps, "tick": tick, "life": life, "ice": ice, "volcanoes": volcanoes.duplicate()}
+	var d := {"humus": true, "full": world.FULL, "steps": steps, "tick": tick, "life": life, "ice": ice, "volcanoes": volcanoes.duplicate()}
 	for k in KEPT:
 		d[k] = read(k)
+	var half: int = world.n * world.n * world.high * 4
+	d.mist = rd.buffer_get_data(_buf.mist, half * _now, half)
 	return d
 
 
 ## Goes on from keep().
 func restore(d: Dictionary) -> void:
-	rd.buffer_clear(_buf.vapour, 0, world.n * world.n)   # (from before the air had places: spread evenly)
+	rd.buffer_clear(_buf.vapour, 0, world.n * world.n)
+	rd.buffer_clear(_buf.foot, 0, world.n * world.n * 16)
+	_now = 0
+	if d.has("mist"):
+		rd.buffer_update(_buf.mist, 0, d.mist.size(), d.mist)
+	else:                                          # (from before the air had tiles: its water is spread evenly)
+		rd.buffer_clear(_buf.mist, 0, world.n * world.n * world.high * 8)
 	for k in KEPT:
 		if d.has(k):
 			rd.buffer_update(_buf[k], 0, d[k].size(), d[k])
@@ -388,6 +423,8 @@ func restore(d: Dictionary) -> void:
 	var cl := _begin()
 	if stuff.ten and Stuff.plain() and not d.has("humus"):   # (from before there was humus, or with nitrogen)
 		_go(cl, TIDY)
+	if int(d.get("full", 200)) > world.FULL:       # (from when a block held 200 units)
+		_go(cl, HALVE)
 	_go(cl, CLEAR)
 	_go(cl, SETTLE, 1)
 	rd.compute_list_end()
@@ -459,14 +496,14 @@ func _column(got: Dictionary) -> Array:
 		for s in 12:
 			all += d[o + s]
 		var w := d[o + 1]
-		if all - w < 60:
+		if all - w < 30:
 			out[3 if under else 0] += w
 		elif under:
 			out[3] += w
 		else:
 			under = true
 			out[1] = w
-			out[2] = maxi(200 - all + w, 0)
+			out[2] = maxi(world.FULL - all + w, 0)
 	return out
 
 
@@ -540,9 +577,12 @@ layout(set = 0, binding = 14, std430) buffer B14 { int roots_[]; };          // 
 layout(set = 0, binding = 16, std430) buffer B16 { int under_[]; };           // trade_roots: water of the dead, per column for the ground, then per patch for the air
 layout(set = 0, binding = 17, std430) coherent buffer B17 { int warm[]; };     // per place of the air, 8 numbers: EvoPlanetRulesGpu.warm
 layout(set = 0, binding = 15, std430) coherent buffer B15 { int sky[]; };      // per place of 4 x 4 columns: EvoPlanetRulesGpu.vapour. All of it together: air[1]
+layout(set = 0, binding = 18, std430) coherent buffer B18 { int mist[]; };     // the air, tile by tile: thousandths of a unit of water, twice (EvoPlanetRulesGpu._now)
+layout(set = 0, binding = 19, std430) coherent buffer B19 { int foot[]; };     // per column, thousandths of a unit: what goes up from it, what falls on it, what rained in this step, how much its lowest tile of air holds
+layout(set = 0, binding = 20, std430) buffer B20 { uint puffs[]; };            // the clouds, for reading: a byte per 4 x 4 x 4 tiles
 layout(set = 0, binding = 13, std430) coherent buffer B13 { uint salt[]; };    // per block: what its water has dissolved (slots 20-23), a byte each. It takes no room
 
-const int FULL = 200;
+const int FULL = 100;
 const int S = 24;                             // a plant: 0 state (0 none, 1 lives, 2 new, 3 gone), 1 ground block, 2 age,
                                               // 4 store, sea, body, shell, 8 energy at hand, 9 mix x 4, 13 adult (units), 14 slender, 15 roots (m), 16 seed (units), 17 kin colour, 18 phosphate, 19 fixes nitrogen?
 const int G = 14, NB = 12, NS = 24;             // numbers per column, slots of blocks, all slots (12-19 gases, 20-23 dissolved)
@@ -558,15 +598,15 @@ const float SOIL_ROTS = 10.0;                  // how much faster things rot in 
 const float HUMUS_ROTS = 0.1;                  // humus rots this much as fast as fresh dead matter
 const float SOAKED = 0.25;                     // where no air gets in, things rot this much as fast
 const float DEEP_ROTS = 0.02;                  // the slowest: deep in the ground, x that of its top
-const float CLOUDY = 0.85;                     // a cloud starts to rain when the air is this full
-const float AT_SEA = 0.12;                     // ...and this much more over water: land is warmer, the air rises there
-const float RAINED = 0.7;                      // ...and stops when it is down to this
-const float RAINS = 0.03;                      // a shower: part of what the air can hold that falls per step, as strong until it stops (weaker near the end, it would never stop: the wind brings more)
-const float LIFT = 8.0;                        // blocks higher: the air is colder and holds half as much
-const float MIX = 0.04;                        // part of a place's air that goes to each side without wind
-const float JOINS = 0.02;                      // a cloud starts this much sooner for each of the four beside it where it rains: showers hold together
+const float SPREADS = 0.25;                    // part of a tile of air's water that goes to each side, per step and direction
+const float DRIES = 0.5;                       // part of what the lowest tile of air still can take that dries up into it per step
+const float CLOUDY = 0.8;                      // a tile of air this full is cloud
+const float CHARGED = 8.0;                     // a cloud of this many full tiles, one over the other, starts to rain...
+const float EMPTIED = 0.5;                     // ...its tiles until they are only this full...
+const float USED_UP = 3.0;                     // ...and it stops when fewer (full) tiles than these are fuller than that
+const float RAINS = 0.15;                      // part of a cloud's water that falls per step
 const float ROT_K = 10.0;                      // K more: things rot twice as fast (as on Earth)
-const float LAND_WARMS = 0.15, SEA_WARMS = 0.05;     // part of the way to what the sun makes of it, per step: water is slow
+const float AIR_WARMS = 0.1;                   // part of the way to what the sun makes of it, per step
 const float USUAL = 288.0;
 const float WARM_MIX = 0.02;                   // part of a place's warmth that goes to each side without wind
 const float DEEP_HALF = 2.0;                   // blocks down: half of what the sun, shade and water do is left
@@ -598,7 +638,6 @@ bool iced(ivec2 c) { return warm[spot(c) + 4] > 0; }
 bool iced(int i) { int q = i >> 12; return iced(ivec2(q % p.cn * 16 + (i & 15), q / p.cn % p.cn * 16 + (i >> 4 & 15))); }
 void here(ivec2 c) { c &= p.n - 1; ice_ = iced(c); temp_ = float(warm[spot(c)]) * 0.001; }
 bool boils_() { return temp_ * 1000.0 > float(air[93]); }
-float dries_() { return boils_() ? 20.0 : min(exp(0.03 * (temp_ - USUAL)), 3.0); }      // how fast water dries up, 1: at USUAL
 float holds_gas() { return clamp(exp2((USUAL - temp_) / 20.0), 0.2, 4.0); }              // (cold water holds more)
 float rots_warm() { return book[SAYS + 4] == 1 ? clamp(exp2((temp_ - USUAL) / ROT_K), 0.1, 4.0) : 1.0; }
 float lives_() { if (air[63] < 0) return 1.0; float lo = float(air[63]) * 0.001, hi = min(lo + 50.0, float(air[93]) * 0.001); return clamp(min((temp_ - lo) / 12.0, (hi - temp_) / 10.0), 0.0, 1.0); }
@@ -608,29 +647,29 @@ int bytes(uint v) { v = (v & 0xFF00FFu) + (v >> 8 & 0xFF00FFu); return int((v & 
 int rawdry(int i) { return bytes(blk[i * 3] & 0xFFFF00FFu) + bytes(blk[i * 3 + 1]) + bytes(blk[i * 3 + 2]); }
 int all(U u) { return sum(u.a) + sum(u.b) + sum(u.c); }
 int dry(U u) { return all(u) - u.a.y; }
-bool solid(U u) { return dry(u) >= 60 || (ice_ && all(u) >= 60); }
+bool solid(U u) { return dry(u) >= 30 || (ice_ && all(u) >= 30); }
 int cap(U u) { return FULL - dry(u); }                         // the most water it can hold
-int hold(U u) { return int(float(cap(u)) * (u.a.x + (book[SAYS + 7] == 1 ? 3 * u.a.z : 0) > 10 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it, humus best
+int hold(U u) { return int(float(cap(u)) * (u.a.x + (book[SAYS + 7] == 1 ? 3 * u.a.z : 0) > 5 ? 0.6 : 0.25)); }   // and against its weight: more with old plants in it, humus best
 bool one_rock() { return book[SAYS + 6] > 0; }                    // (all rock is of one kind for now: EvoPlanetChemistry.ASLEEP)
 bool rock_stays() { return book[SAYS + 6] == 2; }                  // water leaves the rock where it is (EvoPlanetChemistry.ROCK_CYCLE)
 bool plain() { return book[SAYS + 7] == 1; }                      // living matter is sugar: no nitrogen for now (EvoPlanetChemistry.plain)
 // How well things rot in this ground, 0-1: best where it is damp (two fifths to two thirds full of water), little where it is dry or soaked
 float damp(U u) {
-	float f = float(u.a.y) / float(max(cap(u), 10));
+	float f = float(u.a.y) / float(max(cap(u), 5));
 	return (0.15 + 0.85 * min(f / 0.4, 1.0)) * mix(1.0, SOAKED, smoothstep(0.65, 0.95, f));
 }
-bool glass(U u) { return book[SAYS + 5] == 1 && u.c.w > 100; }     // obsidian: nothing happens to it
+bool glass(U u) { return book[SAYS + 5] == 1 && u.c.w > 50; }     // obsidian: nothing happens to it
 int cube(ivec3 c) { return (c.x >> 4) + p.cn * ((c.z >> 4) + p.cn * (c.y >> 4)); }
 int at(ivec3 c) { return cube(c) * 4096 + (c.x & 15) + 16 * ((c.z & 15) + 16 * (c.y & 15)); }
-// What of it can be seen: a cube is drawn again when this changes. (The rock: its colour goes from sand to stone between 160 and 185 units)
-int look(U u) { return solid(u) ? 1000 * clamp((u.a.w + sum(u.b) + sum(u.c) - 157) / 6, 0, 5) + 100 + u.a.y / 24 + 10 * ((u.a.x + (book[SAYS + 7] == 1 ? u.a.z : 0)) / 32) + 100 * (u.a.w / 32) : (u.a.y < 12 ? 0 : 1 + u.a.y / 20); }
+// What of it can be seen: a cube is drawn again when this changes. (The rock: its colour goes from sand to stone between 80 and 92 units)
+int look(U u) { return solid(u) ? 1000 * clamp((u.a.w + sum(u.b) + sum(u.c) - 78) / 3, 0, 5) + 100 + u.a.y / 12 + 10 * ((u.a.x + (book[SAYS + 7] == 1 ? u.a.z : 0)) / 16) + 100 * (u.a.w / 16) : (u.a.y < 6 ? 0 : 1 + u.a.y / 10); }
 // As EvoBlocks has it: store, sea, living matter (+ 64: much shell, + 128: ore), all the rest. Ice: 250 x 4
 uint see(U u) {
 	if (glass(u)) return pk(ivec4(0, u.a.y, 0, 255));
 	int w = u.a.w + sum(u.b) + sum(u.c);
-	if (dry(u) < 60 && solid(u)) return 0xFAFAFAFAu;
+	if (dry(u) < 30 && solid(u)) return 0xFAFAFAFAu;
 	int z = min(u.a.z, 63);
-	if (dry(u) >= 60) z += (u.a.w * 4 > w ? 64 : 0) + ((u.b.y + (book[SAYS + 4] == 1 ? u.b.w : 0)) * 5 > w * 2 ? 128 : 0);
+	if (dry(u) >= 30) z += (u.a.w * 4 > w ? 64 : 0) + ((u.b.y + (book[SAYS + 4] == 1 ? u.b.w : 0)) * 5 > w * 2 ? 128 : 0);
 	return pk(ivec4(u.a.x, u.a.y, z, w));
 }
 void write(int i, U u) { ice_ = iced(i); blk[i * 3] = pk(u.a); blk[i * 3 + 1] = pk(u.b); blk[i * 3 + 2] = pk(u.c); seen[i] = see(u); }
@@ -699,11 +738,11 @@ void upright() {
 	if (hi.y >= p.high) return;
 	int ia = at(hi), ib = at(lo);
 	if ((blk[ia * 3] | blk[ia * 3 + 1] | blk[ia * 3 + 2]) == 0u) return;     // (most blocks are air or deep rock: out at once)
-	if (rawdry(ia) >= 190 && rawdry(ib) >= 190) return;
-	if (blk[ia * 3] == 0xC800u && blk[ib * 3] == 0xC800u && even(salt[ia], salt[ib])) return;     // (full of clear water, both: the deep sea)
+	if (rawdry(ia) >= 95 && rawdry(ib) >= 95) return;
+	if (blk[ia * 3] == 0x6400u && blk[ib * 3] == 0x6400u && even(salt[ia], salt[ib])) return;     // (full of clear water, both: the deep sea)
 	U A = get(ia), B = get(ib);
 	bool again = p.part > 0.5;                            // (the second round of a step: open water only, and nothing that goes by chance)
-	if (again && rawdry(ia) >= 60) return;
+	if (again && rawdry(ia) >= 30) return;
 	start(uint(ia), again ? 65u : 1u);
 	U A0 = A, B0 = B;
 	bool sa = solid(A), sb = solid(B);
@@ -723,30 +762,30 @@ void upright() {
 			carry(A, B, min(A.a.y, sb ? min(room, times(3, SOAK_IN)) : room));
 			if (sb) moved(SOAK_IN, w - A.a.y);
 			wash(WA, WB, w - A.a.y, w);
-			if (!again && sb && !plain() && A.a.y > 20 && B.a.z > 0 && rnd() < 0.0002 * float(B.a.z) && all(A) < FULL) { B.a.z--; A.a.z++; }
+			if (!again && sb && !plain() && A.a.y > 10 && B.a.z > 0 && rnd() < 0.0002 * float(B.a.z) && all(A) < FULL) { B.a.z--; A.a.z++; }
 			if (!again && book[SAYS + 4] == 1 && sb && A.c.y > 0 && all(B) < FULL && rnd() < 0.03) { A.c.y--; B.c.y++; }     // acid goes into the mud
 			if (!again && book[SAYS + 4] == 1) {               // mud: thin running water takes some, still water lets it sink
-				bool thin = A.a.y < 120 && dry(A) * 3 < A.a.y;
-				if (sb && thin && A.a.y > 8 && all(A) < FULL && rnd() < (dry(B) >= 190 ? 0.003 * min(ease(B), 4.0) : 0.012)) {
+				bool thin = A.a.y < 60 && dry(A) * 3 < A.a.y;
+				if (sb && thin && A.a.y > 4 && all(A) < FULL && rnd() < (dry(B) >= 95 ? 0.003 * min(ease(B), 4.0) : 0.012)) {
 					int k = grain(B, 0);
 					if (k == 4 && rock_stays()) k = -1;
 					if (k >= 0) { more(B, k, -1); more(A, k, 1); atomicAdd(air[COUNT + WASH], 1); }
-				} else if (!thin || A.a.y <= 8) for (int t = 0; t < 3 && dry(A) > 0; t++) {
+				} else if (!thin || A.a.y <= 4) for (int t = 0; t < 3 && dry(A) > 0; t++) {
 					int k = grain(A, 0);
-					if (k < 0 || dry(B) >= 185) break;
+					if (k < 0 || dry(B) >= 92) break;
 					if (all(B) < FULL) { more(A, k, -1); more(B, k, 1); }
 					else if (B.a.y > 0) { more(A, k, -1); more(B, k, 1); B.a.y--; A.a.y++; }      // (it takes the place of water)
 				}
 			}
 		}
 	} else if (sb) {
-		int t = A.a.y > hold(A) ? min(min(A.a.y - hold(A), room), 4) : 0;
+		int t = A.a.y > hold(A) ? min(min(A.a.y - hold(A), room), 2) : 0;
 		if (t > 0) {
 			wash(WA, WB, t, A.a.y);
 			A.a.y -= t; B.a.y += t;
 			if (A.a.z > 0 && all(B) < FULL && rnd() < 0.0005 * float(A.a.z)) { A.a.z--; B.a.z++; }
-		} else if (B.a.y > A.a.y + 6 && all(A) < FULL && rnd() < 0.03) { wash(WB, WA, 1, B.a.y); B.a.y--; A.a.y++; }
-		if (dry(B) >= 190 && A.a.y > 5 && all(A) < FULL && rnd() < 1.6e-5 && rnd() < ease(B) / 8.0) {     // rock wears
+		} else if (B.a.y > A.a.y + 3 && all(A) < FULL && rnd() < 0.03) { wash(WB, WA, 1, B.a.y); B.a.y--; A.a.y++; }
+		if (dry(B) >= 95 && A.a.y > 2 && all(A) < FULL && rnd() < 1.6e-5 && rnd() < ease(B) / 8.0) {     // rock wears
 			int k = grain(B, 3);
 			if (k == 4 && rock_stays()) k = -1;
 			if (k >= 0) { more(B, k, -1); more(A, k, 1); }
@@ -769,11 +808,11 @@ void side() {
 	d.x &= p.n - 1; d.z &= p.n - 1;
 	if (iced(c.xz) || iced(d.xz)) return;
 	int ia = at(c), ib = at(d);
-	if (rawdry(ia) >= 190 && rawdry(ib) >= 190) return;
+	if (rawdry(ia) >= 95 && rawdry(ib) >= 95) return;
 	if (blk[ia * 3] == blk[ib * 3] && blk[ia * 3 + 1] == blk[ib * 3 + 1] && blk[ia * 3 + 2] == blk[ib * 3 + 2]
 			&& (blk[ia * 3] == 0u || even(salt[ia], salt[ib]))) return;
 	bool again = p.part > 0.5;
-	if (again && (rawdry(ia) >= 60 || rawdry(ib) >= 60)) return;
+	if (again && (rawdry(ia) >= 30 || rawdry(ib) >= 30)) return;
 	U A = get(ia), B = get(ib);
 	U A0 = A, B0 = B;
 	bool sa = solid(A), sb = solid(B);
@@ -786,7 +825,7 @@ void side() {
 		if (t > 0) carry(A, B, min(t, FULL - all(B)));
 		else if (t < 0) carry(B, A, min(-t, FULL - all(A)));
 	} else if (sa && sb) {
-		if (abs(A.a.y - B.a.y) > 10 && rnd() < 0.2) {
+		if (abs(A.a.y - B.a.y) > 5 && rnd() < 0.2) {
 			if (A.a.y > B.a.y && all(B) < FULL) { A.a.y--; B.a.y++; }
 			else if (B.a.y > A.a.y && all(A) < FULL) { B.a.y--; A.a.y++; }
 		}
@@ -797,7 +836,7 @@ void side() {
 	} else if (rnd() < 0.4) {
 		if (sb) { U t = A; A = B; B = t; }                // A: the ground, B: open
 		if (B.a.y > 0 && all(A) < FULL && A.a.y < cap(A) - 2) { int t = min(min(times(1, SOAK_IN), B.a.y), cap(A) - 2 - A.a.y); carry(B, A, t); moved(SOAK_IN, t); }
-		else if (A.a.y >= cap(A) - 2 && A.a.y > max(B.a.y, 4) && all(B) < FULL) { int t = min(min(times(1, SPRING), FULL - all(B)), A.a.y - max(B.a.y, 4)); A.a.y -= t; B.a.y += t; moved(SPRING, t); }     // a spring
+		else if (A.a.y >= cap(A) - 2 && A.a.y > max(B.a.y, 2) && all(B) < FULL) { int t = min(min(times(1, SPRING), FULL - all(B)), A.a.y - max(B.a.y, 2)); A.a.y -= t; B.a.y += t; moved(SPRING, t); }     // a spring
 		if (sb) { U t = A; A = B; B = t; }
 	}
 	if (wa > A.a.y) wash(WA, WB, wa - A.a.y, wa);
@@ -819,69 +858,177 @@ int from_air(int e, int t) {
 
 int above(ivec2 c) { return (c.x / 4 + p.n / 4 * (c.y / 4)) * 4; }     // its place of the air
 // t units of water go up from this column.
-void steam(ivec2 c, int t) { if (t > 0) { atomicAdd(air[1], t); atomicAdd(warm[spot(c) + 1], t); atomicAdd(sky[above(c)], t); } }
-// Up to t come down there.
-int falls(ivec2 c, int t) {
+void steam(ivec2 c, int t) { if (t > 0) { atomicAdd(air[1], t); atomicAdd(warm[spot(c) + 1], t); atomicAdd(foot[(c.x + p.n * c.y) * 4], t * 1000); } }
+// What fell on this column, in whole units: it comes down now.
+int falls(ivec2 c) {
+	int o = (c.x + p.n * c.y) * 4 + 1, t = foot[o] / 1000;
 	if (t <= 0) return 0;
-	int o = above(c), had = atomicAdd(sky[o], -t), got = clamp(had, 0, t);
-	if (got < t) atomicAdd(sky[o], t - got);
-	int real = from_air(1, got);
-	if (real < got) atomicAdd(sky[o], got - real);
-	return real;
+	t = from_air(1, t);
+	foot[o] -= t * 1000;
+	return t;
 }
 
-// The air goes with the wind, and rains where it is too full. b 0: counts it; 1: moves it; 2: what each place holds, and does it rain?
-// (What rose from no known place, or is gone from the whole, is shared by all: the places together are always air[1].)
+int tile(ivec3 c) { return c.x + p.n * (c.z + p.n * c.y); }
+bool airy(ivec3 c) { return seen[at(c)] == 0u; }
+// How much water a tile of air holds here, in thousandths: twice as much for each 10 K more
+float holds(ivec2 c) {
+	float t = float(warm[spot(c)]);
+	return t > float(air[93]) ? 1e6 : float(air[94]) * clamp(exp2((t * 0.001 - USUAL) / 10.0), 0.02, 8.0);
+}
+// How much of w goes from tile i to one beside it. (Both tiles work it out, and find the same.)
+int goes(int w, float part_, int i) {
+	if (w < 8) return 0;
+	uint h = (uint(i) * 747796405u) ^ (uint(p.tick) * 2891336453u + uint(p.a) * 26699u);
+	h = ((h >> ((h >> 28) + 4u)) ^ h) * 277803737u;
+	return int(float(w) * part_ + float(h >> 8) / 16777216.0);
+}
+
+// The air's water spreads as a gas does, and goes with the wind: along one line (p.a & 3: x, z, up), p.b tiles far. From one half of `mist` to the other.
+void drift() {
+	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	int axis = p.a & 3, half_ = p.n * p.n * p.high, from = (p.a >> 2) * half_, to = half_ - from, s = p.b;
+	float on = clamp(SPREADS + max(p.part, 0.0) / float(s), 0.0, 0.6), back = clamp(SPREADS + max(-p.part, 0.0) / float(s), 0.0, 0.6);
+	ivec3 d = axis == 0 ? ivec3(s, 0, 0) : (axis == 1 ? ivec3(0, 0, s) : ivec3(0, s, 0));
+	bool under = false;                                      // (the tile below is no air)
+	for (int y = 0; y < p.high; y++) {
+		ivec3 q = ivec3(c.x, y, c.y);
+		int i = tile(q), w = mist[from + i], r = w;
+		bool open_ = airy(q);
+		if (open_) for (int k = 0; k < 2; k++) {
+			ivec3 o = k == 0 ? q + d : q - d;
+			o.x &= p.n - 1; o.z &= p.n - 1;
+			if (o.y < 0 || o.y >= p.high || !airy(o)) continue;
+			int j = tile(o);
+			r += goes(mist[from + j], k == 0 ? back : on, j) - goes(w, k == 0 ? on : back, i);
+		}
+		if (axis == 2) {                                     // what is no air any more gives its water to the tile over it
+			if (!open_ && y < p.high - 1) r -= w;
+			if (under) r += mist[from + i - p.n * p.n];
+			under = !open_;
+		}
+		mist[to + i] = r;
+	}
+}
+
+void shed(ivec3 c);
+
+// Over each column: does it rain? Then water dries up into its lowest tile of air.
+void cloud() {
+	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	int col = c.x + p.n * c.y, o = col * 4, here_ = p.a * p.n * p.n * p.high;
+	start(uint(col), 33u);
+	int low = clamp(ground[col * G + NB] + 1, 1, p.high);
+	while (low < p.high && !airy(ivec3(c.x, low, c.y))) low++;
+	while (low > 1 && airy(ivec3(c.x, low - 1, c.y))) low--;
+	float most = holds(c);
+	// (Water of the air that is in no tile, put there by hand: shared by all. Or there is too much in the tiles)
+	float share_ = float(air[90]) * 1000.0 / float(p.n * p.n);
+	int more_ = some(abs(share_)), n = p.high - low, total = 0, thick = 0, rest = 0;
+	if (share_ < 0.0) { int t = min(more_, foot[o + 1]); foot[o + 1] -= t; more_ -= t; }
+	else if (n == 0) { foot[o] += more_; more_ = 0; }
+	for (int y = low; y < p.high; y++) {
+		int i = here_ + tile(ivec3(c.x, y, c.y)), w = mist[i];
+		if (more_ > 0) {
+			int t = (more_ + p.high - y - 1) / (p.high - y);
+			if (share_ < 0.0) { t = min(t, w); w -= t; } else w += t;
+			more_ -= t;
+			mist[i] = w;
+		}
+		if (float(w) > CLOUDY * most) thick += w;
+		if (float(w) > EMPTIED * most) rest += w;
+	}
+	bool rains = !ice_ && most < 1e6 && speed(RAIN) > 0.0 && (foot[o + 2] > 0 ? float(rest) > USED_UP * most : float(thick) > CHARGED * most);
+	int fell = 0;
+	if (rains) for (int y = low; y < p.high; y++) {
+		int i = here_ + tile(ivec3(c.x, y, c.y)), w = mist[i];
+		if (float(w) <= EMPTIED * most) continue;
+		int t = min(some(float(w) * RAINS * speed(RAIN)), w);
+		mist[i] = w - t; fell += t;
+	}
+	foot[o + 1] += fell;
+	foot[o + 2] = rains ? max(fell, 1) : 0;
+	foot[o + 3] = int(100.0 * float(thick) / most);
+	if (n > 0) {
+		int i = here_ + tile(ivec3(c.x, low, c.y)), w = mist[i], up = foot[o];
+		if (up > 0) { int t = min(max(up / 16, 20), up); foot[o] -= t; w += t; }      // (what leaves let out, and the dead)
+		float room = most - float(w);
+		ivec3 q = ivec3(c.x, low - 1, c.y);
+		int j = at(q);
+		U T = get(j);
+		if (room > 0.0 && T.a.y > 0 && !ice_) {
+			bool soil = solid(T);
+			// (from ground: the less water it holds, the slower)
+			int e = min(some(min(room * DRIES, 2000.0) * (soil ? float(T.a.y) / float(max(cap(T), 1)) : 1.0) * speed(soil ? DRY_G : DRY_W)), int(room) + 1);
+			int t = min((max(e - foot[o + 1], 0) + 999) / 1000, T.a.y);
+			if (t > 0) {                                     // (whole units leave the ground: the rest of one waits here)
+				U T0 = T;
+				T.a.y -= t;
+				put(q, j, T0, T);
+				atomicAdd(air[1], t); atomicAdd(warm[spot(c) + 1], t); moved(soil ? DRY_G : DRY_W, t);
+				foot[o + 1] += t * 1000;
+				if (T.a.y == 0 && !soil && salt[j] != 0u) shed(q);
+			}
+			e = min(e, foot[o + 1]);
+			foot[o + 1] -= e; w += e;
+		}
+		mist[i] = w;
+	}
+	for (int y = 0; y < p.high; y++) total += mist[here_ + tile(ivec3(c.x, y, c.y))];
+	total += foot[o] + foot[o + 1];
+	atomicAdd(air[88], total / 1000); atomicAdd(air[89], total % 1000);
+}
+
+// Is there more in the air (air[1]) than in its tiles? It goes there at the next step.
+void add_up() {
+	air[90] = air[1] - air[88] - air[89] / 1000;
+	air[88] = 0; air[89] = 0;
+}
+
+// The clouds, for reading.
+void puff() {
+	ivec2 k = ivec2(gl_GlobalInvocationID.xy);
+	int side = p.n / 4, here_ = p.a * p.n * p.n * p.high;
+	if (k.x >= side || k.y >= side) return;
+	float most = holds(k * 4);
+	bool rains = sky[(k.x + side * k.y) * 4 + 3] > 0;
+	for (int l = 0; l < p.high / 4; l++) {
+		float w = 0.0;
+		int n = 0;
+		for (int q = 0; q < 64; q++) {
+			ivec3 c = ivec3(k.x * 4 + (q & 3), l * 4 + (q >> 4), k.y * 4 + (q >> 2 & 3));
+			if (airy(c)) { w += float(mist[here_ + tile(c)]); n++; }
+		}
+		float full = n == 0 ? 0.0 : w / (float(n) * most);
+		uint v = full > CLOUDY ? uint(clamp(float(sky[(k.x + side * k.y) * 4 + 2]) / CHARGED, 1.0, 100.0)) | (rains ? 128u : 0u) : 0u;
+		int i = k.x + side * (k.y + side * l), sh = (i & 3) * 8;
+		atomicAnd(puffs[i >> 2], ~(255u << sh));
+		atomicOr(puffs[i >> 2], v << sh);
+	}
+}
+
+// How warm each place of 4 x 4 columns is, and what its air says to the rest. b 0: water going up; 1: the wind brings the warmth of where it comes from; 2: all else
 void blow() {
-	int side = p.n / 4, all_ = side * side;
+	int side = p.n / 4;
 	ivec2 k = ivec2(gl_GlobalInvocationID.xy);
 	if (k.x >= side || k.y >= side) return;
 	int me = k.x + side * k.y, o = me * 4, w_ = me * 8;
 	if (p.b == 0) {
-		int h = 0, sea = 0;                               // (the ground's or the water's top, at four columns)
-		for (int q = 0; q < 4; q++) {
-			ivec3 c = ivec3(k.x * 4 + (q & 1) * 2 + (q >> 1), p.high - 1, k.y * 4 + (q >> 1) * 2 + 1 - (q & 1));
-			while (c.y > 0 && seen[at(c)] == 0u) c.y--;
-			h += c.y;
-			sea += int(ground[(c.x + p.n * c.z) * G + NB + 1] >= 40);
-		}
-		sky[o + 1] = h | sea << 20;
-		atomicAdd(air[88], sky[o]);
-		atomicAdd(air[89], h);
 		int up_ = atomicExchange(warm[w_ + 1], 0) * 1000;                 // (what went up here, over the last 20 steps or so)
 		warm[w_ + 5] += int(float(up_ - warm[w_ + 5]) * 0.05);
 	} else if (p.b == 1) {
-		start(uint(me), 31u);
-		int v = sky[o], loose = air[1] - air[88];
-		if (loose > 0) v += loose / all_ + int((me + p.tick * 7) % all_ < loose % all_);
-		else if (loose < 0) v -= min(v, some(float(v) * float(-loose) / float(max(air[88], 1))));
 		vec2 w = vec2(float(p.a) * 1e-6, p.part);
-		int had = v, wet = 0;
-		float t0 = float(warm[w_]), t1 = t0;             // (the wind brings the warmth of where it comes from)
+		float t0 = float(warm[w_]), t1 = t0;
 		for (int d = 0; d < 4; d++) {
 			ivec2 to = d == 0 ? ivec2(1, 0) : (d == 1 ? ivec2(-1, 0) : (d == 2 ? ivec2(0, 1) : ivec2(0, -1)));
 			ivec2 q = (k + to + side) % side;
 			t1 += (float(warm[(q.x + side * q.y) * 8]) - t0) * (max(-dot(vec2(to), w), 0.0) + WARM_MIX);
-			wet += int(sky[(q.x + side * q.y) * 4 + 3] > 0);
-			int t = min(some(float(had) * (max(dot(vec2(to), w), 0.0) + MIX)), v);
-			if (t <= 0) continue;
-			atomicAdd(sky[(q.x + side * q.y) * 4 + 2], t);
-			v -= t;
 		}
-		sky[o] = v;
-		sky[o + 1] += wet << 16;
 		warm[w_ + 3] = int(round(t1));
-		if (me == 0) { air[90] = air[89]; air[89] = 0; }
 	} else {
-		int v = sky[o] + sky[o + 2];
-		sky[o + 2] = 0;
-		sky[o] = v;
-		int wet = sky[o + 1] >> 16 & 15, sea = sky[o + 1] >> 20;
-		float up = 0.25 * (float(sky[o + 1] & 65535) - float(air[90]) / float(all_));      // over the planet's mean
-		// How warm it is: as bare ground in the sun, less in the shade of leaves, less where water goes into the air
-		float cools = float(air[60]) * 0.001 * float(under_[p.n * p.n + 2 * all_ + me]) + min(float(air[62]) * 0.001 * float(warm[w_ + 5]), 8000.0);
+		// As bare ground in the sun, less in the shade of leaves, less where water goes into the air
+		float cools = float(air[60]) * 0.001 * float(under_[p.n * p.n + 2 * side * side + me]) + min(float(air[62]) * 0.001 * float(warm[w_ + 5]), 8000.0);
 		float base = float(warm[w_ + 3]);
-		base += (float(air[59]) - cools - base) * mix(LAND_WARMS, SEA_WARMS, 0.25 * float(sea));
+		base += (float(air[59]) - cools - base) * AIR_WARMS;
 		warm[w_] = int(round(base));
 		here(k * 4);
 		bool cold = air[63] < 0 ? ice_ : warm[w_] < air[63] + (ice_ ? 1000 : 0);
@@ -893,14 +1040,16 @@ void blow() {
 				uint v_ = see(get(i));
 				if (v_ != seen[i]) { seen[i] = v_; changed[cube(c)] = p.tick; }
 			}
-			ice_ = cold;
 		}
-		int hold_ = boils_() ? 0 : max(int(float(air[94]) / float(all_) * clamp(exp2((base * 0.001 - USUAL) / 10.0), 0.02, 8.0) * clamp(exp2(-up / LIFT), 0.25, 2.0)), 1);      // (0: no limit, it boils)
-		sky[o + 1] = hold_;
-		float over = float(v) - RAINED * float(hold_);
-		bool rains = hold_ > 0 && !ice_ && (sky[o + 3] > 0 ? over > 0.0 : float(v) > (CLOUDY + AT_SEA * 0.25 * float(sea) - JOINS * float(wet)) * float(hold_));
-		sky[o + 3] = rains ? max(int(float(hold_) * RAINS * speed(RAIN) * 0.25 * 1000.0), 1) : 0;
-		if (me == 0) air[88] = 0;
+		int fell = 0, thick = 0, near = 0;
+		for (int q = 0; q < 16; q++) {
+			ivec2 c = k * 4 + ivec2(q & 3, q >> 2);
+			int f = (c.x + p.n * c.y) * 4, low = clamp(ground[(c.x + p.n * c.y) * G + NB] + 1, 1, p.high - 1);
+			while (low < p.high - 1 && !airy(ivec3(c.x, low, c.y))) low++;
+			fell += foot[f + 2]; thick += foot[f + 3];
+			near += mist[p.a * p.n * p.n * p.high + tile(ivec3(c.x, low, c.y))];
+		}
+		sky[o] = near; sky[o + 1] = max(int(16.0 * holds(k * 4)), 1); sky[o + 2] = thick / 16; sky[o + 3] = fell > 0 ? max(fell / 4, 1) : 0;
 	}
 }
 
@@ -997,7 +1146,7 @@ void trade(inout int V[12], inout ivec4 W, bool ground_, bool open_to_air) {
 	}
 }
 
-// Rain, drying up, rotting: a quarter of the columns at each step.
+// Rain, rotting: a quarter of the columns at each step.
 void columns() {
 	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
 	int col = c.x + p.n * c.y;
@@ -1016,21 +1165,12 @@ void columns() {
 	int i = at(q);
 	U T = get(i), T0 = T;
 	ivec4 WT = un(salt[i]);
-	// Drying: open water fast, the ground by how wet it is
-	float dr = solid(T) ? 0.25 * float(T.a.y) / float(max(cap(T), 20)) : (T.a.y > 0 ? 1.0 : 0.0);
-	dr *= dries_();                         // (the warmer, the faster)
-	int up_ = above(c);
-	float full_ = sky[up_ + 1] > 0 ? float(max(sky[up_], 0)) / float(sky[up_ + 1]) : 0.0;     // how full of vapour the air over it is
-	dr *= max(1.0 - full_, 0.0);
-	int dries = solid(T) ? DRY_G : DRY_W;
-	int e = min(some(dr * speed(dries)), T.a.y);
-	if (e > 0) { T.a.y -= e; steam(c, e); moved(dries, e); }
 	// What lived and lies in the ground, or in the sea, reacts slowly
 	bool ten = book[SAYS + 4] == 1;
 	if (T.a.x + T.a.z + T.a.w > 0 || ten) {
 		int V[12];
 		open_(T, V);
-		float wet = clamp(float(T.a.y) / 40.0, 0.0, 1.0);
+		float wet = clamp(float(T.a.y) / 20.0, 0.0, 1.0);
 		int full = all(T);
 		// In the ground of an Earth all of it rots, slowly where it is dry or soaked: else the air runs out of carbon
 		bool soil = ten && solid(T);
@@ -1104,7 +1244,7 @@ void columns() {
 		int in_ = at(nc);
 		U N = get(in_), N0 = N;
 		if (N.c.z == 0) continue;
-		float full = float(N.a.y) / float(max(cap(N), 10));
+		float full = float(N.a.y) / float(max(cap(N), 5));
 		float airy = y > g ? (d == 0 ? 0.2 : 0.0) : clamp(1.5 - full * 2.5, 0.0, 1.0) * (0.15 + 0.85 * min(full * 4.0, 1.0));
 		int V[12];
 		open_(N, V);
@@ -1121,7 +1261,7 @@ void columns() {
 		int all_ = 0, need = -book[FREE * NS + NITRATE];
 		for (int d = 0; d < 8 && g - d > 0; d++) all_ += int(salt[at(mud - ivec3(0, d, 0))] >> 16 & 255u);
 		U S_ = get(at(mud));
-		float soaked = y > g ? 1.0 : clamp(float(S_.a.y) / float(max(cap(S_), 10)) * 2.5 - 0.5, 0.0, 1.0);     // (from a fifth full of water to three fifths)
+		float soaked = y > g ? 1.0 : clamp(float(S_.a.y) / float(max(cap(S_), 5)) * 2.5 - 0.5, 0.0, 1.0);     // (from a fifth full of water to three fifths)
 		if (all_ >= need && rnd() < 0.1 * float(all_) * soaked) {
 			int im = at(mud), V[12];
 			U M = get(im), M0 = M;
@@ -1141,14 +1281,12 @@ void columns() {
 			if (!same(M, M0)) put(mud, im, M0, M);
 		}
 	}
-	// Rain, where the air over it is too full (blow): as much on each column there. No chance in it
-	float rain = float(sky[up_ + 3]) * 0.001, turn = float(p.tick >> 2 & 1023);
-	int r = rain > 0.0 ? falls(c, int(floor((turn + 1.0) * rain) - floor(turn * rain))) : 0;
+	int r = falls(c);                                        // the rain (cloud)
 	if (r > 0) {
 		ivec3 k = q;                                          // (into the ground's own block. When it is full: no more, it falls elsewhere. Only rock and obsidian, which hold none, get it on them)
 		int in_ = 0;
 		ivec3 low = q;
-		if (!solid(T) && y == g + 1 && T.a.y < 40) low.y = g;     // (a thin film isn't a lake yet: it doesn't grow)
+		if (!solid(T) && y == g + 1 && T.a.y < 20) low.y = g;     // (a thin film isn't a lake yet: it doesn't grow)
 		U Q = get(at(low));
 		for (int up = 0; up < (solid(Q) && cap(Q) < 15 ? 2 : 1) && in_ < r && low.y + up < p.high; up++) {
 			ivec3 to = low + ivec3(0, up, 0);
@@ -1191,9 +1329,9 @@ void columns() {
 	ivec4 WD = un(salt[ig]);                               // (what is dissolved goes into the ground)
 	int V[12];
 	open_(D, V);
-	float wet = clamp(float(D.a.y) / float(max(cap(D), 10)), 0.0, 1.0);
+	float wet = clamp(float(D.a.y) / float(max(cap(D), 5)), 0.0, 1.0);
 	float rate = min(0.025 * rotting * (0.15 + wet), 1.0);
-	float airy = ten ? min(0.025 * rotting * (ground[o + NB + 1] >= 40 ? SOAKED : damp(D)), 1.0) : rate;     // (under water: hardly)
+	float airy = ten ? min(0.025 * rotting * (ground[o + NB + 1] >= 20 ? SOAKED : damp(D)), 1.0) : rate;     // (under water: hardly)
 	rots_(some(float(L[0]) * airy * 0.85 / float(max(-book[USE * NS], 1))), L);
 	react(ROT, some(float(L[2]) * rate * 0.5 / float(max(-book[ROT * NS + 2], 1))), L, WD);
 	if (ten) salt[ig] = pk(WD);
@@ -1214,7 +1352,7 @@ void columns() {
 
 float pf(int s, int k) { return intBitsToFloat(pl[s * S + k]); }
 void sf(int s, int k, float v) { pl[s * S + k] = floatBitsToInt(v); }
-float M3() { return p.size * p.size * p.size / 200.0; }                     // m3 per unit
+float M3() { return p.size * p.size * p.size / float(FULL); }                     // m3 per unit
 float hardness(int k) { return intBitsToFloat(book[HARD + k]); }
 
 // A plant's height, crown radius (m) from what is built.
@@ -1247,8 +1385,8 @@ int from_ground(int i, int e, int want) {
 		uint old = pk(v);
 		if (!solid(u)) return 0;
 		int d = dry(u);
-		int have = e == 1 ? u.a.y - cap(u) / 10 : min(v[f], d - 100);
-		if (e > 3 && d >= 190) have = v[f] > 0 && rnd() < 0.05 ? 1 : 0;
+		int have = e == 1 ? u.a.y - cap(u) / 10 : min(v[f], d - 50);
+		if (e > 3 && d >= 95) have = v[f] > 0 && rnd() < 0.05 ? 1 : 0;
 		int t = min(want, have);
 		if (t <= 0) return 0;
 		v[f] -= t;
@@ -1317,7 +1455,7 @@ void life() {
 			over += lap * t.z * smoothstep(-0.2, 0.2, (t.x - top) / max(hr.x, 0.1));
 		}
 		float area = 3.1416 * hr.y * hr.y;
-		float light = ground[s * G + NB + 1] > 150 ? 0.0 : exp(-2.5 * over);
+		float light = ground[s * G + NB + 1] > 75 ? 0.0 : exp(-2.5 * over);
 		light *= lives_();                       // (too cold or too hot)
 		// The roots: water to breathe out (without it, no light is used), water, living matter and
 		// shell ready to take, ore
@@ -1333,7 +1471,7 @@ void life() {
 		int drink = 0;                                             // what its reactions will use
 		if (want.z > 0) drink += max(-book[BUILD * NS + 1], 0);
 		if (want.w > 0) drink += max(-book[HARDEN * NS + 1], 0);
-		float shine = 1.15 / (M3() * 200.0) * area * act * light;
+		float shine = 1.15 / (M3() * float(FULL)) * area * act * light;
 		drink += max(-book[LIGHT * NS + 1], 0) * (3 + int(shine * 1.5));
 		int thirst = some(area * act * light * 0.04), drunk = 0;
 		want.y += drink;
@@ -1431,7 +1569,7 @@ void life() {
 			float a = rnd() * 6.2831853, r = rnd() < 0.05 ? 40.0 * rnd() : hr.y + (hr.x * 1.5 + 2.0) * rnd();
 			ivec2 q = (c + ivec2(round(vec2(cos(a), sin(a)) * r / p.size))) & (p.n - 1);
 			int to = q.x + p.n * q.y, ot = to * S;
-			bool ok = ground[to * G + NB + 1] < 40 && ground[to * G + NB] > 0 && atomicCompSwap(pl[ot], 0, 2) == 0;
+			bool ok = ground[to * G + NB + 1] < 20 && ground[to * G + NB] > 0 && atomicCompSwap(pl[ot], 0, 2) == 0;
 			if (ok) {
 				for (int k = 0; k < 4; k++) pl[ot + 4 + k] = child[k];
 				vec4 n = m;
@@ -1518,9 +1656,9 @@ void sow() {
 	int s = c.x + p.n * c.y, o = s * S;
 	start(uint(s), 7u);
 	int g = ground[s * G + NB];
-	if (pl[o] != 0 || ground[s * G + NB + 1] > 20 || rnd() > p.part) return;
+	if (pl[o] != 0 || ground[s * G + NB + 1] > 10 || rnd() > p.part) return;
 	int i = at(ivec3(c.x, g, c.y));
-	if (dry(get(i)) >= 190) return;
+	if (dry(get(i)) >= 95) return;
 	vec4 m = vec4(0.45, 0.35, 0.15, 0.05) + vec4(rnd(), rnd(), rnd() * 0.5, rnd() * 0.3) * 0.15;
 	if (!shells()) m.w = 0.0;
 	m /= m.x + m.y + m.z + m.w;
@@ -1607,7 +1745,7 @@ void tally() {
 		int i = at(ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y));
 		if ((blk[i * 3] | blk[i * 3 + 1] | blk[i * 3 + 2] | salt[i]) == 0u) continue;
 		U u = get(i);
-		int o = dry(u) >= 60 || dry(u) > u.a.y ? NS : 0;        // (loose stuff with little water in it is ground too, not sea. Ice is water)
+		int o = dry(u) >= 30 || dry(u) > u.a.y ? NS : 0;        // (loose stuff with little water in it is ground too, not sea. Ice is water)
 		ivec4 W = un(salt[i]);
 		for (int s = 0; s < 4; s++) v[o + 20 + s] += W[s];
 		for (int s = 0; s < 4; s++) { v[o + s] += u.a[s]; v[o + 4 + s] += u.b[s]; v[o + 8 + s] += u.c[s]; }
@@ -1625,12 +1763,12 @@ void tally() {
 void moisten() {
 	ivec2 c = ivec2(gl_GlobalInvocationID.xy);
 	int col = c.x + p.n * c.y, g = ground[col * G + NB];
-	bool under = ground[col * G + NB + 1] >= 100;
+	bool under = ground[col * G + NB + 1] >= 50;
 	for (int d = 0; d < 8 && g - d >= 1; d++) {
 		ivec3 q = ivec3(c.x, g - d, c.y);
 		int i = at(q);
 		U u = get(i), was = u;
-		if (!solid(u) || glass(u) || dry(u) >= 190) continue;
+		if (!solid(u) || glass(u) || dry(u) >= 95) continue;
 		int want = int(float(cap(u)) * (under ? 1.0 : min(0.4 + 0.15 * float(d), 0.9)));
 		if (u.a.y >= want) continue;
 		u.a.y = want;
@@ -1658,12 +1796,24 @@ void tidy() {
 	if (col == 0) air[14] = 0;
 }
 
+// A moment from when a block held 200 units: half of everything in it (what one amount is short of, the next one gets).
+void halve() {
+	for (int y = 0; y < p.high; y++) {
+		int i = at(ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y)), rest = 0;
+		if ((blk[i * 3] | blk[i * 3 + 1] | blk[i * 3 + 2]) == 0u) continue;
+		U u = get(i);
+		for (int s = 0; s < 12; s++) { int v = part(u, s) + rest; rest = v & 1; more(u, s, v / 2 - part(u, s)); }
+		write(i, u);
+		changed[cube(ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y))] = p.tick;
+	}
+}
+
 // The other way, for the upper blocks: as a terrain has them.
 void lay() {
 	int col = int(gl_GlobalInvocationID.x) + p.n * int(gl_GlobalInvocationID.y), all_ = p.n * p.n;
 	U u = U(un(tops[col]), un(tops[col + all_]), un(tops[col + 2 * all_]));
 	int g = ground[col * G + NB], n = int(tops[col + 3 * all_] & 255u), w = int(tops[col + 3 * all_] >> 8);
-	if (dry(u) >= 60)                                        // (else water: already there)
+	if (dry(u) >= 30)                                        // (else water: already there)
 		for (int y = g; y > g - n && y >= 1; y--) write(at(ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y)), u);
 	for (int y = g + 1; y < p.high && w > 0; y++) {          // the water standing on it
 		ivec3 q = ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y);
@@ -1678,7 +1828,7 @@ void lay() {
 	for (int k = 0; k < 2; k++) for (int y = k == 0 ? p.high - 1 : g; y > 0 && v > 0; y--) {
 		int i = at(ivec3(gl_GlobalInvocationID.x, y, gl_GlobalInvocationID.y));
 		U o = get(i);
-		if (k == 0 ? o.a.y < 10 : (!solid(o) || glass(o))) continue;
+		if (k == 0 ? o.a.y < 5 : (!solid(o) || glass(o))) continue;
 		ivec4 W = un(salt[i]);
 		int t = min(v, 255 - W.z);
 		W.z += t; v -= t; salt[i] = pk(W);
@@ -1793,7 +1943,7 @@ void lift(ivec2 c, bool up, inout int g) {
 void steep_in(ivec2 c, int g, int q) {
 	for (int y = p.high - 1; y > max(g - 4, 0) && q > 0; y--) {
 		int i = at(ivec3(c.x, y, c.y));
-		if (get(i).a.y < 10) continue;
+		if (get(i).a.y < 5) continue;
 		ivec4 W = un(salt[i]);
 		int t = min(q, 255 - W.z);
 		W.z += t; q -= t; salt[i] = pk(W); given(22, t);
@@ -1956,7 +2106,7 @@ void slide() {
 	U T = get(i), O = get(j);
 	int d = dry(T);
 	bool sand = T.b.x * 4 > d * 3 && !one_rock();           // (else soil would be sand too)
-	if (!solid(T) || solid(O) || (!sand && (d >= 190 || gh - gl < 4))) return;
+	if (!solid(T) || solid(O) || (!sand && (d >= 95 || gh - gl < 4))) return;
 	if (solid(get(at(from + ivec3(0, 1, 0)))) || !solid(get(at(to - ivec3(0, 1, 0))))) return;     // (it changed since)
 	start(uint(ch), 11u);
 	if (rnd() > (sand ? 0.15 : 0.03)) return;
@@ -1984,7 +2134,7 @@ void volcano() {
 		U M = get(i), M0 = M;
 		if (!solid(M) || M.a.w == 0) continue;
 		open_(M, V);
-		react(MELT, 200, V);
+		react(MELT, FULL, V);
 		M = close_(V);
 		if (!same(M, M0)) put(q, i, M0, M);
 	}
@@ -2006,7 +2156,7 @@ void volcano() {
 	for (int k = 0; k < 24; k++) {
 		ivec2 c = ivec2(rnd() * float(p.n), rnd() * float(p.n)) & (p.n - 1);
 		int g = ground[(c.x + p.n * c.y) * G + NB];
-		if (g < 3 || ground[(c.x + p.n * c.y) * G + NB + 1] < 100 || distance(vec2(c), vec2(to)) < 14.0) continue;
+		if (g < 3 || ground[(c.x + p.n * c.y) * G + NB + 1] < 50 || distance(vec2(c), vec2(to)) < 14.0) continue;
 		U t = get(at(ivec3(c.x, g, c.y)));
 		int v = t.a.w + t.b.w * 3 + t.a.x;                       // (what melts first: limestone, sulfide, old dead matter)
 		if (solid(t) && !glass(t) && v > most) { most = v; deep = c; }
@@ -2015,9 +2165,9 @@ void volcano() {
 		ivec3 from = ivec3(deep.x, ground[(deep.x + p.n * deep.y) * G + NB], deep.y), up = ivec3(to.x, gt + 1, to.y);
 		U M = get(at(from)), O = get(at(up));
 		open_(M, V);
-		react(MELT, 200, V);
-		react(FUME, 200, V);
-		react(USE, 200, V);
+		react(MELT, FULL, V);
+		react(FUME, FULL, V);
+		react(USE, FULL, V);
 		atomicAdd(air[1], V[1]); V[1] = 0;                       // steam
 		atomicAdd(air[ACID], V[ACID]); V[ACID] = 0;
 		write(at(up), close_(V)); mark(up);
@@ -2061,7 +2211,7 @@ void trade_roots() {
 		int h = (first + q) & 15, left = 16 - q;
 		ivec2 c = k * 4 + ivec2(h & 3, h >> 2);
 		int col = c.x + p.n * c.y;
-		if (ground[col * G + NB + 1] >= 40) wet |= 1 << h; else land++;
+		if (ground[col * G + NB + 1] >= 20) wet |= 1 << h; else land++;
 		if (under_[col] > 0) sink(c, under_[col]);
 		int v = (give[0] + left - 1) / left; to_dead(col, 0, v); give[0] -= v;
 		v = (deep + left - 1) / left; deep -= v;             // (dead roots: in the ground, down to where they reached)
@@ -2069,7 +2219,7 @@ void trade_roots() {
 		if (v > 0 && rc.y >= 1) {
 			int i = at(rc);
 			U u = get(i), u0 = u;
-			if (solid(u) && !glass(u) && dry(u) + v <= 190) {
+			if (solid(u) && !glass(u) && dry(u) + v <= 95) {
 				int over = max(all(u) + v - FULL, 0);         // (it takes the place of water)
 				u.a.y -= over; u.a.x += v; steam(c, over); moved(DRY_G, over);
 				put(rc, i, u0, u);
@@ -2084,7 +2234,7 @@ void trade_roots() {
 		if (v > 0) {                                         // (what plants made of rock is soft: water dissolves it)
 			int i = at(ivec3(c.x, max(ground[col * G + NB], 0), c.y));
 			ivec4 W = un(salt[i]);
-			int t = get(i).a.y >= 10 ? min(v, 255 - W.w) : 0;
+			int t = get(i).a.y >= 5 ? min(v, 255 - W.w) : 0;
 			W.w += t; salt[i] = pk(W);
 			to_dead(col, 4, v - t);
 		}
@@ -2187,6 +2337,11 @@ void main() {
 		case 18: tidy(); break;
 		case 19: whole(); break;
 		case 20: blow(); break;
+		case 21: drift(); break;
+		case 22: cloud(); break;
+		case 23: if (gl_LocalInvocationIndex == 0u) add_up(); break;
+		case 24: puff(); break;
+		case 25: halve(); break;
 	}
 }
 """

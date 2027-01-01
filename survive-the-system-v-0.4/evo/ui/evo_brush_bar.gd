@@ -99,7 +99,7 @@ func _ready() -> void:
 	_only.append_array([as_, line])
 	_slider(row, radius, "Radius", 1, 60, 12, "m. Ctrl + wheel changes it too", " m")
 	_ground = _slider(row, strength, "Strength", 0.5, 30, 6, "How fast the ground moves (m/s)", "")
-	_only.append_array(_slider(row, amount, "Amount", 0.05, 1, 1, "How full each block gets: 1 = 200 units, 0.5 = 100. One click is one layer; hold still for more layers. (A gas: how fast it comes)", "", 0.05))
+	_only.append_array(_slider(row, amount, "Amount", 0.05, 1, 1, "How full each block gets: 1 = 100 units, 0.5 = 50. One click is one layer; hold still for more layers. (A gas: how fast it comes)", "", 0.05))
 	_only.append_array(_slider(row, gradient, "Gradient", 0, 1, 0, "0: a flat disc, as much everywhere. 1: a hill, less and less towards the edge", "", 0.05))
 	said.add_theme_font_size_override("font_size", 12)
 	said.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

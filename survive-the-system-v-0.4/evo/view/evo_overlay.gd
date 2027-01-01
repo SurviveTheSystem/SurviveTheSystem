@@ -419,7 +419,7 @@ func _compute() -> void:
 				_mat.set_shader_parameter("max_value", max_value)
 				_mesh.visible = true
 				return
-			unit = "% full (rain starts at 85, over water at 97; stops at 70)" if arg == 0 else "units of rain per block in 100 steps"
+			unit = "% full, the 16 lowest tiles of air (a tile over 80 is cloud)" if arg == 0 else "units of rain per block in 100 steps"
 			values.resize(W * H)
 			for c in W * H:
 				values[c] = 100.0 * v[c * 4] / maxi(v[c * 4 + 1], 1) if arg == 0 else v[c * 4 + 3] * 0.025

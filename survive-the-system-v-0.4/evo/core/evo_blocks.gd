@@ -13,15 +13,15 @@ const Matter := preload("res://evo/core/evo_matter.gd")
 const WIDE := 256.0                            # m
 const HIGH := 64.0                             # m
 const CUBE := 16                               # blocks per side of a cube
-const FULL := 200                              # units of matter in a block, at most
-const SOLID := 60                              # least units (without water) for ground
+const FULL := 100                              # units of matter in a block, at most
+const SOLID := 30                              # least units (without water) for ground
 ## name, units of carbon, water, nitrogen, mineral
 const KINDS := [
-	["Soil", 30, 25, 10, 100],
-	["Rich soil", 60, 35, 24, 46],
-	["Sand", 0, 8, 1, 150],
-	["Rock", 0, 2, 0, 198],
-	["Coal", 176, 4, 2, 18],
+	["Soil", 15, 12, 5, 50],
+	["Rich soil", 30, 18, 12, 23],
+	["Sand", 0, 4, 1, 75],
+	["Rock", 0, 1, 0, 99],
+	["Coal", 88, 2, 1, 9],
 ]
 enum { SOIL, RICH, SAND, ROCK, COAL }
 
@@ -266,7 +266,7 @@ static func whole(v: float, k: int, s: int) -> int:
 ## Blocks for a layer `deep` m thick: a bit loose rather than too full, but still ground.
 static func _layers(dry: int, deep: float) -> int:
 	var n := maxi(ceili(deep - 0.001), 1)
-	return n - 1 if n > 1 and dry * deep / n < SOLID + 4 else n
+	return n - 1 if n > 1 and dry * deep / n < SOLID + 2 else n
 
 
 ## Units of each slot (EvoPlanetChemistry.AIRY of them) in the blocks of the planet of a terrain (1 m blocks; its upper
@@ -423,7 +423,7 @@ func hit(from: Vector3, dir: Vector3, reach: float, wet := false) -> Array:
 			next[k] = ((p[k] + 1 - o[k]) if dir[k] > 0.0 else (o[k] - p[k])) * each[k]
 	while true:
 		var b := at(p.x, p.y, p.z)
-		if solid(b) or (wet and water(b) >= 12):
+		if solid(b) or (wet and water(b) >= 6):
 			return [true, p, before]
 		var k := next.min_axis_index()
 		if next[k] * size > reach:
@@ -471,7 +471,7 @@ const CORNERS := [
 static func _class(b: int) -> int:
 	if (b & 255) + (b >> 16 & 255) + (b >> 24 & 255) >= SOLID:
 		return 2
-	return int((b >> 8 & 255) >= 12)
+	return int((b >> 8 & 255) >= 6)
 
 
 ## The faces that show, of the ground and of the water: two surfaces' arrays (in m, from the cube's

@@ -25,7 +25,7 @@ float pond(ivec2 c) { vec4 o = texelFetch(units_tex, c % NI + ivec2(0, 3 * NI), 
 float h(vec2 uv) { return textureLod(height_tex, uv + 0.5 / N, 0.0).r; }
 void vertex() {
 	at = UV * span;
-	high = h(UV) + pond(ivec2(round(UV * N))) / 200.0;                         // (the water lies on it)
+	high = h(UV) + pond(ivec2(round(UV * N))) / 100.0;                         // (the water lies on it)
 	VERTEX.y = high;
 }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -61,10 +61,10 @@ vec4 point(ivec2 c) {
 	v += dot(texelFetch(units_tex, c + ivec2(0, 4 * NI), 0) * 255.0, salt_weight);     // (what its water has dissolved)
 	v += over * weights[1];
 	if (most > 0.0) return vec4(pow(ramp(v / most), vec3(2.2)), 0.0);
-	if (dry < 60.0 || over > 100.0) return vec4(pal[1], 1.0);
-	sum = mix(sum / dry, vec3(0.13), 0.75 * smoothstep(165.0, 188.0, dry));                 // (dense: rock, as on the 3D planet)
-	if (glass > 100.0) sum = pal[11];
-	return vec4(sum * (1.0 - 0.45 * water / max(200.0 - dry, 20.0)), 0.0);     // (wet: darker)
+	if (dry < 30.0 || over > 50.0) return vec4(pal[1], 1.0);
+	sum = mix(sum / dry, vec3(0.13), 0.75 * smoothstep(82.0, 94.0, dry));                 // (dense: rock, as on the 3D planet)
+	if (glass > 50.0) sum = pal[11];
+	return vec4(sum * (1.0 - 0.45 * water / max(100.0 - dry, 10.0)), 0.0);     // (wet: darker)
 }
 void fragment() {
 	vec2 uv = at / span;

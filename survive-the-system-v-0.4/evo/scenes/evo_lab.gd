@@ -629,7 +629,7 @@ func _tend_brush(d: float) -> void:
 	if hit == null or looks:
 		v.brush(Vector3.ZERO, 0.0)
 		if _tool == TOOL_TERRAIN and not _stroke:
-			_say_brush(("Units per block: 200 fill it" if looks else "Point at a block") if brush.tool == BrushBar.INSPECT else "Pick a tool or an element" if brush.tool == BrushBar.NONE else "Hold the left button on the ground. No undo: Save first")
+			_say_brush(("Units per block: 100 fill it" if looks else "Point at a block") if brush.tool == BrushBar.INSPECT else "Pick a tool or an element" if brush.tool == BrushBar.NONE else "Hold the left button on the ground. No undo: Save first")
 		return
 	var at := view.world.wrap_pos(hit)
 	var p := _on_planet(v, at)

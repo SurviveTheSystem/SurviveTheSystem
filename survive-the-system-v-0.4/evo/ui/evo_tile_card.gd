@@ -63,7 +63,7 @@ func tell(g: Dictionary) -> String:
 	var units := 0
 	for v in u:
 		units += v
-	var open: bool = units - u[Stuff.SEA] < 60        # (no ground: water, or ice)
+	var open: bool = units - u[Stuff.SEA] < Land.SOLID        # (no ground: water, or ice)
 	out.append("%s, %d m above the obsidian" % ["Water" if open else "Ground" if top else "Block in the slope", g.at.y])
 	if g.has("warm"):
 		out.append("%.1f °C%s, %.1f °C 4 m down in the ground" % [g.warm, " (frozen)" if g.warm < 0.0 else "", g.deep])

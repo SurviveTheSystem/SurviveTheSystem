@@ -29,10 +29,10 @@ void fragment() {
 	if (look == 0) {
 		vec4 u = units * 255.0;
 		float dry = max(u.r + u.b + u.a, 1.0);
-		vec3 stone = mix(vec3(0.80, 0.70, 0.48), vec3(0.42, 0.42, 0.44), smoothstep(160.0, 185.0, u.a));   // loose: sand, dense: rock
-		vec3 dark = mix(vec3(0.24, 0.14, 0.07), vec3(0.05, 0.05, 0.06), smoothstep(110.0, 150.0, u.r));    // loose: humus, dense: coal
+		vec3 stone = mix(vec3(0.80, 0.70, 0.48), vec3(0.42, 0.42, 0.44), smoothstep(80.0, 92.0, u.a));   // loose: sand, dense: rock
+		vec3 dark = mix(vec3(0.24, 0.14, 0.07), vec3(0.05, 0.05, 0.06), smoothstep(55.0, 75.0, u.r));    // loose: humus, dense: coal
 		c = (u.a * stone + u.r * dark + u.b * vec3(0.30, 0.50, 0.12)) / dry;
-		c *= 1.0 - 0.45 * u.g / max(200.0 - dry, 20.0);          // wet: darker
+		c *= 1.0 - 0.45 * u.g / max(100.0 - dry, 10.0);          // wet: darker
 	} else {
 		float v = look == 1 ? 10.0 * m.a * (1.0 - m.g) : look == 2 ? 40.0 * m.r * m.g
 				: look == 3 ? 250.0 * m.r * m.b * m.g : 10.0 * (m.r - 0.5 * m.g);

@@ -23,7 +23,7 @@ const SOWN := 0.03                             # Run: part of the ground sown
 const HARD := "Obsidian can't be raised or dug: add an element on it"
 const THIN := 2.0                              # m of layer: under that, taking an element reaches the rock below
 const LEAST := 1.0                             # m of layer that always stays
-const LOOSE := 100.0                           # dry units per block: looser ground packs together
+const LOOSE := 50.0                            # dry units per block: looser ground packs together
 const DEEPEST := 30.0                          # m of layer at most
 const GASES := {13: "carbon gas: plants eat it, it keeps the planet warm", 12: "what one breathes", 14: "bodies are built from it",
 		1: "water vapour: it becomes rain", 9: "acid gas: it dims the light, and comes down with the rain", 15: "volcano gas: it burns to acid"}
@@ -1100,7 +1100,7 @@ func _run_bar() -> Control:
 		_run_state())
 	row.add_child(_edit_on)
 	_clouds_on.text = "Clouds"
-	_clouds_on.tooltip_text = "The water in the air: thick where it is full, dark where it rains. The wind carries them"
+	_clouds_on.tooltip_text = "The tiles of air that are full of water: thicker when it will rain soon, dark where it rains. The wind carries them"
 	_clouds_on.button_pressed = true
 	_clouds_on.focus_mode = FOCUS_NONE
 	_clouds_on.toggled.connect(func(on: bool):
